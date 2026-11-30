@@ -567,11 +567,24 @@ def compute_change_summary(
     da_diff: xr.DataArray,
     resolution_m: float,
     threshold: float = 0.1,
-) -> dict[str, float | int]:
-    """Summarize positive, negative, and stable change areas in hectares for ``Delta``."""
-    vals = da_diff.values
+    *,
+    index_name: str | None = None,
+    ndvi_diff: xr.DataArray | np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Summarize positive, negative, and stable change areas in hectares for ``Delta``.
+
+    For ``NDBI`` (urban/built-up growth), enforces a stricter threshold (``>= 0.15``) to prevent
+    minor cross-sensor (Landsat ↔ Sentinel-2) bandpass or drought shifts from inflating built-up
+    area. When complementary ``ndvi_diff`` (``ΔNDVI``) is supplied, true urban expansion is
+    verified as ``(ΔNDBI > 0.15) & (ΔNDVI < -0.08)``.
+    """
+    idx_u = str(index_name or "").strip().upper()
+    eff_thr = max(float(threshold), 0.15) if idx_u == "NDBI" else float(threshold)
+
+    vals = np.asarray(da_diff.values, dtype=np.float32)
     total_pixels = int(vals.size)
-    valid_vals = vals[np.isfinite(vals)]
+    finite_mask = np.isfinite(vals)
+    valid_vals = vals[finite_mask]
     valid_pixels = int(valid_vals.size)
     pixel_area_ha = (float(resolution_m) ** 2) / 10_000.0
     valid_area_ha = float(valid_pixels * pixel_area_ha)
@@ -591,13 +604,28 @@ def compute_change_summary(
             "pos_pct": 0.0,
             "neg_pct": 0.0,
             "stable_pct": 0.0,
+            "threshold_used": eff_thr,
+            "urban_verified_with_ndvi": False,
         }
 
-    pos_px = int(np.count_nonzero(valid_vals > threshold))
-    neg_px = int(np.count_nonzero(valid_vals < -threshold))
-    stable_px = valid_pixels - pos_px - neg_px
+    urban_verified = False
+    pos_mask = finite_mask & (vals > eff_thr)
+    if idx_u == "NDBI" and ndvi_diff is not None:
+        ndvi_arr = (
+            np.asarray(ndvi_diff.values, dtype=np.float32)
+            if hasattr(ndvi_diff, "values")
+            else np.asarray(ndvi_diff, dtype=np.float32)
+        )
+        if ndvi_arr.shape == vals.shape:
+            pos_mask = pos_mask & np.isfinite(ndvi_arr) & (ndvi_arr < -0.08)
+            urban_verified = True
 
-    return {
+    neg_mask = finite_mask & (vals < -eff_thr)
+    pos_px = int(np.count_nonzero(pos_mask))
+    neg_px = int(np.count_nonzero(neg_mask))
+    stable_px = max(0, valid_pixels - pos_px - neg_px)
+
+    out: dict[str, Any] = {
         "mean": float(np.mean(valid_vals)),
         "median": float(np.median(valid_vals)),
         "std": float(np.std(valid_vals)),
@@ -610,7 +638,17 @@ def compute_change_summary(
         "pos_pct": round(100.0 * pos_px / valid_pixels, 1),
         "neg_pct": round(100.0 * neg_px / valid_pixels, 1),
         "stable_pct": round(100.0 * stable_px / valid_pixels, 1),
+        "threshold_used": eff_thr,
+        "urban_verified_with_ndvi": urban_verified,
     }
+    if idx_u == "NDBI":
+        if urban_verified:
+            out["metric_label_sl"] = f"Površina nove pozidave (ΔNDBI > +{eff_thr:.2f} in ΔNDVI < −0,08)"
+            out["metric_label_en"] = f"Verified new built-up area (ΔNDBI > +{eff_thr:.2f} & ΔNDVI < −0.08)"
+        else:
+            out["metric_label_sl"] = f"Površina izrazitega porasta NDBI (ΔNDBI > +{eff_thr:.2f})"
+            out["metric_label_en"] = f"Significant NDBI increase area (ΔNDBI > +{eff_thr:.2f})"
+    return out
 
 
 def align_and_compute_delta(
@@ -621,6 +659,7 @@ def align_and_compute_delta(
     index_name: str = "NDVI",
     threshold: float = 0.15,
     max_width: int = 1200,
+    ndvi_diff: xr.DataArray | np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Align two metric-CRS DataArrays of potentially different resolutions (e.g. 30 m Landsat & 10 m S2)
     and compute pixel-wise ``Δ = t2 - t1``, area statistics, and a diverging RGBA overlay.
@@ -663,6 +702,8 @@ def align_and_compute_delta(
         diff_da,
         resolution_m=aligned_res_m,
         threshold=float(threshold),
+        index_name=str(index_name or "NDVI").upper(),
+        ndvi_diff=ndvi_diff,
     )
     delta_uri, delta_bnds, delta_vmin, delta_vmax, delta_cmap = render_diverging_change_overlay(
         diff_da,
@@ -801,7 +842,12 @@ def compute_dynamic_frame_delta(
 
     diff_da = xr.DataArray(diff_vals, dims=da1.dims, coords=da1.coords, name=f"Delta_{idx_u}")
     diff_da = diff_da.rio.write_crs(da1.rio.crs, inplace=False).rio.write_nodata(np.nan, inplace=False)
-    ch_summary = compute_change_summary(diff_da, resolution_m=aligned_res_m, threshold=eff_thr)
+    ch_summary = compute_change_summary(
+        diff_da,
+        resolution_m=aligned_res_m,
+        threshold=eff_thr,
+        index_name=idx_u,
+    )
     delta_uri, delta_bnds, delta_vmin, delta_vmax, delta_cmap = render_diverging_change_overlay(
         diff_da,
         src_epsg=target_epsg,

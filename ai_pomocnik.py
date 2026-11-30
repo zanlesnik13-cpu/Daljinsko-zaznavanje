@@ -32,6 +32,7 @@ import xarray as xr
 from analize import (
     SAR_METRICS,
     SPECTRAL_INDICES,
+    SPECTRAL_INDICES_META,
     apply_cloud_mask,
     compute_index,
     compute_index_stats,
@@ -107,40 +108,37 @@ from gee_engine import (
 # ---------------------------------------------------------------------------
 # Constants, Schema Allowed Values & Quick Example Prompts
 # ---------------------------------------------------------------------------
-DEFAULT_GEMINI_MODEL: str = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL: str = "gemini-2.5-flash"
 FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
     "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+)
+_LEGACY_INVALID_GEMINI_MODELS: frozenset[str] = frozenset(
+    {
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-4-hydrogen",
+    }
 )
 GEMINI_MODELS_LIST_URL: str = "https://generativelanguage.googleapis.com/v1beta/models"
 
 GEMINI_MODEL_OPTIONS: tuple[dict[str, str], ...] = (
     {
-        "id": "gemini-3.8-flash",
-        "label_sl": "3.8 Flash",
-        "label_en": "3.8 Flash",
-    },
-    {
-        "id": "gemini-3.6-flash",
-        "label_sl": "3.6 Flash",
-        "label_en": "3.6 Flash",
-    },
-    {
-        "id": "gemini-3.5-flash",
-        "label_sl": "3.5 Flash",
-        "label_en": "3.5 Flash",
-    },
-    {
-        "id": "gemini-4-hydrogen",
-        "label_sl": "4 Hydrogen",
-        "label_en": "4 Hydrogen",
-    },
-    {
         "id": "gemini-2.5-flash",
         "label_sl": "2.5 Flash",
         "label_en": "2.5 Flash",
+    },
+    {
+        "id": "gemini-2.5-pro",
+        "label_sl": "2.5 Pro",
+        "label_en": "2.5 Pro",
+    },
+    {
+        "id": "gemini-2.0-flash",
+        "label_sl": "2.0 Flash",
+        "label_en": "2.0 Flash",
     },
     {
         "id": "custom",
@@ -156,8 +154,10 @@ def resolve_gemini_model_id(choice: str | None, custom_id: str | None = None) ->
     if raw.lower() == "custom":
         raw = str(custom_id or "").strip()
     if raw.startswith("models/"):
-        raw = raw[len("models/") :]
-    return raw or DEFAULT_GEMINI_MODEL
+        raw = raw[len("models/") :].strip()
+    if not raw or raw in _LEGACY_INVALID_GEMINI_MODELS:
+        return DEFAULT_GEMINI_MODEL
+    return raw
 
 
 def build_gemini_endpoint(model_id: str | None = None) -> str:
@@ -1998,6 +1998,12 @@ def build_analysis_context_dict(
         "used_scale_m": _sint(gt.get("used_scale_m"), _sint(plan.get("resolution_m"), 10)),
         "task_type": str(plan.get("task_type", "")),
         "index_name": str(plan.get("index_name", "")),
+        "verified_index_formula": (
+            f"{str(plan.get('index_name', '')).strip().upper()} = "
+            f"{SPECTRAL_INDICES_META[str(plan.get('index_name', '')).strip().upper()]['formula']}"
+            if str(plan.get("index_name", "")).strip().upper() in SPECTRAL_INDICES_META
+            else ""
+        ),
         "start_date": str(gt.get("used_date_start") or plan.get("start_date", "")),
         "end_date": str(gt.get("used_date_end") or plan.get("end_date", "")),
         "used_date_start": str(gt.get("used_date_start") or plan.get("start_date", "")),
@@ -2110,9 +2116,19 @@ def build_analysis_context_dict(
         slope = None
         if n_obs >= 3 and fin_vals.size >= 3:
             slope = round(float(np.polyfit(np.arange(fin_vals.size, dtype=np.float64), fin_vals, 1)[0]), 5)
+        ts_start_val = round(float(fin_vals[0]), 4) if fin_vals.size else None
+        ts_end_val = round(float(fin_vals[-1]), 4) if fin_vals.size else None
+        ts_delta = (
+            round(ts_end_val - ts_start_val, 4)
+            if (ts_start_val is not None and ts_end_val is not None and fin_vals.size >= 2)
+            else None
+        )
+        n_vis_frames = len([f for f in (result.get("frames") or []) if isinstance(f, dict)])
         ctx.update(
             {
                 "n_dates": int(n_obs),
+                "n_timeseries_points": int(n_obs),
+                "n_visual_frames": int(n_vis_frames),
                 "total_visual_dates": int(len(ts_df)),
                 "excluded_archive_dates": excluded_dates,
                 "date_start": str(rel_df["date_str"].iloc[0]) if n_obs else str(plan.get("start_date", "")),
@@ -2121,16 +2137,28 @@ def build_analysis_context_dict(
                 "mean": round(float(np.nanmean(fin_vals)), 4) if fin_vals.size else None,
                 "min": round(float(np.nanmin(fin_vals)), 4) if fin_vals.size else None,
                 "max": round(float(np.nanmax(fin_vals)), 4) if fin_vals.size else None,
-                "first_val": round(float(fin_vals[0]), 4) if fin_vals.size else None,
-                "last_val": round(float(fin_vals[-1]), 4) if fin_vals.size else None,
+                "first_val": ts_start_val,
+                "last_val": ts_end_val,
+                "ts_start_val": ts_start_val,
+                "ts_end_val": ts_end_val,
+                "ts_delta": ts_delta,
+                "delta_mean": ts_delta,
                 "trend_slope_per_obs": slope,
-                "has_visual_comparison": bool(result.get("comparison_rgb") or result.get("comparison_index") or len(result.get("frames") or []) >= 2),
+                "has_visual_comparison": bool(result.get("comparison_rgb") or result.get("comparison_index") or n_vis_frames >= 2),
             }
         )
         cs_ts = result.get("change_summary") or {}
         if cs_ts:
             d_m = cs_ts.get("delta_mean") if cs_ts.get("delta_mean") is not None else cs_ts.get("mean")
-            ctx["delta_mean"] = round(_sfloat(d_m, 0.0), 4)
+            spatial_dm = round(_sfloat(d_m, 0.0), 4)
+            ctx["spatial_delta_mean"] = spatial_dm
+            if ctx.get("delta_mean") is None:
+                ctx["delta_mean"] = spatial_dm
+            if cs_ts.get("metric_label_sl"):
+                ctx["change_metric_label_sl"] = str(cs_ts["metric_label_sl"])
+                ctx["change_metric_label_en"] = str(cs_ts.get("metric_label_en", ""))
+            if cs_ts.get("threshold_used") is not None:
+                ctx["change_threshold_used"] = float(cs_ts["threshold_used"])
             if cs_ts.get("decrease_area_km2") is not None:
                 ctx["decrease_area_km2"] = round(_sfloat(cs_ts.get("decrease_area_km2"), 0.0), 2)
                 ctx["decrease_area_ha"] = round(_sfloat(cs_ts.get("decrease_area_ha"), 0.0), 1)
@@ -3589,6 +3617,7 @@ def execute_ai_plan(
                     diff_da,
                     resolution_m=vis_res_m,
                     threshold=2.0 if sensor == SENSOR_S1 else (2.0 if layer_m == "LST" else 0.15),
+                    index_name=layer_m,
                 )
                 tif_bytes = export_to_geotiff_bytes(diff_da, target_epsg=target_epsg)
                 r_d0 = frames[default_t1_idx_ss]["date"] if frames else ts_dates_sorted[0]
@@ -5508,16 +5537,21 @@ def generate_conversational_reply(
                 f"You are an expert, insightful Geodetic & Remote Sensing (Earth Observation) AI specialist. "
                 f"Write a thorough, complete, well-structured report in clear, natural {lang_name} using clean Markdown.\n"
                 f"A real geodetic / satellite analysis was JUST executed for the user's request. Exact computed results are provided in JSON below.\n"
-                f"STRICT FACTUALITY RULES (NEVER VIOLATE):\n"
+                f"STRICT FACTUALITY & FORMATTING RULES (NEVER VIOLATE):\n"
                 f"- State ONLY the exact `used_sensors` and `used_date_start` → `used_date_end` provided in the JSON. "
                 f"NEVER mention `MODIS` if `used_sensors` are `Landsat` / `Sentinel-2`, and NEVER claim MODIS existed before year 2000 (Terra MODIS launched in Dec 1999)!\n"
                 f"- State the AOI geometry accurately as a **pravokotno/kvadratno analizno območje** (rectangular/square AOI) with exact area `actual_aoi_area_km2` km² (matching the raster pixel area used in `%` change calculations) — NEVER describe it as a circular area (`π r²`)!\n"
-                f"- NEVER print internal Google Cloud project IDs (e.g. `project-bb8eae96-...`) in the narrative — simply write **Google Earth Engine**.\n"
+                f"- NEVER print internal Google Cloud project IDs (e.g. `project-bb8eae96-...`) — simply write **Google Earth Engine**.\n"
+                f"- **NEVER print raw internal Python/JSON key names** such as `temporal_landsat_s2`, `used_scale_m`, `synergy_metrics`, `pos_area`, `neg_area`, `total_frames`, `transition_year`, `ts_delta`, or `spatial_delta_mean` anywhere in the user-facing text! Always express every concept in clean natural {lang_name}.\n"
+                f"- **NEVER draw ASCII or text bar charts** inside code blocks (the app renders an interactive Plotly chart right below, and ASCII charts break tablet layouts).\n"
+                f"- **VERIFIED INDEX FORMULA**: If you write the spectral index formula, copy `verified_index_formula` from the JSON VERBATIM (e.g., `NDBI = (SWIR1 - NIR) / (SWIR1 + NIR)`) — NEVER alter numerator/denominator signs!\n"
+                f"- **UNIFIED Δ MATH**: In any summary table or KPI mention, use `ts_start_val`, `ts_end_val`, and `ts_delta` (`ts_end_val - ts_start_val`) consistently so the math holds identically to the KPI card (`end - start == Δ`). Only mention `spatial_delta_mean` separately if explaining pixel-wise raster differences.\n"
+                f"- **EXACT FRAME COUNTS & TERMINOLOGY**: Distinguish clearly between `n_timeseries_points` (število datumov v časovni vrsti) and `n_visual_frames` (število vizualnih časovnih presekov / sličic v galeriji in Timelapse animaciji). In Slovenian, NEVER write 'časovnih okvar' — always write 'časovnih presekov' or 'sličic'.\n"
                 f"- NEVER invent numbers not present in the JSON.\n"
                 f"Organize your response into these 4 clear sections (with crisp headings in {lang_name}):\n"
                 f"1. **Ozadje dogodka in območja** (or Background & Geographic Context in EN): Concise, insightful geographic/historical context about the analyzed place or event.\n"
-                f"2. **Metodologija in podatki** (Methodology & Data): Exact `used_sensors`, WHY they were chosen, exact `used_date_start` → `used_date_end`, spatial resolution (`used_scale_m` m), rectangular AOI area (`actual_aoi_area_km2` km²), and projected metric CRS.{fusion_instruction}{archive_instruction}\n"
-                f"3. **Podrobna interpretacija rezultatov** (Detailed Interpretation of Results): Thoroughly explain EVERY key computed number from the JSON (`ha`, `km²`, `%`, min/mean/median/max, `delta_mean`, severity classes, snowline altitude, slope/relief, UHI cooling delta °C, or PDOP/satellite visibility & optimal windows), what those values physically mean on the ground, AND important scientific limitations/caveats.\n"
+                f"2. **Metodologija in podatki** (Methodology & Data): Exact sensors, WHY they were chosen, exact date span, spatial resolution, rectangular AOI area in km², verified index formula, and projected metric CRS.{fusion_instruction}{archive_instruction}\n"
+                f"3. **Podrobna interpretacija rezultatov** (Detailed Interpretation of Results): Thoroughly explain EVERY key computed number from the JSON (`ha`, `km²`, `%`, min/mean/median/max, total Δ change, severity classes, snowline altitude, slope/relief, UHI cooling delta °C, or PDOP/satellite visibility & optimal windows), what those values physically mean on the ground, AND important scientific limitations/caveats.\n"
                 f"4. **Predlogi za nadaljevanje** (Suggested Next Steps): 2–3 concrete follow-up analyses or questions the user can ask next in this chat."
             )
         else:
@@ -5525,7 +5559,8 @@ def generate_conversational_reply(
                 f"You are an expert, friendly Geodetic & Remote Sensing (Earth Observation) AI specialist. "
                 f"Respond thoroughly and clearly in natural {lang_name} using clean Markdown.\n"
                 f"Use the provided recent analysis context (if any) to answer the user's follow-up question accurately with exact numbers, "
-                f"explain geodetic/EO concepts clearly, or draft publication-ready report paragraphs when asked. Never fabricate metrics not present in the context."
+                f"explain geodetic/EO concepts clearly, or draft publication-ready report paragraphs when asked. Never fabricate metrics not present in the context. "
+                f"Never print raw JSON/code variable names or draw ASCII bar charts."
             )
 
         ctx_block = (
@@ -5554,7 +5589,7 @@ def generate_conversational_reply(
             "contents": contents,
             "generationConfig": {
                 "temperature": 0.4,
-                "maxOutputTokens": 4096,
+                "maxOutputTokens": 6144,
             },
         }
         try:

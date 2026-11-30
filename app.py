@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import gc
+import html
 import importlib
 import json
 import os
@@ -7521,28 +7522,34 @@ def format_ts_delta_kpi(
 ) -> tuple[str, str, str | None]:
     """Return ``(card_label, main_value_str, sub_delta_str)`` for the 4th time-series KPI card.
 
-    Guarantees that a card labeled ``Δ <INDEX>`` ALWAYS displays the signed difference
-    (``t2 - t1`` from ``change_summary['delta_mean']`` / ``change_summary['mean']`` or
-    ``ts_df['mean'].iloc[-1] - ts_df['mean'].iloc[0]``), never the series average, with
-    ``Povp.: <mean>`` / ``Mean: <mean>`` as a neutral sub-label. If only a single date
-    exists (no Δ), labels the card ``Povprečje <INDEX>`` / ``Mean <INDEX>``.
+    Uses the exact time-series difference ``ts_delta = round(ts_end_val - ts_start_val, 4)``
+    over reliable observations first so the KPI card ALWAYS matches the AI narrative summary
+    table identically (no conflicting ``Δ`` numbers!), with ``Povp.: <mean>`` / ``Mean: <mean>``
+    as a neutral sub-label. If only a single date exists, labels the card ``Povprečje <INDEX>``.
     """
     cs = change_summary if isinstance(change_summary, dict) else {}
+    rel_df = ts_df
+    if isinstance(ts_df, pd.DataFrame) and not ts_df.empty and "analysis_reliable" in ts_df.columns:
+        rel_sub = ts_df.loc[ts_df["analysis_reliable"].astype(bool)].reset_index(drop=True)
+        if len(rel_sub) >= 2:
+            rel_df = rel_sub
+
     mean_val: float | None = None
-    if isinstance(ts_df, pd.DataFrame) and not ts_df.empty and "mean" in ts_df.columns:
-        vals = pd.to_numeric(ts_df["mean"], errors="coerce").dropna()
+    delta_val: float | None = None
+    if isinstance(rel_df, pd.DataFrame) and not rel_df.empty and "mean" in rel_df.columns:
+        vals = pd.to_numeric(rel_df["mean"], errors="coerce").dropna()
         if not vals.empty:
             mean_val = float(vals.mean())
-
-    delta_val: float | None = None
-    if cs.get("delta_mean") is not None:
-        delta_val = float(cs["delta_mean"])
-    elif cs.get("mean") is not None:
-        delta_val = float(cs["mean"])
-    elif isinstance(ts_df, pd.DataFrame) and len(ts_df) >= 2 and "mean" in ts_df.columns:
-        vals = pd.to_numeric(ts_df["mean"], errors="coerce").dropna()
         if len(vals) >= 2:
-            delta_val = float(vals.iloc[-1]) - float(vals.iloc[0])
+            ts_start = round(float(vals.iloc[0]), 4)
+            ts_end = round(float(vals.iloc[-1]), 4)
+            delta_val = round(ts_end - ts_start, 4)
+
+    if delta_val is None:
+        if cs.get("delta_mean") is not None:
+            delta_val = float(cs["delta_mean"])
+        elif cs.get("mean") is not None:
+            delta_val = float(cs["mean"])
 
     if delta_val is not None:
         sub_lbl = (
@@ -8372,17 +8379,33 @@ def _render_ai_chat_analysis_fragment(
             else f"{d_start_s} → {d_end_s}"
         )
 
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Št. datumov" if lang == "sl" else "Valid Dates", f"{len(ts_ai)}")
-        m2.metric("Obdobje t1 → t2" if lang == "sl" else "Period t1 → t2", period_kpi)
-        m3.metric("Trend", trend_str)
-        m4.metric(
-            kpi4_lbl,
-            kpi4_val,
-            delta=kpi4_sub,
-            delta_color="off",
+        crs_kpi_val = format_crs_label(ai_crs_show, short=True)
+        kpi_items = [
+            ("Št. datumov" if lang == "sl" else "Valid Dates", f"{len(ts_ai)}", None),
+            ("Obdobje" if lang == "sl" else "Period", period_kpi, None),
+            ("Trend", trend_str, None),
+            (kpi4_lbl, kpi4_val, kpi4_sub),
+            (t("ai_plan_crs"), crs_kpi_val, None),
+        ]
+        kpi_cards_html = "".join(
+            (
+                '<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;'
+                'padding:10px 12px;min-width:0;display:flex;flex-direction:column;gap:2px;">'
+                f'<div style="font-size:11.5px;font-weight:600;color:#64748B;line-height:1.25;">{html.escape(str(lbl))}</div>'
+                f'<div style="font-size:18px;font-weight:700;color:#0F172A;line-height:1.25;white-space:nowrap;">{html.escape(str(val))}</div>'
+                + (
+                    f'<div style="font-size:11.5px;font-weight:600;color:#475569;margin-top:1px;">{html.escape(str(sub))}</div>'
+                    if sub
+                    else ""
+                )
+                + "</div>"
+            )
+            for lbl, val, sub in kpi_items
         )
-        m5.metric(t("ai_plan_crs"), format_crs_label(ai_crs_show, short=True))
+        st.markdown(
+            f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:6px 0 12px 0;">{kpi_cards_html}</div>',
+            unsafe_allow_html=True,
+        )
 
         def _draw_ts_plotly_and_table() -> None:
             fig_ai_ts = go.Figure()
