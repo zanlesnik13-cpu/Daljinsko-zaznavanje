@@ -706,6 +706,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gnss_local_header": "🛰️ Lokalni pregled ovir (Sentinel-2 10 m + 50 m / 100 m krožnice)",
         "gnss_local_unavail": "Lokalni sloj Sentinel-2 za to stojišče trenutno ni bil naložen (ali je izklopljen).",
         "gnss_btn_dl_csv": "💾 Prenesi načrt GNSS izmere (.csv)",
+        "ai_photo_expander": "📷 Priloži terensko fotografijo lokacije (opcijsko — za analizo GNSS ovir / terena)",
+        "ai_photo_upload_label": "Terenska fotografija stojišča (JPG / PNG / WEBP)",
+        "ai_photo_compass_label": "Smer pogleda kamere (za azimutno poravnavo ovir)",
+        "ai_photo_attached_badge": "📷 Priložena terenska fotografija",
+        "ai_gnss_open_ws5_btn": "🛰️ Odpri točko v 5. GNSS Planiranje",
+        "ai_gnss_dl_txt_btn": "💾 Prenesi terenski GNSS načrt (.txt)",
+        "ws5_ask_ai_gnss_btn": "🤖 Vprašaj AI Pomočnika o tej GNSS točki",
+        "gnss_strategy_title": "🧭 Priporočena geodetska metoda in ocena stojišča",
         # Quality & UX fixes: AOI cloud fallback, keyboard-free scene picker, 2-3 date comparator
         "aoi_clear_thr_label": "Prag jasnih pikslov v AOI [%]:",
         "aoi_clear_thr_help": (
@@ -1757,6 +1765,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gnss_local_header": "🛰️ Local Obstruction Overview (Sentinel-2 10 m + 50 m / 100 m Rings)",
         "gnss_local_unavail": "Local Sentinel-2 imagery for this station was not loaded (or disabled).",
         "gnss_btn_dl_csv": "💾 Download GNSS Mission Plan (.csv)",
+        "ai_photo_expander": "📷 Attach a field site photo (optional — for GNSS obstruction / terrain analysis)",
+        "ai_photo_upload_label": "Field station photo (JPG / PNG / WEBP)",
+        "ai_photo_compass_label": "Camera compass heading (for azimuth sector alignment)",
+        "ai_photo_attached_badge": "📷 Field photo attached",
+        "ai_gnss_open_ws5_btn": "🛰️ Open point in 5. GNSS Planning",
+        "ai_gnss_dl_txt_btn": "💾 Download GNSS Field Plan (.txt)",
+        "ws5_ask_ai_gnss_btn": "🤖 Ask AI Assistant about this GNSS point",
+        "gnss_strategy_title": "🧭 Recommended Geodetic Method & Site Score",
         # Quality & UX fixes: AOI cloud fallback, keyboard-free scene picker, 2-3 date comparator
         "aoi_clear_thr_label": "AOI Clear Pixel Threshold [%]:",
         "aoi_clear_thr_help": (

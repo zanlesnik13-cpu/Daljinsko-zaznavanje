@@ -86,6 +86,11 @@ def sanitize_json_payload(obj: Any, *, depth: int = 0) -> Any:
                     "dataarray",
                     "overlay_b64",
                     "overlay_uri",
+                    "photo_b64",
+                    "image_b64",
+                    "inline_data",
+                    "raw_photo",
+                    "photo_thumb",
                 )
             ):
                 continue
@@ -111,6 +116,13 @@ _REPLAY_PLAN_KEYS: tuple[str, ...] = (
     "start_date",
     "end_date",
     "event_date",
+    "survey_date",
+    "start_hour",
+    "end_hour",
+    "cutoff_deg",
+    "constellations",
+    "method_hint",
+    "photo_obstruction_summary",
     "target_season",
     "interval",
     "index",
@@ -158,7 +170,7 @@ def _extract_compact_replay_plan(raw_plan: Any) -> dict[str, Any]:
 
 
 def sanitize_chat_messages(messages: Any) -> list[dict[str, Any]]:
-    """Return a compact, JSON-safe list of AI chat turns (strips heavy visual blobs, keeps replay_plan)."""
+    """Return a compact, JSON-safe list of AI chat turns (strips heavy visual/photo blobs, keeps replay_spec)."""
     if not isinstance(messages, (list, tuple)):
         return []
     cleaned: list[dict[str, Any]] = []
@@ -179,16 +191,16 @@ def sanitize_chat_messages(messages: Any) -> list[dict[str, Any]]:
             entry["result_id"] = str(raw["result_id"])[:120]
         if raw.get("fallback_note"):
             entry["fallback_note"] = str(raw["fallback_note"])[:500]
+        if raw.get("photo_note"):
+            entry["photo_note"] = str(raw["photo_note"])[:240]
 
         raw_spec = raw.get("replay_spec")
         if isinstance(raw_spec, dict) and raw_spec:
-            spec_clean = {
-                str(k): sanitize_json_payload(v)
-                for k, v in raw_spec.items()
-                if v is not None
-            }
-            if spec_clean:
-                entry["replay_spec"] = spec_clean
+            spec_clean = sanitize_json_payload(raw_spec)
+            if isinstance(spec_clean, dict) and spec_clean:
+                spec_clean = {k: v for k, v in spec_clean.items() if v is not None}
+                if spec_clean:
+                    entry["replay_spec"] = spec_clean
 
         raw_replay = raw.get("replay_plan") if isinstance(raw.get("replay_plan"), dict) else raw.get("plan")
         compact_plan = _extract_compact_replay_plan(raw_replay)
@@ -210,7 +222,7 @@ def sanitize_chat_messages(messages: Any) -> list[dict[str, Any]]:
             if compact_meta:
                 entry["result_meta"] = compact_meta
         elif (
-            entry.get("action") == "run_analysis"
+            entry.get("action") in ("run_analysis", "gnss_planning")
             or bool(entry.get("replay_spec"))
             or bool(compact_plan.get("task_type") or compact_plan.get("action"))
         ):

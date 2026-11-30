@@ -58,8 +58,15 @@ from geodezija_crs import (
     get_safe_processing_resolution,
     is_in_slovenia,
     is_low_ram_cloud,
+    convert_from_wgs84_all,
 )
-from gnss_plan import run_gnss_mission_plan
+from gnss_plan import (
+    CONSTELLATIONS as GNSS_CONSTELLATIONS,
+    build_gnss_field_report_txt,
+    fetch_noaa_kp_index,
+    recommend_gnss_survey_strategy,
+    run_gnss_mission_plan,
+)
 from kartografija import DEFAULT_LAYOUT_CONFIG, LAYOUT_PRESETS, merge_layout_config
 from map_overlay import raster_to_map_overlay_png
 from nesrece import (
@@ -1911,22 +1918,67 @@ def build_technical_summary(
                 f"Terrain Slope: mean={ds.get('mean_slope_deg', 0):.2f}°, max={ds.get('max_slope_deg', 0):.2f}° | Steep >20°: {ds.get('steep_20_ha', 0):,.2f} ha ({ds.get('steep_20_pct', 0):.1f}%)"
             )
     elif task == "gnss_plan":
-        gs = (result.get("gnss_result") or {}).get("summary") or {}
-        wins = ", ".join(gs.get("optimal_windows") or []) or "—"
+        g_res = result.get("gnss_result") or {}
+        gs = g_res.get("summary") or {}
+        ep_m = g_res.get("ephemeris_meta") or {}
+        kp_i = g_res.get("kp_info") or {}
+        strat = g_res.get("strategy") or gs.get("strategy") or {}
+        photo_obs = g_res.get("photo_obstruction") or {}
+        consts_s = " + ".join(g_res.get("constellations") or list(GNSS_CONSTELLATIONS))
+        top_w = gs.get("top_windows") or []
+        wins = (
+            ", ".join(f"{w['start_time']}–{w['end_time']} (PDOP {w['mean_pdop']:.2f})" for w in top_w[:3])
+            if top_w
+            else (", ".join(gs.get("optimal_windows") or []) or "—")
+        )
         if lang == "sl":
-            lines.append(f"Datum načrtovanja GNSS: {plan['event_date']} (GPS + Galileo + GLONASS)")
+            lines.append(f"Datum načrtovanja GNSS: {g_res.get('plan_date', plan.get('event_date', ''))} ({consts_s})")
+            lines.append(
+                f"Vir efemerid: {ep_m.get('source_name', 'CelesTrak / NORAD TLE (SGP4)')} | Epoha: {ep_m.get('ephemeris_epoch_utc', '')}"
+            )
             lines.append(
                 f"Povprečno vidni sateliti (z ovirami / odprto): {gs.get('avg_vis_real', 0):.1f} / {gs.get('avg_vis_open', 0):.1f} | "
-                f"Min PDOP: {gs.get('min_pdop_real', 0):.2f} | Zastiranje neba: {gs.get('sky_blocked_pct', 0):.1f} %"
+                f"Min/Povp. PDOP: {gs.get('min_pdop_real', 0):.2f} / {gs.get('mean_pdop_real', 0):.2f} | "
+                f"Odprto nebo (SVF): {gs.get('svf_pct', 0):.1f} %"
             )
-            lines.append(f"Optimalna okna izmere (PDOP ≤ 2,5): {wins}")
+            if kp_i:
+                lines.append(f"Ionosfera (NOAA Kp): Kp = {kp_i.get('kp', 2.0)} ({kp_i.get('label_sl', '')})")
+            if strat:
+                lines.append(
+                    f"Ocena stojišča: {strat.get('site_score', 0)}/100 | Večpotnost (multipath): {strat.get('multipath_risk_sl', 'Nizko')} | "
+                    f"Priporočena metoda: {strat.get('recommended_method_sl', '')} — {strat.get('recommended_duration_sl', '')}"
+                )
+            lines.append(f"Top 3 optimalna okna izmere: {wins}")
+            if isinstance(photo_obs, dict) and photo_obs.get("available"):
+                lines.append(
+                    f"Analiza terenske fotografije: ocenjeno odprto nebo {photo_obs.get('estimated_sky_openness_pct')} %, "
+                    f"lokalna maska ~{photo_obs.get('estimated_local_mask_deg')}°, "
+                    f"večpotnost {photo_obs.get('multipath_risk')}. {photo_obs.get('affected_sector_note', '')}"
+                )
         else:
-            lines.append(f"GNSS Planning Date: {plan['event_date']} (GPS + Galileo + GLONASS)")
+            lines.append(f"GNSS Planning Date: {g_res.get('plan_date', plan.get('event_date', ''))} ({consts_s})")
+            lines.append(
+                f"Ephemeris Source: {ep_m.get('source_name_en', 'CelesTrak / NORAD TLE (SGP4)')} | Epoch: {ep_m.get('ephemeris_epoch_utc', '')}"
+            )
             lines.append(
                 f"Avg Visible Satellites (Real / Open Sky): {gs.get('avg_vis_real', 0):.1f} / {gs.get('avg_vis_open', 0):.1f} | "
-                f"Min PDOP: {gs.get('min_pdop_real', 0):.2f} | Sky Blocked: {gs.get('sky_blocked_pct', 0):.1f}%"
+                f"Min/Mean PDOP: {gs.get('min_pdop_real', 0):.2f} / {gs.get('mean_pdop_real', 0):.2f} | "
+                f"Sky View Factor (SVF): {gs.get('svf_pct', 0):.1f}%"
             )
-            lines.append(f"Optimal Measurement Windows (PDOP ≤ 2.5): {wins}")
+            if kp_i:
+                lines.append(f"Ionosphere (NOAA Kp): Kp = {kp_i.get('kp', 2.0)} ({kp_i.get('label_en', '')})")
+            if strat:
+                lines.append(
+                    f"Site Score: {strat.get('site_score', 0)}/100 | Multipath Risk: {strat.get('multipath_risk_en', 'Low')} | "
+                    f"Recommended Method: {strat.get('recommended_method_en', '')} — {strat.get('recommended_duration_en', '')}"
+                )
+            lines.append(f"Top 3 Optimal Survey Windows: {wins}")
+            if isinstance(photo_obs, dict) and photo_obs.get("available"):
+                lines.append(
+                    f"Field Photo Vision Analysis: estimated sky openness {photo_obs.get('estimated_sky_openness_pct')}%, "
+                    f"local mask ~{photo_obs.get('estimated_local_mask_deg')}°, "
+                    f"multipath {photo_obs.get('multipath_risk')}. {photo_obs.get('affected_sector_note', '')}"
+                )
     else:
         if lang == "sl":
             lines.append(f"Datum posnetka: {result.get('date_str', '')} ({result.get('tile', '')})")
@@ -2090,9 +2142,35 @@ def build_analysis_context_dict(
         for k, v in list(g_sum.items()):
             if isinstance(v, float) and not np.isfinite(v):
                 g_sum[k] = None
+        ep_m = dict(g_res.get("ephemeris_meta") or {})
+        kp_i = dict(g_res.get("kp_info") or {})
+        strat = dict(g_res.get("strategy") or g_sum.get("strategy") or {})
+        photo_obs = g_res.get("photo_obstruction")
+        compact_photo = (
+            {
+                "available": bool(photo_obs.get("available")),
+                "compass_dir": str(photo_obs.get("compass_dir") or "unknown"),
+                "estimated_sky_openness_pct": photo_obs.get("estimated_sky_openness_pct"),
+                "estimated_local_mask_deg": photo_obs.get("estimated_local_mask_deg"),
+                "obstruction_types": list(photo_obs.get("obstruction_types") or []),
+                "multipath_risk": str(photo_obs.get("multipath_risk") or ""),
+                "affected_sector_note": str(photo_obs.get("affected_sector_note") or ""),
+                "field_setup_tips": str(photo_obs.get("field_setup_tips") or ""),
+            }
+            if isinstance(photo_obs, dict) and photo_obs.get("available")
+            else None
+        )
         ctx.update(
             {
                 "orbit_source": str(g_res.get("orbit_source", "")),
+                "ephemeris_source": str(ep_m.get("source_name") or "CelesTrak / NORAD TLE (SGP4)"),
+                "ephemeris_epoch_utc": str(ep_m.get("ephemeris_epoch_utc") or ""),
+                "constellations": list(g_res.get("constellations") or list(GNSS_CONSTELLATIONS)),
+                "plan_date": str(g_res.get("plan_date") or ""),
+                "cutoff_deg": float(g_res.get("cutoff_deg", 15.0)),
+                "kp_info": kp_i,
+                "strategy": strat,
+                "photo_obstruction": compact_photo,
                 "gnss_summary": g_sum,
             }
         )
@@ -3009,25 +3087,55 @@ def execute_ai_plan(
         return base_out
 
     # --- B. GNSS Mission Planning ---
-    if task == "gnss_plan":
-        plan_dt = datetime.strptime(plan["event_date"], "%Y-%m-%d").date()
+    if task in ("gnss_plan", "gnss_planning"):
+        raw_sdate = str(plan.get("survey_date") or plan.get("event_date") or "").strip()
+        try:
+            plan_dt = datetime.strptime(raw_sdate, "%Y-%m-%d").date()
+        except Exception:
+            plan_dt = date.today() + timedelta(days=1)
+
+        gnss_consts = tuple(
+            c for c in (plan.get("constellations") or list(GNSS_CONSTELLATIONS))
+            if c in GNSS_CONSTELLATIONS
+        ) or tuple(GNSS_CONSTELLATIONS)
+        gnss_cutoff = float(_sfloat(plan.get("cutoff_deg"), 15.0))
+        gnss_cutoff = max(5.0, min(35.0, gnss_cutoff))
+        gnss_sh = max(0, min(23, int(_sint(plan.get("start_hour"), 7))))
+        gnss_eh = max(gnss_sh + 1, min(24, int(_sint(plan.get("end_hour"), 18))))
+        gnss_method_hint = str(plan.get("method_hint") or "auto").strip()
+        photo_obs = plan.get("photo_obstruction") if isinstance(plan.get("photo_obstruction"), dict) else None
+
         gnss_out = run_gnss_mission_plan(
             lat_deg=lat,
             lon_deg=lon,
             plan_date=plan_dt,
-            constellations=("GPS", "Galileo", "GLONASS"),
-            cutoff_deg=10.0,
+            constellations=gnss_consts,
+            cutoff_deg=gnss_cutoff,
             ant_height_m=2.0,
             use_dem=True,
             use_s2_obstacles=True,
+            use_live_tle=True,
             tz_name="Europe/Ljubljana",
             step_minutes=15,
+            session_start_hour=gnss_sh,
+            session_end_hour=gnss_eh,
             target_epsg=target_epsg,
+            photo_obstruction=photo_obs,
+            method_hint=gnss_method_hint,
             progress_cb=lambda f, m: _prog(0.15 + 0.80 * f, m),
         )
         tl_df: pd.DataFrame = gnss_out["timeline_df"]
         csv_bytes = tl_df.to_csv(index=False).encode("utf-8")
-        csv_fname = f"AI_GNSS_{plan['place_name']}_{plan_dt.isoformat()}.csv"
+        safe_place = re.sub(r"[^A-Za-z0-9_-]+", "_", str(plan.get("place_name") or "GNSS")).strip("_") or "GNSS"
+        csv_fname = f"AI_GNSS_{safe_place}_{plan_dt.isoformat()}.csv"
+        coords_all = convert_from_wgs84_all(lat, lon)
+        txt_bytes = build_gnss_field_report_txt(
+            gnss_out,
+            kp_info=gnss_out.get("kp_info"),
+            coords_all=coords_all,
+            lang=lang,
+        )
+        txt_fname = f"GNSS_Terenski_Nacrt_{safe_place}_{plan_dt.isoformat()}.txt"
         gc.collect()
         base_out.update(
             {
@@ -3035,6 +3143,8 @@ def execute_ai_plan(
                 "gnss_result": gnss_out,
                 "csv_bytes": csv_bytes,
                 "csv_filename": csv_fname,
+                "txt_bytes": txt_bytes,
+                "txt_filename": txt_fname,
             }
         )
         base_out["technical_summary"] = build_technical_summary(plan, base_out, lang=lang)
@@ -4626,8 +4736,9 @@ def _route_user_message_local(
     chat_history: Sequence[dict[str, Any]] | None = None,
     last_context: dict[str, Any] | None = None,
     lang: str = "sl",
+    has_photo: bool = False,
 ) -> dict[str, Any]:
-    """Deterministic offline intent router separating 'generate_map', 'run_analysis', 'ask_clarification', and 'chat_qa'."""
+    """Deterministic offline intent router separating 'gnss_planning', 'generate_map', 'run_analysis', 'ask_clarification', and 'chat_qa'."""
     raw_msg = str(message or "").strip()
     raw_norm = _normalize_ascii(raw_msg)
     raw_is_pure_qa = (
@@ -4783,7 +4894,43 @@ def _route_user_message_local(
             "fallback_note_en": "",
         }
 
-    # 3. Explicit spatial/temporal/DEM/GNSS execution request -> run_analysis
+    # 3. Explicit spatial/temporal/DEM/GNSS execution request -> run_analysis / gnss_planning
+    is_gnss_req = _is_gnss_planning_query(effective_msg, has_photo=bool(has_photo))
+    if is_gnss_req:
+        plan = parse_eo_request_local(effective_msg)
+        gnss_p = extract_gnss_plan_params(effective_msg)
+        plan["task_type"] = "gnss_plan"
+        plan["event_date"] = gnss_p["survey_date"]
+        plan["survey_date"] = gnss_p["survey_date"]
+        plan["start_hour"] = gnss_p["start_hour"]
+        plan["end_hour"] = gnss_p["end_hour"]
+        plan["cutoff_deg"] = gnss_p["cutoff_deg"]
+        plan["constellations"] = gnss_p["constellations"]
+        plan["method_hint"] = gnss_p["method_hint"]
+        if (
+            refers_same_area
+            and not has_place
+            and isinstance(last_context, dict)
+            and last_context.get("place_name")
+        ):
+            plan["place_name"] = str(last_context["place_name"])
+        return {
+            "action": "gnss_planning",
+            "intent": "gnss_planning",
+            "plan": plan,
+            "fusion_mode": FUSION_SINGLE,
+            "sensors": list(gnss_p["constellations"]),
+            "fusion_rationale": "",
+            "layout_overrides": None,
+            "target_layer": "latest_ai",
+            "reset_layout": False,
+            "clarification_question": None,
+            "engine": "local",
+            "gemini_model": None,
+            "fallback_note_sl": "",
+            "fallback_note_en": "",
+        }
+
     should_run = (
         (has_run_verb and (has_eo_subject or has_place or refers_same_area))
         or (has_eo_subject and (has_place or has_year_or_month or refers_same_area))
@@ -4831,6 +4978,249 @@ def _route_user_message_local(
     }
 
 
+_GNSS_PLANNING_CUES: tuple[str, ...] = (
+    "gnss",
+    "rtk",
+    "pdop",
+    "hdop",
+    "vdop",
+    "gdop",
+    "skyplot",
+    "vidljivost satelit",
+    "vidnost satelit",
+    "satellite visibility",
+    "gnss nacrt",
+    "gnss plan",
+    "nacrt izmer",
+    "planiranj",
+    "staticn",
+    "fast-static",
+    "efemerid",
+    "galileo",
+    "glonass",
+    "beidou",
+    "odprto nebo",
+    "open sky",
+    "signal vrs",
+    "vrs signal",
+    "maska ovir",
+    "obstruction mask",
+)
+
+
+def _is_gnss_planning_query(message: str, *, has_photo: bool = False) -> bool:
+    """Detect Slovenian/English GNSS mission-planning queries (including photo-attached site checks)."""
+    norm = _normalize_ascii(message)
+    if any(cue in norm for cue in _GNSS_PLANNING_CUES):
+        # Avoid hijacking pure conceptual Q&A like "Kaj je PDOP?"
+        is_pure_qa = bool(re.match(r"^(kaj je|what is|razlozi|explain|definiraj|define)\b", norm))
+        if not is_pure_qa:
+            return True
+    if has_photo and any(k in norm for k in ("satelit", "gps", "ovire", "nebo", "izmer", "meritv", "survey", "horizon", "sky")):
+        return True
+    return False
+
+
+def extract_gnss_plan_params(message: str) -> dict[str, Any]:
+    """Extract GNSS survey date, start/end hours, cutoff angle, constellations, and method hint from natural language."""
+    norm = _normalize_ascii(message)
+    today = date.today()
+    survey_dt = today + timedelta(days=1)  # Default: tomorrow
+
+    if "pojutrisnjem" in norm or "day after tomorrow" in norm:
+        survey_dt = today + timedelta(days=2)
+    elif "jutri" in norm or "tomorrow" in norm:
+        survey_dt = today + timedelta(days=1)
+    elif "danes" in norm or "today" in norm:
+        survey_dt = today
+    else:
+        m_iso = re.search(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", message)
+        m_eu = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b", message)
+        if m_iso:
+            try:
+                survey_dt = date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+            except ValueError:
+                pass
+        elif m_eu:
+            try:
+                survey_dt = date(int(m_eu.group(3)), int(m_eu.group(2)), int(m_eu.group(1)))
+            except ValueError:
+                pass
+
+    # Hour range: e.g. "med 8:00 in 12:00", "od 8 do 12", "between 8 and 14", "8:00-12:00"
+    start_h, end_h = 7, 18
+    m_hr = re.search(
+        r"(?:med|od|between|from)\s+(\d{1,2})(?::\d{2})?\s*(?:h|ur[aie]?)?\s*(?:in|do|and|to|-|–)\s*(\d{1,2})(?::\d{2})?",
+        norm,
+    )
+    if not m_hr:
+        m_hr = re.search(r"\b(\d{1,2}):00\s*[-–]\s*(\d{1,2}):00\b", message)
+    if m_hr:
+        try:
+            h1, h2 = int(m_hr.group(1)), int(m_hr.group(2))
+            if 0 <= h1 <= 23 and 1 <= h2 <= 24 and h2 > h1:
+                start_h, end_h = h1, h2
+        except ValueError:
+            pass
+
+    # Elevation cutoff mask
+    cutoff_deg = 15.0
+    m_cut = re.search(r"(?:mask[aeu]?|cutoff|elevacij\w*)\s*(?:kot\w*)?\s*(\d{1,2})\s*°?", norm)
+    if m_cut:
+        try:
+            c_v = float(m_cut.group(1))
+            if 5.0 <= c_v <= 35.0:
+                cutoff_deg = c_v
+        except ValueError:
+            pass
+
+    # Constellations (default: all 4; narrow only if user explicitly specifies "samo GPS" / "only GPS")
+    consts = list(GNSS_CONSTELLATIONS)
+    if any(k in norm for k in ("samo ", "only ")):
+        picked = [
+            c for c in GNSS_CONSTELLATIONS
+            if c.lower() in norm
+        ]
+        if picked:
+            consts = picked
+
+    # Method hint
+    method_hint = "auto"
+    if "static" in norm or "staticn" in norm:
+        method_hint = "Static"
+    elif "rtk" in norm or "signal" in norm:
+        method_hint = "RTK"
+
+    return {
+        "survey_date": survey_dt.isoformat(),
+        "start_hour": start_h,
+        "end_hour": end_h,
+        "cutoff_deg": cutoff_deg,
+        "constellations": consts,
+        "method_hint": method_hint,
+    }
+
+
+def analyze_field_photo_for_gnss(
+    image_bytes: bytes | None,
+    *,
+    compass_dir: str = "unknown",
+    user_prompt: str = "",
+    api_key: str | None = None,
+    model: str = DEFAULT_GEMINI_MODEL,
+    lang: str = "sl",
+) -> dict[str, Any]:
+    """Analyze a field site photo with Gemini Vision to estimate local GNSS sky obstructions & multipath risk.
+
+    Resizes the photo to max 1024 px JPEG before sending, never returns raw image bytes,
+    and degrades gracefully if no photo is provided or Gemini Vision is unavailable.
+    """
+    c_dir = str(compass_dir or "unknown").strip()
+    if not image_bytes or not isinstance(image_bytes, (bytes, bytearray)):
+        return {
+            "available": False,
+            "compass_dir": c_dir,
+            "note_sl": "Terenska fotografija ni bila priložena.",
+            "note_en": "No field photo was attached.",
+        }
+
+    resolved_key, _ = get_active_gemini_api_key(api_key)
+    if not resolved_key:
+        return {
+            "available": False,
+            "compass_dir": c_dir,
+            "note_sl": "Gemini Vision API ključ ni nastavljen — analiza ovir iz terenske fotografije je bila preskočena; uporabljen je popolni CelesTrak SGP4 + DEM + Sentinel-2 model.",
+            "note_en": "Gemini Vision API key is not configured — field-photo analysis was skipped; using full CelesTrak SGP4 + DEM + Sentinel-2 model.",
+        }
+
+    # Resize to max 1024 px JPEG (fast, low RAM)
+    try:
+        import base64
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(bytes(image_bytes))) as im:
+            im_rgb = im.convert("RGB")
+            im_rgb.thumbnail((1024, 1024))
+            buf = io.BytesIO()
+            im_rgb.save(buf, format="JPEG", quality=82, optimize=True)
+            jpeg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return {
+            "available": False,
+            "compass_dir": c_dir,
+            "note_sl": "Priložene fotografije ni bilo mogoče prebrati — uporabljen je satelitski DEM + Sentinel-2 model ovir.",
+            "note_en": "Could not decode the attached photo — using satellite DEM + Sentinel-2 obstruction model.",
+        }
+
+    lang_lbl = "Slovenian" if lang == "sl" else "English"
+    vision_prompt = (
+        "You are a licensed geodetic surveyor assessing a field site photograph for GNSS (RTK / Static) satellite visibility and multipath risk.\n"
+        f"Compass orientation provided by the surveyor: {c_dir}.\n"
+        f"Surveyor note: {user_prompt[:300]}\n"
+        f"Respond in STRICT JSON ONLY (no markdown fences) in {lang_lbl} with these exact keys:\n"
+        "{\n"
+        '  "estimated_sky_openness_pct": integer 0..100,\n'
+        '  "estimated_local_mask_deg": number 0..75 (effective local elevation obstruction angle in degrees caused by visible trees/buildings/walls),\n'
+        '  "obstruction_types": list of 1-4 concise obstruction strings visible in the photo (e.g. ["goste drevesne krošnje", "bližnja fasada objekta"]),\n'
+        '  "multipath_risk": "Nizko" | "Zmerno" | "Visoko",\n'
+        '  "affected_sector_note": concise 1-2 sentence description of which part of the sky is obstructed based on the photo and compass direction,\n'
+        '  "field_setup_tips": concrete 1-2 sentence geodetic field advice (pole height, offset distance from facade/trees, RTK vs Static)\n'
+        "}\n"
+        "Assess strictly from what is visible in the photo. Do not fabricate objects."
+    )
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": vision_prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64}},
+                ],
+            }
+        ],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.15,
+            "maxOutputTokens": 1024,
+        },
+    }
+    try:
+        raw_txt, used_m, _, _ = _call_gemini_rest_with_fallback(
+            payload, api_key=resolved_key, model=model, timeout=25
+        )
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.DOTALL).strip()
+        parsed = json.loads(cleaned)
+        open_pct = max(0, min(100, int(round(float(parsed.get("estimated_sky_openness_pct", 65))))))
+        mask_deg = max(0.0, min(75.0, round(float(parsed.get("estimated_local_mask_deg", 20.0)), 1)))
+        raw_mp = str(parsed.get("multipath_risk") or "Zmerno").strip().lower()
+        if raw_mp in ("visoko", "high"):
+            mp_clean = "Visoko"
+        elif raw_mp in ("nizko", "low"):
+            mp_clean = "Nizko"
+        else:
+            mp_clean = "Zmerno"
+        obs_types = [str(x).strip()[:80] for x in (parsed.get("obstruction_types") or []) if str(x).strip()][:5]
+        return {
+            "available": True,
+            "compass_dir": c_dir,
+            "estimated_sky_openness_pct": open_pct,
+            "estimated_local_mask_deg": mask_deg,
+            "obstruction_types": obs_types,
+            "multipath_risk": mp_clean,
+            "affected_sector_note": str(parsed.get("affected_sector_note") or "").strip()[:320],
+            "field_setup_tips": str(parsed.get("field_setup_tips") or "").strip()[:360],
+            "vision_model": used_m,
+        }
+    except Exception:
+        return {
+            "available": False,
+            "compass_dir": c_dir,
+            "note_sl": "Gemini Vision analiza fotografije trenutno ni bila uspešna — uporabljen je popolni CelesTrak SGP4 + DEM + Sentinel-2 model.",
+            "note_en": "Gemini Vision photo analysis was unavailable — using full CelesTrak SGP4 + DEM + Sentinel-2 model.",
+        }
+
+
 def _build_continental_gee_override_route(
     message: str,
     *,
@@ -4876,10 +5266,12 @@ def route_user_message(
     api_key: str | None = None,
     model: str = DEFAULT_GEMINI_MODEL,
     lang: str = "sl",
+    has_photo: bool = False,
 ) -> dict[str, Any]:
-    """Route a user chat message into ``'run_analysis'``, ``'generate_map'``, ``'ask_clarification'``, or ``'chat_qa'``."""
+    """Route a user chat message into ``'gnss_planning'``, ``'run_analysis'``, ``'generate_map'``, ``'ask_clarification'``, or ``'chat_qa'``."""
     gee_active = is_gee_ready()
     cont_msg_hit = _detect_continental_polar_region(message)
+    is_gnss_direct = _is_gnss_planning_query(message, has_photo=has_photo)
     resolved_key, _ = get_active_gemini_api_key(api_key)
     if resolved_key:
         history_lines: list[str] = []
@@ -4901,6 +5293,7 @@ def route_user_message(
         user_blob = (
             f"Today is {date.today().isoformat()}. Preferred language: {lang_hint}.\n"
             f"GEE_ACTIVE={str(gee_active).lower()} (Google Earth Engine server-side backend for continental regions).\n"
+            f"FIELD_PHOTO_ATTACHED={str(bool(has_photo)).lower()}.\n"
             f"Last executed analysis context: {ctx_snippet}\n"
             f"Current active MapLayoutConfig: {map_snippet}\n"
             f"Recent chat history:\n" + ("\n".join(history_lines) if history_lines else "(empty)") + "\n\n"
@@ -4925,7 +5318,6 @@ def route_user_message(
             if action == "generate_map":
                 raw_ov = parsed.get("layout_overrides") if isinstance(parsed.get("layout_overrides"), dict) else {}
                 clean_ov = sanitize_layout_overrides(raw_ov)
-                # Fill any subtle local cues if Gemini omitted them
                 t_layer = str(parsed.get("target_layer") or "latest_ai").strip().lower()
                 if t_layer not in _VALID_TARGET_LAYERS:
                     t_layer = "latest_ai"
@@ -4936,6 +5328,43 @@ def route_user_message(
                     "layout_overrides": clean_ov,
                     "target_layer": t_layer,
                     "reset_layout": bool(parsed.get("reset_layout", False)),
+                    "clarification_question": None,
+                    "engine": "gemini",
+                    "gemini_model": used_model,
+                    "fallback_note_sl": fb_sl,
+                    "fallback_note_en": fb_en,
+                }
+            if action in ("gnss_planning", "gnss_plan") or (
+                action in ("run_analysis", "time_series_and_comparison")
+                and isinstance(parsed.get("plan"), dict)
+                and (str(parsed["plan"].get("task_type") or "").strip().lower() in ("gnss_plan", "gnss_planning") or is_gnss_direct)
+            ):
+                raw_pl = dict(parsed.get("plan") or {})
+                raw_pl["task_type"] = "gnss_plan"
+                plan = validate_and_normalize_plan(raw_pl, engine="gemini", query=message)
+                gnss_p = extract_gnss_plan_params(message)
+                plan["task_type"] = "gnss_plan"
+                plan["survey_date"] = str(raw_pl.get("survey_date") or raw_pl.get("event_date") or gnss_p["survey_date"])
+                plan["event_date"] = plan["survey_date"]
+                plan["start_hour"] = int(_sint(raw_pl.get("start_hour"), gnss_p["start_hour"]))
+                plan["end_hour"] = int(_sint(raw_pl.get("end_hour"), gnss_p["end_hour"]))
+                plan["cutoff_deg"] = float(_sfloat(raw_pl.get("cutoff_deg"), gnss_p["cutoff_deg"]))
+                plan["constellations"] = list(raw_pl.get("constellations") or gnss_p["constellations"])
+                plan["method_hint"] = str(raw_pl.get("method_hint") or gnss_p["method_hint"])
+                plan["user_query"] = message
+                plan["gemini_model"] = used_model
+                plan["fallback_note_sl"] = fb_sl
+                plan["fallback_note_en"] = fb_en
+                return {
+                    "action": "gnss_planning",
+                    "intent": "gnss_planning",
+                    "plan": plan,
+                    "fusion_mode": FUSION_SINGLE,
+                    "sensors": list(plan["constellations"]),
+                    "fusion_rationale": "",
+                    "layout_overrides": None,
+                    "target_layer": "latest_ai",
+                    "reset_layout": False,
                     "clarification_question": None,
                     "engine": "gemini",
                     "gemini_model": used_model,
@@ -4977,10 +5406,17 @@ def route_user_message(
                     "fallback_note_en": fb_en,
                 }
             if action == "ask_clarification":
-                # Post-routing safeguard: NEVER refuse continental/polar queries (Amazon, Greenland, Antarctica)!
                 if cont_msg_hit is not None:
                     return _build_continental_gee_override_route(
                         message, lang=lang, used_model=used_model, fb_sl=fb_sl, fb_en=fb_en
+                    )
+                if is_gnss_direct:
+                    return _route_user_message_local(
+                        message,
+                        chat_history=chat_history,
+                        last_context=last_context,
+                        lang=lang,
+                        has_photo=has_photo,
                     )
                 clar_q = str(parsed.get("clarification_question") or "").strip()
                 if clar_q:
@@ -5021,6 +5457,7 @@ def route_user_message(
         chat_history=chat_history,
         last_context=last_context,
         lang=lang,
+        has_photo=has_photo,
     )
 
 
@@ -5681,6 +6118,37 @@ def build_replay_spec(
     resolved_comp = list(ai_out.get("extra_indices") or plan.get("complementary_indices") or [])
     resolved_season = str(plan.get("target_season") or _resolve_ai_target_season(plan))
 
+    task_raw = str(plan.get("task_type") or ai_out.get("kind") or "spectral_index").strip().lower()
+    if task_raw in ("gnss_plan", "gnss_planning"):
+        g_res = ai_out.get("gnss_result") or {}
+        p_obs = g_res.get("photo_obstruction") or plan.get("photo_obstruction")
+        photo_summary_str = ""
+        if isinstance(p_obs, dict) and p_obs.get("available"):
+            photo_summary_str = (
+                f"sky_open={p_obs.get('estimated_sky_openness_pct')}%, "
+                f"mask={p_obs.get('estimated_local_mask_deg')}deg, "
+                f"multipath={p_obs.get('multipath_risk')}, "
+                f"dir={p_obs.get('compass_dir', 'unknown')}. "
+                f"{str(p_obs.get('affected_sector_note') or '')[:180]}"
+            ).strip()
+        return {
+            "version": 1,
+            "action": "gnss_planning",
+            "location_name": str(ai_out.get("resolved_place") or plan.get("place_name") or plan.get("location_name") or ""),
+            "lat": round(float(resolved_lat), 6),
+            "lon": round(float(resolved_lon), 6),
+            "target_epsg": int(resolved_epsg),
+            "survey_date": str(g_res.get("plan_date") or plan.get("survey_date") or plan.get("event_date") or ""),
+            "start_hour": int(_sint(g_res.get("session_start_hour", plan.get("start_hour")), 7)),
+            "end_hour": int(_sint(g_res.get("session_end_hour", plan.get("end_hour")), 18)),
+            "cutoff_deg": float(_sfloat(g_res.get("cutoff_deg", plan.get("cutoff_deg")), 15.0)),
+            "constellations": list(g_res.get("constellations") or plan.get("constellations") or list(GNSS_CONSTELLATIONS)),
+            "method_hint": str(plan.get("method_hint") or "auto"),
+            "photo_obstruction_summary": photo_summary_str,
+            "engine": "sgp4",
+            "user_prompt": str(user_prompt or plan.get("user_query") or ""),
+        }
+
     return {
         "version": 1,
         "action": str(plan.get("task_type") or ai_out.get("kind") or "spectral_index"),
@@ -5760,10 +6228,43 @@ def reconstruct_plan_without_llm(
     if isinstance(spec, dict) and spec.get("lat") is not None and spec.get("lon") is not None:
         lat_v = float(spec["lat"])
         lon_v = float(spec["lon"])
+        task_t = str(spec.get("action") or spec.get("task_type") or "spectral_index").strip().lower()
+        if task_t in ("gnss_planning", "gnss_plan"):
+            s_date = str(spec.get("survey_date") or spec.get("event_date") or (date.today() + timedelta(days=1)).isoformat())
+            prompt_for_spec = str(user_prompt or spec.get("user_prompt") or spec.get("location_name") or "").strip()
+            raw_gnss: dict[str, Any] = {
+                "task_type": "gnss_plan",
+                "place_name": str(spec.get("location_name") or ""),
+                "location": str(spec.get("location_name") or ""),
+                "lat": lat_v,
+                "lon": lon_v,
+                "radius_m": 1500,
+                "event_date": s_date,
+                "start_date": s_date,
+                "end_date": s_date,
+            }
+            norm_plan = validate_and_normalize_plan(raw_gnss, query=prompt_for_spec)
+            norm_plan["task_type"] = "gnss_plan"
+            norm_plan["lat"] = lat_v
+            norm_plan["lon"] = lon_v
+            norm_plan["place_name"] = str(spec.get("location_name") or norm_plan.get("place_name") or "")
+            norm_plan["survey_date"] = s_date
+            norm_plan["event_date"] = s_date
+            norm_plan["start_hour"] = int(_sint(spec.get("start_hour"), 7))
+            norm_plan["end_hour"] = int(_sint(spec.get("end_hour"), 18))
+            norm_plan["cutoff_deg"] = float(_sfloat(spec.get("cutoff_deg"), 15.0))
+            norm_plan["constellations"] = list(spec.get("constellations") or list(GNSS_CONSTELLATIONS))
+            norm_plan["method_hint"] = str(spec.get("method_hint") or "auto")
+            if spec.get("target_epsg") is not None:
+                norm_plan["target_epsg"] = int(_parse_epsg_int(spec["target_epsg"]))
+            norm_plan["engine"] = "sgp4"
+            norm_plan["user_query"] = prompt_for_spec
+            norm_plan["user_prompt"] = prompt_for_spec
+            return norm_plan
+
         sensors_list = list(spec.get("sensors") or [SENSOR_S2])
         prim_sensor = str(sensors_list[0]) if sensors_list else SENSOR_S2
         prim_idx = str(spec.get("primary_index") or spec.get("index") or "NDVI").strip().upper()
-        task_t = str(spec.get("action") or spec.get("task_type") or "spectral_index").strip().lower()
         if task_t not in VALID_TASKS:
             task_t = "time_series_and_comparison" if spec.get("start_date") != spec.get("end_date") else "spectral_index"
         raw_from_spec: dict[str, Any] = {

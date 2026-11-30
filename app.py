@@ -117,6 +117,7 @@ from ai_pomocnik import (
     AI_EXAMPLE_PROMPTS,
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODEL_OPTIONS,
+    analyze_field_photo_for_gnss,
     apply_incremental_layout_overrides,
     build_analysis_context_dict,
     build_replay_spec,
@@ -205,6 +206,7 @@ from gnss_plan import (
     fetch_gnss_tle_catalog,
     fetch_noaa_kp_index,
     find_optimal_gnss_windows,
+    recommend_gnss_survey_strategy,
     run_gnss_mission_plan,
 )
 from i18n import t
@@ -6635,8 +6637,77 @@ def _render_cartography_fragment(
                 )
 
 
+def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") -> None:
+    """Render a compact geodetic RTK/SIGNAL vs. Static strategy, Multipath Risk & Site Score (0–100) card."""
+    g_sum = gnss_res.get("summary") or {}
+    strat = gnss_res.get("strategy") or g_sum.get("strategy")
+    if not isinstance(strat, dict):
+        kp_i = gnss_res.get("kp_info") or fetch_noaa_kp_index()
+        svf_v = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
+        mp_v = "Visoko" if svf_v < 50.0 else ("Zmerno" if svf_v < 75.0 else "Nizko")
+        mean_p = g_sum.get("mean_pdop_real", 2.0)
+        strat = recommend_gnss_survey_strategy(
+            svf_pct=svf_v,
+            mean_pdop=float(mean_p) if (mean_p is not None and np.isfinite(float(mean_p))) else 4.0,
+            kp_index=float(kp_i.get("kp", 2.0)),
+            multipath_risk=mp_v,
+            in_slovenia=is_in_slovenia(float(gnss_res.get("lat", 46.0)), float(gnss_res.get("lon", 14.5))),
+            avg_vis_sats=float(g_sum.get("avg_vis_real", 14.0)),
+        )
+    col_hex = str(strat.get("color_hex") or "#16A34A")
+    score = int(strat.get("site_score", 80))
+    method_txt = str(strat.get("recommended_method_en" if lang == "en" else "recommended_method_sl") or "")
+    dur_txt = str(strat.get("recommended_duration_en" if lang == "en" else "recommended_duration_sl") or "")
+    mp_txt = str(strat.get("multipath_risk_en" if lang == "en" else "multipath_risk_sl") or "")
+    rating_txt = str(strat.get("rating_en" if lang == "en" else "rating_sl") or "")
+    warns = list(strat.get("warnings_en" if lang == "en" else "warnings_sl") or [])
+    warn_html = (
+        "<div style='margin-top:6px;padding-top:6px;border-top:1px dashed #CBD5E1;font-size:12px;color:#991B1B;'>"
+        + "<br>".join(f"⚠️ {html.escape(str(w))}" for w in warns)
+        + "</div>"
+        if warns
+        else ""
+    )
+    bg_c = "#F0FDF4" if col_hex == "#16A34A" else ("#FFFBEB" if col_hex == "#D97706" else "#FEF2F2")
+    bd_c = "#BBF7D0" if col_hex == "#16A34A" else ("#FDE68A" if col_hex == "#D97706" else "#FECACA")
+    st.markdown(
+        f'<div style="background:{bg_c};border:1px solid {bd_c};border-left:4px solid {col_hex};'
+        f'border-radius:10px;padding:10px 14px;margin:8px 0 10px 0;color:#0F172A;font-size:12.8px;line-height:1.48;">'
+        f'<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">'
+        f'<span style="font-weight:700;font-size:13.5px;">{html.escape(t("gnss_strategy_title"))} — {html.escape(rating_txt)}</span>'
+        f'<span style="background:{col_hex};color:#FFFFFF;font-weight:700;padding:2px 10px;border-radius:999px;font-size:12px;">'
+        f'{"Ocena stojišča" if lang == "sl" else "Site Score"}: {score}/100</span>'
+        f'</div>'
+        f'<div style="margin-top:5px;">'
+        f'<b>{"Priporočena metoda" if lang == "sl" else "Recommended Method"}:</b> {html.escape(method_txt)} · '
+        f'<b>{"Večpotnost (Multipath)" if lang == "sl" else "Multipath Risk"}:</b> {html.escape(mp_txt)}<br>'
+        f'<b>{"Priporočen postopek" if lang == "sl" else "Recommended Session"}:</b> {html.escape(dur_txt)}'
+        f'</div>{warn_html}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Optional Field-Photo Vision Analysis Summary Card
+    p_obs = gnss_res.get("photo_obstruction")
+    if isinstance(p_obs, dict) and p_obs.get("available"):
+        obs_types_s = ", ".join(p_obs.get("obstruction_types") or []) or "—"
+        st.markdown(
+            f'<div style="background:#FAF5FF;border:1px solid #E9D5FF;border-left:4px solid #9333EA;'
+            f'border-radius:10px;padding:9px 13px;margin:4px 0 10px 0;color:#3B0764;font-size:12.5px;line-height:1.45;">'
+            f'<b>📷 {"Analiza terenske fotografije (Gemini Vision)" if lang == "sl" else "Field Photo Vision Analysis (Gemini Vision)"}:</b> '
+            f'{"Odprto nebo" if lang == "sl" else "Sky openness"} ≈ <b>{p_obs.get("estimated_sky_openness_pct")}%</b> · '
+            f'{"Lokalna maska" if lang == "sl" else "Local mask"} ≈ <b>{p_obs.get("estimated_local_mask_deg")}°</b> · '
+            f'{"Zaznane ovire" if lang == "sl" else "Detected obstructions"}: {html.escape(obs_types_s)}<br>'
+            f'{html.escape(str(p_obs.get("affected_sector_note") or ""))} '
+            f'<i>{html.escape(str(p_obs.get("field_setup_tips") or ""))}</i>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    elif isinstance(p_obs, dict) and (p_obs.get("note_sl") or p_obs.get("note_en")):
+        st.caption(f"📷 {p_obs.get('note_en' if lang == 'en' else 'note_sl')}")
+
+
 @st.fragment
-def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str) -> None:
+def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
     """Fragment za satelitsko karto odprtega neba (Esri + S2 RGB + Open-Sky maska + projekcija satelitov)."""
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
     t_labels = tl_df["time_str"].tolist()
@@ -6651,19 +6722,19 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str) -> N
             options=list(range(len(t_labels))),
             value=default_ep_idx,
             format_func=lambda idx: f"{t_labels[idx]} ({gnss_res['tz_name']})",
-            key="ws5_open_sky_map_epoch_slider",
+            key=f"{key_prefix}_open_sky_map_epoch_slider",
         )
     with mc2:
         show_open_sky = st.checkbox(
             "🟢 Odprto nebo" if lang == "sl" else "🟢 Open-Sky mask",
             value=True,
-            key="ws5_map_show_open_sky",
+            key=f"{key_prefix}_map_show_open_sky",
         )
     with mc3:
         show_s2_rgb = st.checkbox(
             "🛰️ Sentinel-2 RGB",
             value=False,
-            key="ws5_map_show_s2_rgb",
+            key=f"{key_prefix}_map_show_s2_rgb",
         )
 
     sta_lat = float(gnss_res["lat"])
@@ -6786,7 +6857,7 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str) -> N
         height=470,
         width=None,
         returned_objects=[],
-        key=f"ws5_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{int(show_s2_rgb)}",
+        key=f"{key_prefix}_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{int(show_s2_rgb)}",
     )
 
     # Compact legend + optional open-sky offset recommendation banner
@@ -6808,7 +6879,7 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str) -> N
 
 
 @st.fragment
-def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str) -> None:
+def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
     """Fragment za časovni drsnik, animirani 4-konstelacijski polarni GNSS Skyplot in tabelo satelitov."""
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
     t_labels = tl_df["time_str"].tolist()
@@ -6818,7 +6889,7 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str) -> None:
         options=list(range(len(t_labels))),
         value=default_ep_idx,
         format_func=lambda idx: f"{t_labels[idx]} ({gnss_res['tz_name']})",
-        key="tab7_skyplot_epoch_slider",
+        key=f"{key_prefix}_skyplot_epoch_slider",
     )
 
     ep_row = tl_df.iloc[int(chosen_ep_idx)]
@@ -6875,7 +6946,7 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str) -> None:
         selected_ep_idx=int(chosen_ep_idx),
         lang=lang,
     )
-    st.plotly_chart(fig_sky, width="stretch", key="tab7_skyplot_plotly")
+    st.plotly_chart(fig_sky, width="stretch", key=f"{key_prefix}_skyplot_plotly")
 
     # Compact Table of Satellites at Selected Epoch
     ep_sats = gnss_res["epoch_sat_states"][int(chosen_ep_idx)]
@@ -8404,93 +8475,180 @@ def _render_ai_chat_analysis_fragment(
         g_res = ai_res_show.get("gnss_result") or {}
         g_sum = g_res.get("summary") or {}
         tl_df = g_res.get("timeline_df")
-        opt_wins = g_sum.get("optimal_windows") or []
-        best_win = str(opt_wins[0]) if opt_wins else "—"
+        kp_i = g_res.get("kp_info") or fetch_noaa_kp_index()
+        top_wins = g_sum.get("top_windows") or []
+        best_win = (
+            f"{top_wins[0]['start_time']}–{top_wins[0]['end_time']}"
+            if top_wins
+            else (str((g_sum.get("optimal_windows") or ["—"])[0]))
+        )
         min_pdop = g_sum.get("min_pdop_real")
+        mean_pdop = g_sum.get("mean_pdop_real")
         min_pdop_s = (
             f"{float(min_pdop):.2f}"
             if (min_pdop is not None and np.isfinite(float(min_pdop)))
             else "—"
         )
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric(
-            "Vidni sateliti (real/odprto)" if lang == "sl" else "Visible Sats (real/open)",
-            f"{float(g_sum.get('avg_vis_real', 0.0)):.1f} / {float(g_sum.get('avg_vis_open', 0.0)):.1f}",
+        mean_pdop_s = (
+            f"{float(mean_pdop):.2f}"
+            if (mean_pdop is not None and np.isfinite(float(mean_pdop)))
+            else "—"
         )
-        m2.metric("Min PDOP", min_pdop_s)
-        m3.metric(
-            "Zastrtost neba" if lang == "sl" else "Sky Obstruction",
-            f"{float(g_sum.get('sky_blocked_pct', 0.0)):.1f} %",
+        svf_val = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
+
+        # Responsive 5-card KPI strip
+        st.markdown(
+            f'<div class="dz-kpi-grid" style="margin:6px 0 8px 0;">'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Vidni sateliti" if lang == "sl" else "Visible Sats"}</div>'
+            f'<div class="dz-kpi-val">{float(g_sum.get("avg_vis_real", 0.0)):.1f} / {float(g_sum.get("avg_vis_open", 0.0)):.1f}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">Min / Povp. PDOP</div>'
+            f'<div class="dz-kpi-val">{min_pdop_s} / {mean_pdop_s}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Odprto nebo (SVF)" if lang == "sl" else "Open Sky (SVF)"}</div>'
+            f'<div class="dz-kpi-val">{svf_val:.1f} %</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">NOAA Kp</div>'
+            f'<div class="dz-kpi-val">{kp_i.get("emoji", "🟢")} {kp_i.get("kp", 2.0)}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Optimalno okno" if lang == "sl" else "Best Window"}</div>'
+            f'<div class="dz-kpi-val" style="font-size:15px;">{html.escape(best_win)}</div></div>'
+            f'</div>',
+            unsafe_allow_html=True,
         )
-        m4.metric("Optimalno okno" if lang == "sl" else "Best Window", best_win)
+
+        # Geodetic Strategy, Site Score, Multipath & optional Field-Photo Vision Summary
+        _render_gnss_strategy_card(g_res, lang=lang)
 
         if isinstance(tl_df, pd.DataFrame) and not tl_df.empty:
-            fig_g = make_subplots(
-                rows=2,
-                cols=1,
-                shared_xaxes=True,
-                vertical_spacing=0.10,
-                subplot_titles=(
-                    "Vidnost satelitov (24 h)" if lang == "sl" else "Satellite Visibility (24 h)",
-                    "PDOP (realne ovire vs. odprto nebo)" if lang == "sl" else "PDOP (Real Obstacles vs. Open Sky)",
-                ),
+            ai_g_tab_map, ai_g_tab_sky, ai_g_tab_dop = st.tabs(
+                [
+                    "🛰️ Satelitska karta odprtega neba" if lang == "sl" else "🛰️ Satellite Open-Sky Map",
+                    "🌌 Animirani Skyplot (4 sistemi)" if lang == "sl" else "🌌 Animated Skyplot (4 Constellations)",
+                    "📈 DOP in vidljivost (24h)" if lang == "sl" else "📈 DOP & Visibility (24h)",
+                ]
             )
-            fig_g.add_trace(
-                go.Scatter(
-                    x=tl_df["time_str"],
-                    y=tl_df["visible_open"],
-                    mode="lines",
-                    name="Odprto nebo" if lang == "sl" else "Open Sky",
-                    line=dict(color="#94A3B8", width=1.6, dash="dot"),
-                ),
-                row=1,
-                col=1,
-            )
-            fig_g.add_trace(
-                go.Scatter(
-                    x=tl_df["time_str"],
-                    y=tl_df["visible_real"],
-                    mode="lines",
-                    name="Realno (DEM+S2)" if lang == "sl" else "Real (DEM+S2)",
-                    line=dict(color="#0F766E", width=2.4),
-                    fill="tozeroy",
-                    fillcolor="rgba(15, 118, 110, 0.14)",
-                ),
-                row=1,
-                col=1,
-            )
-            fig_g.add_trace(
-                go.Scatter(
-                    x=tl_df["time_str"],
-                    y=tl_df["pdop_open"],
-                    mode="lines",
-                    name="PDOP (odprto)" if lang == "sl" else "PDOP (open)",
-                    line=dict(color="#94A3B8", width=1.4, dash="dot"),
-                ),
-                row=2,
-                col=1,
-            )
-            fig_g.add_trace(
-                go.Scatter(
-                    x=tl_df["time_str"],
-                    y=tl_df["pdop_real"],
-                    mode="lines",
-                    name="PDOP (realno)" if lang == "sl" else "PDOP (real)",
-                    line=dict(color="#DC2626", width=2.2),
-                ),
-                row=2,
-                col=1,
-            )
-            fig_g.add_hline(y=2.5, line_dash="dash", line_color="#0F766E", row=2, col=1)
-            fig_g.update_layout(
-                height=460,
-                plot_bgcolor="#FFFFFF",
-                paper_bgcolor="#FFFFFF",
-                font=dict(color="#0F172A"),
-                legend=dict(orientation="h", yanchor="bottom", y=-0.20, xanchor="center", x=0.5),
-                margin=dict(l=48, r=20, t=42, b=52),
-            )
-            st.plotly_chart(fig_g, width="stretch", key=f"ai_chat_gnss_plotly_{result_id}")
+            with ai_g_tab_map:
+                _render_gnss_open_sky_map_fragment(gnss_res=g_res, lang=lang, key_prefix=f"ai_{result_id}")
+            with ai_g_tab_sky:
+                _render_gnss_skyplot_fragment(gnss_res=g_res, lang=lang, key_prefix=f"ai_{result_id}")
+            with ai_g_tab_dop:
+                if top_wins:
+                    tw_df = pd.DataFrame(
+                        [
+                            {
+                                "#": w["rank"],
+                                ("Časovno okno" if lang == "sl" else "Window"): f"{w['start_time']} – {w['end_time']}",
+                                ("Povp. PDOP" if lang == "sl" else "Mean PDOP"): round(float(w["mean_pdop"]), 2),
+                                "Max PDOP": round(float(w["max_pdop"]), 2),
+                                ("Povp. sat." if lang == "sl" else "Mean Sats"): round(float(w["mean_sats"]), 1),
+                                ("Ocena" if lang == "sl" else "Rating"): w["quality_en" if lang == "en" else "quality_sl"],
+                            }
+                            for w in top_wins
+                        ]
+                    )
+                    st.dataframe(tw_df, hide_index=True, width="stretch")
+
+                fig_g = make_subplots(
+                    rows=2,
+                    cols=1,
+                    shared_xaxes=True,
+                    vertical_spacing=0.10,
+                    subplot_titles=(
+                        "Vidni sateliti po konstelacijah (GPS · GLONASS · Galileo · BeiDou)"
+                        if lang == "sl"
+                        else "Visible Satellites by Constellation (GPS · GLONASS · Galileo · BeiDou)",
+                        "Geometrija DOP (GDOP / PDOP / HDOP / VDOP)"
+                        if lang == "sl"
+                        else "DOP Geometry (GDOP / PDOP / HDOP / VDOP)",
+                    ),
+                )
+                for const in GNSS_CONSTELLATIONS:
+                    col_c = f"vis_{const}"
+                    if col_c in tl_df.columns and const in (g_res.get("constellations") or GNSS_CONSTELLATIONS):
+                        fig_g.add_trace(
+                            go.Bar(
+                                x=tl_df["time_str"],
+                                y=tl_df[col_c],
+                                name=const,
+                                marker_color=GNSS_CONST_COLORS.get(const, "#2563EB"),
+                            ),
+                            row=1,
+                            col=1,
+                        )
+                fig_g.add_trace(
+                    go.Scatter(x=tl_df["time_str"], y=tl_df["gdop_real"], mode="lines", name="GDOP", line=dict(color="#64748B", width=1.5, dash="dot")),
+                    row=2, col=1,
+                )
+                fig_g.add_trace(
+                    go.Scatter(x=tl_df["time_str"], y=tl_df["pdop_real"], mode="lines", name="PDOP", line=dict(color="#DC2626", width=2.3)),
+                    row=2, col=1,
+                )
+                fig_g.add_trace(
+                    go.Scatter(x=tl_df["time_str"], y=tl_df["hdop_real"], mode="lines", name="HDOP", line=dict(color="#2563EB", width=1.7)),
+                    row=2, col=1,
+                )
+                fig_g.add_trace(
+                    go.Scatter(x=tl_df["time_str"], y=tl_df["vdop_real"], mode="lines", name="VDOP", line=dict(color="#D97706", width=1.7)),
+                    row=2, col=1,
+                )
+                fig_g.add_hline(y=2.0, line_dash="dash", line_color="#16A34A", line_width=1.2, row=2, col=1)
+                fig_g.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
+                fig_g.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
+                fig_g.update_yaxes(title_text="DOP", range=[0, 8], row=2, col=1, gridcolor="#E2E8F0")
+                fig_g.update_layout(
+                    barmode="stack",
+                    height=490,
+                    plot_bgcolor="#FFFFFF",
+                    paper_bgcolor="#FFFFFF",
+                    font=dict(color="#0F172A"),
+                    hovermode="x unified",
+                    legend=dict(orientation="h", yanchor="bottom", y=-0.20, xanchor="center", x=0.5),
+                    margin=dict(l=48, r=20, t=42, b=52),
+                )
+                st.plotly_chart(fig_g, width="stretch", key=f"ai_chat_gnss_plotly_{result_id}")
+
+        # Action buttons: Transfer directly to Workspace 5 & Download Field Plan (.txt)
+        act_c1, act_c2 = st.columns(2)
+        with act_c1:
+            if st.button(
+                t("ai_gnss_open_ws5_btn"),
+                type="secondary",
+                width="stretch",
+                key=f"ai_gnss_send_ws5_{result_id}",
+            ):
+                st.session_state["gnss_sta_lat"] = round(float(g_res.get("lat", ai_res_show.get("lat", 46.0569))), 6)
+                st.session_state["gnss_sta_lon"] = round(float(g_res.get("lon", ai_res_show.get("lon", 14.5058))), 6)
+                st.session_state["tab7_gnss_result"] = g_res
+                pw_g = dict(st.session_state.get("_pending_widget_state") or {})
+                try:
+                    pw_g["tab7_plan_date"] = datetime.strptime(str(g_res.get("plan_date", "")), "%Y-%m-%d").date()
+                except Exception:
+                    pass
+                pw_g["tab7_cutoff_deg"] = int(round(float(g_res.get("cutoff_deg", 15.0))))
+                pw_g["ws5_gnss_session_hours"] = (
+                    int(g_res.get("session_start_hour", 6)),
+                    int(g_res.get("session_end_hour", 18)),
+                )
+                pw_g["sidebar_active_ws_radio"] = "ws_gnss"
+                st.session_state["_pending_widget_state"] = pw_g
+                st.session_state["active_ws"] = "ws_gnss"
+                st.rerun()
+        with act_c2:
+            txt_dl = ai_res_show.get("txt_bytes")
+            if not txt_dl and isinstance(tl_df, pd.DataFrame) and not tl_df.empty:
+                txt_dl = build_gnss_field_report_txt(
+                    g_res,
+                    kp_info=kp_i,
+                    coords_all=convert_from_wgs84_all(float(g_res["lat"]), float(g_res["lon"])),
+                    lang=lang,
+                )
+            if txt_dl:
+                st.download_button(
+                    label=t("ai_gnss_dl_txt_btn"),
+                    data=txt_dl,
+                    file_name=str(ai_res_show.get("txt_filename") or f"GNSS_Terenski_Nacrt_{g_res.get('plan_date', 'plan')}.txt"),
+                    mime="text/plain",
+                    type="primary",
+                    width="stretch",
+                    key=f"ai_gnss_dl_txt_{result_id}",
+                )
 
     elif ai_kind_show in ("time_series", "time_series_and_comparison"):
         ts_ai: pd.DataFrame = ai_res_show["ts_df"]
@@ -13554,7 +13712,36 @@ def main() -> None:
                         height=0,
                     )
 
-        # --- 3. Spodnje pripeto vnosno polje za klepet (st.chat_input) + obdelava Uredi/Ponovi ---
+        # --- 3. Opcijska terenska fotografija za GNSS analizo + spodnje vnosno polje (st.chat_input) ---
+        photo_nonce = int(st.session_state.get("_ws6_photo_nonce", 0))
+        _compass_opts = [
+            ("unknown", "Neznana smer" if lang == "sl" else "Unknown heading"),
+            ("N", "Pogled proti S (N)" if lang == "sl" else "Facing North (N)"),
+            ("E", "Pogled proti V (E)" if lang == "sl" else "Facing East (E)"),
+            ("S", "Pogled proti J (S)" if lang == "sl" else "Facing South (S)"),
+            ("W", "Pogled proti Z (W)" if lang == "sl" else "Facing West (W)"),
+            ("360", "360° / navzgor (nebo)" if lang == "sl" else "360° / upward (sky)"),
+        ]
+        _compass_codes = [c[0] for c in _compass_opts]
+        _compass_labels = {c[0]: c[1] for c in _compass_opts}
+
+        with st.expander(t("ai_photo_expander"), expanded=False):
+            up_photo = st.file_uploader(
+                t("ai_photo_upload_label"),
+                type=["jpg", "jpeg", "png", "webp"],
+                accept_multiple_files=False,
+                key=f"ws6_gnss_photo_up_{photo_nonce}",
+            )
+            photo_compass = st.pills(
+                t("ai_photo_compass_label"),
+                options=_compass_codes,
+                default="unknown",
+                format_func=lambda code: _compass_labels.get(code, code),
+                key=f"ws6_gnss_photo_compass_{photo_nonce}",
+            )
+            if up_photo is not None:
+                st.caption(f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass or 'unknown', '')})")
+
         typed_prompt = st.chat_input(
             t("ai_chat_input_placeholder"),
             key="ws5_ai_chat_input",
@@ -13581,11 +13768,26 @@ def main() -> None:
             prior_history = list(st.session_state.get("ai_chat_messages") or [])
 
         if incoming_prompt:
-            # Zapiši uporabnikovo sporočilo v zgodovino in ga takoj prikaži
-            st.session_state["ai_chat_messages"] = prior_history + [
-                {"role": "user", "content": incoming_prompt}
-            ]
+            attached_photo_bytes: bytes | None = None
+            attached_photo_name: str = ""
+            attached_compass: str = str(photo_compass or "unknown")
+            if up_photo is not None:
+                try:
+                    attached_photo_bytes = up_photo.getvalue()
+                    attached_photo_name = str(up_photo.name or "photo.jpg")
+                except Exception:
+                    attached_photo_bytes = None
+                # Reset uploader cleanly on next rerun via key nonce (never mutating active widget key!)
+                st.session_state["_ws6_photo_nonce"] = photo_nonce + 1
+
+            # Zapiši uporabnikovo sporočilo v zgodovino (BREZ surovih bajtov fotografije v JSON!)
+            user_msg_entry: dict[str, Any] = {"role": "user", "content": incoming_prompt}
+            if attached_photo_bytes:
+                user_msg_entry["photo_note"] = f"📷 {attached_photo_name} ({_compass_labels.get(attached_compass, attached_compass)})"
+            st.session_state["ai_chat_messages"] = prior_history + [user_msg_entry]
             with st.chat_message("user"):
+                if attached_photo_bytes:
+                    st.image(attached_photo_bytes, width=220, caption=user_msg_entry.get("photo_note", ""))
                 st.markdown(incoming_prompt)
 
             active_key_now, _ = get_active_gemini_api_key(st.session_state.get("tab6_gemini_key"))
@@ -13609,6 +13811,7 @@ def main() -> None:
                         api_key=active_key_now,
                         model=effective_gemini_model,
                         lang=lang,
+                        has_photo=bool(attached_photo_bytes),
                     )
                     action_now = str(route_res.get("action") or route_res.get("intent") or "chat_qa")
 
@@ -13715,14 +13918,30 @@ def main() -> None:
                                     "fallback_note": fb_map_str,
                                 }
                             )
-                    elif action_now == "run_analysis" and isinstance(route_res.get("plan"), dict):
-                        parsed_plan = route_res["plan"]
+                    elif action_now in ("run_analysis", "gnss_planning") and isinstance(route_res.get("plan"), dict):
+                        parsed_plan = dict(route_res["plan"])
+                        is_gnss_exec = action_now == "gnss_planning" or str(parsed_plan.get("task_type") or "") in ("gnss_plan", "gnss_planning")
+                        if is_gnss_exec and attached_photo_bytes:
+                            _on_ai_prog(
+                                0.07,
+                                "Analiziram ovire iz priložene terenske fotografije (Gemini Vision)..."
+                                if lang == "sl"
+                                else "Analyzing obstructions from attached field photo (Gemini Vision)...",
+                            )
+                            parsed_plan["photo_obstruction"] = analyze_field_photo_for_gnss(
+                                attached_photo_bytes,
+                                compass_dir=attached_compass,
+                                user_prompt=incoming_prompt,
+                                api_key=active_key_now,
+                                model=effective_gemini_model,
+                                lang=lang,
+                            )
                         ai_out = execute_ai_plan(
                             parsed_plan,
                             target_epsg=None,
                             geocode_fn=lambda name, _l=lang: geocode_place(name, lang=_l),
                             lang=lang,
-                            progress_cb=lambda f, m: _on_ai_prog(0.08 + 0.78 * f, m),
+                            progress_cb=lambda f, m: _on_ai_prog(0.10 + 0.76 * f, m),
                         )
                         new_ctx = ai_out.get("analysis_context") or build_analysis_context_dict(
                             parsed_plan, ai_out
@@ -14360,6 +14579,31 @@ def main() -> None:
         gnss_res: dict[str, Any] | None = st.session_state.get("tab7_gnss_result")
         if isinstance(gnss_res, dict) and gnss_res.get("timeline_df") is not None:
             st.divider()
+            _render_gnss_strategy_card(gnss_res, lang=lang)
+            if st.button(
+                t("ws5_ask_ai_gnss_btn"),
+                type="secondary",
+                width="stretch",
+                key="ws5_ask_ai_about_gnss_btn",
+            ):
+                _q_lat = float(gnss_res["lat"])
+                _q_lon = float(gnss_res["lon"])
+                _q_dt = str(gnss_res.get("plan_date") or date.today().isoformat())
+                _q_sh = int(gnss_res.get("session_start_hour", 7))
+                _q_eh = int(gnss_res.get("session_end_hour", 18))
+                st.session_state["ai_pending_chat_prompt"] = (
+                    f"Pripravi podroben geodetski GNSS načrt izmere za stojišče WGS84 ({_q_lat:.6f}, {_q_lon:.6f}) "
+                    f"za datum {_q_dt} med {_q_sh:02d}:00 in {_q_eh:02d}:00 ter oceni tveganje večpotnosti in priporočeno metodo (RTK/SIGNAL vs. Static)."
+                    if lang == "sl"
+                    else f"Prepare a detailed geodetic GNSS mission plan for station WGS84 ({_q_lat:.6f}, {_q_lon:.6f}) "
+                    f"on {_q_dt} between {_q_sh:02d}:00 and {_q_eh:02d}:00, including multipath risk and recommended method (RTK vs. Static)."
+                )
+                pw_ai = dict(st.session_state.get("_pending_widget_state") or {})
+                pw_ai["sidebar_active_ws_radio"] = "ws_ai"
+                st.session_state["_pending_widget_state"] = pw_ai
+                st.session_state["active_ws"] = "ws_ai"
+                st.rerun()
+
             g_sum = gnss_res["summary"]
             tl_df: pd.DataFrame = gnss_res["timeline_df"]
             t_labels = tl_df["time_str"].tolist()

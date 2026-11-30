@@ -37,6 +37,7 @@ from geodezija_crs import (
     EPSG_WGS84,
     bbox_from_point_wgs84,
     get_best_metric_crs,
+    is_in_slovenia,
     transform_coords,
 )
 from stac_loader import (
@@ -1172,9 +1173,11 @@ def run_gnss_mission_plan(
     session_start_hour: int = 6,
     session_end_hour: int = 18,
     target_epsg: str = CRS_D96TM,
+    photo_obstruction: dict[str, Any] | None = None,
+    method_hint: str = "auto",
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run complete 24-hour geodetic GNSS mission planning with SGP4 + DEM + Sentinel-2 horizon masking."""
+    """Run complete 24-hour geodetic GNSS mission planning with SGP4 + DEM + Sentinel-2 + optional Field Photo horizon masking."""
 
     def _prog(frac: float, msg: str) -> None:
         if progress_cb is not None:
@@ -1229,15 +1232,45 @@ def run_gnss_mission_plan(
         )
 
     obstacle_mask = np.asarray(s2_info["obstacle_mask_deg"], dtype=np.float64)
+
+    # Optional Field-Photo Vision Obstruction Fusion
+    photo_mask = np.zeros(N_AZ_SECTORS, dtype=np.float64)
+    photo_conservative_el: float = 0.0
+    if isinstance(photo_obstruction, dict) and photo_obstruction.get("available"):
+        try:
+            est_el = float(photo_obstruction.get("estimated_local_mask_deg") or 0.0)
+        except (TypeError, ValueError):
+            est_el = 0.0
+        est_el = max(0.0, min(75.0, est_el))
+        c_dir = str(photo_obstruction.get("compass_dir") or "unknown").strip().upper()
+        if est_el > 0.0:
+            az_c_deg = (np.arange(N_AZ_SECTORS, dtype=np.float64) + 0.5) * SECTOR_WIDTH_DEG
+            if c_dir == "N":
+                sec_m = (az_c_deg >= 315.0) | (az_c_deg <= 45.0)
+                photo_mask[sec_m] = est_el
+            elif c_dir == "E":
+                sec_m = (az_c_deg >= 45.0) & (az_c_deg <= 135.0)
+                photo_mask[sec_m] = est_el
+            elif c_dir == "S":
+                sec_m = (az_c_deg >= 135.0) & (az_c_deg <= 225.0)
+                photo_mask[sec_m] = est_el
+            elif c_dir == "W":
+                sec_m = (az_c_deg >= 225.0) & (az_c_deg <= 315.0)
+                photo_mask[sec_m] = est_el
+            else:
+                # 360° / upward or unknown direction -> keep satellite/DEM baseline + conservative scenario
+                photo_conservative_el = est_el
+
     cutoff_arr = np.full(N_AZ_SECTORS, float(cutoff_deg), dtype=np.float64)
-    total_mask = np.maximum(cutoff_arr, np.maximum(terrain_mask, obstacle_mask))
+    combined_phys_mask = np.maximum(np.maximum(terrain_mask, obstacle_mask), photo_mask)
+    total_mask = np.maximum(cutoff_arr, combined_phys_mask)
 
     # Solid-angle sky blockage fraction & exact Lambertian Sky View Factor (SVF %)
     sky_blocked_pct = float(100.0 * np.mean(np.sin(np.radians(total_mask))))
     obst_only_pct = float(
-        100.0 * np.mean(np.sin(np.radians(np.maximum(terrain_mask, obstacle_mask))))
+        100.0 * np.mean(np.sin(np.radians(combined_phys_mask)))
     )
-    svf_pct = round(100.0 * float(np.mean(np.cos(np.radians(np.maximum(terrain_mask, obstacle_mask))) ** 2)), 1)
+    svf_pct = round(100.0 * float(np.mean(np.cos(np.radians(combined_phys_mask)) ** 2)), 1)
 
     open_sky_info: dict[str, Any] | None = None
     if s2_info.get("ok") and s2_info.get("ndvi_arr") is not None and s2_info.get("ndbi_arr") is not None:
@@ -1377,17 +1410,85 @@ def run_gnss_mission_plan(
     )
 
     valid_pdop = timeline_df["pdop_real"].dropna()
+    mean_pdop_val = round(float(valid_pdop.mean()), 2) if not valid_pdop.empty else float("nan")
+    min_pdop_val = round(float(valid_pdop.min()), 2) if not valid_pdop.empty else float("nan")
+    avg_vis_real_val = round(float(timeline_df["visible_real"].mean()), 1)
+
+    # Conservative photo-adjusted scenario when compass direction is unknown or 360°
+    photo_conservative_summary: dict[str, Any] | None = None
+    if photo_conservative_el > 0.0:
+        cons_mask = np.maximum(total_mask, float(photo_conservative_el))
+        c_vis_list: list[int] = []
+        c_pdop_list: list[float] = []
+        for sat_list in epochs_sats:
+            c_az: list[float] = []
+            c_el: list[float] = []
+            for sat in sat_list:
+                az_v = float(sat["az_deg"])
+                el_v = float(sat["el_deg"])
+                sec = int(az_v // SECTOR_WIDTH_DEG) % N_AZ_SECTORS
+                if el_v >= float(cons_mask[sec]):
+                    c_az.append(az_v)
+                    c_el.append(el_v)
+            c_vis_list.append(len(c_az))
+            d_c = compute_dop_full(c_az, c_el)
+            if math.isfinite(d_c["PDOP"]):
+                c_pdop_list.append(d_c["PDOP"])
+        photo_conservative_summary = {
+            "applied_mask_deg": round(float(photo_conservative_el), 1),
+            "avg_vis_real": round(float(np.mean(c_vis_list)), 1) if c_vis_list else 0.0,
+            "mean_pdop_real": round(float(np.mean(c_pdop_list)), 2) if c_pdop_list else float("nan"),
+            "min_pdop_real": round(float(np.min(c_pdop_list)), 2) if c_pdop_list else float("nan"),
+            "svf_pct": round(100.0 * float(np.mean(np.cos(np.radians(np.maximum(combined_phys_mask, float(photo_conservative_el)))) ** 2)), 1),
+        }
+
+    # Fetch NOAA Kp & compute smart geodetic method/session strategy
+    kp_info = fetch_noaa_kp_index()
+    eff_svf_for_strat = (
+        float(photo_conservative_summary["svf_pct"])
+        if isinstance(photo_conservative_summary, dict)
+        else (
+            float(open_sky_info["station_svf_pct"])
+            if isinstance(open_sky_info, dict) and open_sky_info.get("station_svf_pct") is not None
+            else float(svf_pct)
+        )
+    )
+    eff_pdop_for_strat = (
+        float(photo_conservative_summary["mean_pdop_real"])
+        if isinstance(photo_conservative_summary, dict) and math.isfinite(float(photo_conservative_summary.get("mean_pdop_real", float("nan"))))
+        else (float(mean_pdop_val) if math.isfinite(mean_pdop_val) else 6.0)
+    )
+    mp_risk_in = "Nizko"
+    if isinstance(photo_obstruction, dict) and photo_obstruction.get("available") and photo_obstruction.get("multipath_risk"):
+        mp_risk_in = str(photo_obstruction["multipath_risk"])
+    elif eff_svf_for_strat < 50.0 or obst_only_pct >= 45.0:
+        mp_risk_in = "Visoko"
+    elif eff_svf_for_strat < 75.0 or obst_only_pct >= 25.0:
+        mp_risk_in = "Zmerno"
+
+    strategy = recommend_gnss_survey_strategy(
+        svf_pct=eff_svf_for_strat,
+        mean_pdop=eff_pdop_for_strat,
+        kp_index=float(kp_info.get("kp", 2.0)),
+        multipath_risk=mp_risk_in,
+        in_slovenia=is_in_slovenia(lat_deg, lon_deg),
+        method_hint=method_hint,
+        avg_vis_sats=avg_vis_real_val,
+    )
+
     summary = {
-        "avg_vis_real": round(float(timeline_df["visible_real"].mean()), 1),
+        "avg_vis_real": avg_vis_real_val,
         "avg_vis_open": round(float(timeline_df["visible_open"].mean()), 1),
-        "min_pdop_real": round(float(valid_pdop.min()), 2) if not valid_pdop.empty else float("nan"),
-        "mean_pdop_real": round(float(valid_pdop.mean()), 2) if not valid_pdop.empty else float("nan"),
+        "min_pdop_real": min_pdop_val,
+        "mean_pdop_real": mean_pdop_val,
         "sky_blocked_pct": round(sky_blocked_pct, 1),
         "obstacle_blocked_pct": round(obst_only_pct, 1),
         "svf_pct": svf_pct,
         "optimal_windows": optimal_windows,
         "top_windows": top_windows,
         "station_elev_m": round(float(h_station_m), 1),
+        "photo_conservative_summary": photo_conservative_summary,
+        "strategy": strategy,
     }
 
     ephemeris_meta = {
@@ -1423,7 +1524,11 @@ def run_gnss_mission_plan(
         "az_centers_deg": AZ_SECTOR_CENTERS_DEG,
         "terrain_mask_deg": terrain_mask,
         "obstacle_mask_deg": obstacle_mask,
+        "photo_mask_deg": photo_mask,
         "total_mask_deg": total_mask,
+        "photo_obstruction": photo_obstruction if isinstance(photo_obstruction, dict) else None,
+        "kp_info": kp_info,
+        "strategy": strategy,
         "timeline_df": timeline_df,
         "epoch_sat_states": epoch_sat_states,
         "summary": summary,
@@ -1757,13 +1862,138 @@ except Exception:
         return _fetch_noaa_kp_uncached()
 
 
+def recommend_gnss_survey_strategy(
+    *,
+    svf_pct: float,
+    mean_pdop: float,
+    kp_index: float = 2.0,
+    multipath_risk: str = "Nizko",
+    in_slovenia: bool = True,
+    method_hint: str = "auto",
+    avg_vis_sats: float = 18.0,
+) -> dict[str, Any]:
+    """Recommend geodetic GNSS measurement method (RTK/SIGNAL vs. Fast-Static vs. Static) & compute site score (0–100)."""
+    svf = max(0.0, min(100.0, float(svf_pct)))
+    pdop = float(mean_pdop) if math.isfinite(float(mean_pdop)) else 8.0
+    kp = max(0.0, min(9.0, float(kp_index)))
+    vis = max(0.0, float(avg_vis_sats))
+
+    mp_norm = str(multipath_risk or "Nizko").strip().lower()
+    if mp_norm in ("visoko", "high", "severe"):
+        mp_sl, mp_en, mp_pen = "Visoko", "High", 22
+    elif mp_norm in ("zmerno", "moderate", "medium", "marginal"):
+        mp_sl, mp_en, mp_pen = "Zmerno", "Moderate", 10
+    else:
+        mp_sl, mp_en, mp_pen = "Nizko", "Low", 0
+
+    # Site suitability score (0–100)
+    score = 100.0
+    if svf < 85.0:
+        score -= (85.0 - svf) * 0.72
+    if pdop > 2.0:
+        score -= min(30.0, (pdop - 2.0) * 8.5)
+    if kp >= 5.0:
+        score -= min(22.0, (kp - 4.0) * 6.5)
+    elif kp >= 4.0:
+        score -= 7.0
+    score -= mp_pen
+    if vis < 8.0:
+        score -= (8.0 - vis) * 3.5
+    site_score = int(round(max(5.0, min(100.0, score))))
+
+    warnings_sl: list[str] = []
+    warnings_en: list[str] = []
+    if kp >= 5.0:
+        warnings_sl.append(
+            f"Geomagnetska nevihta (Kp = {kp:.1f}): povečane ionosferske motnje in tveganje za neuspešno RTK inicializacijo (FIX)."
+        )
+        warnings_en.append(
+            f"Geomagnetic storm (Kp = {kp:.1f}): elevated ionospheric scintillation and risk of unstable RTK ambiguity fixing."
+        )
+    elif kp >= 4.0:
+        warnings_sl.append(
+            f"Nemirna ionosfera (Kp = {kp:.1f}): priporočamo daljše povprečenje na točki in kontrolno meritev."
+        )
+        warnings_en.append(
+            f"Unsettled ionosphere (Kp = {kp:.1f}): extend point occupation and perform an independent check measurement."
+        )
+    if mp_sl == "Visoko":
+        warnings_sl.append(
+            "Visoko tveganje večpotnosti (multipath): izogibajte se odbojnim fasadam, kovinskim streham in gostim mokrim krošnjam."
+        )
+        warnings_en.append(
+            "High multipath risk: avoid reflective facades, metal roofs, and dense wet foliage; raise antenna pole if possible."
+        )
+    if svf < 55.0:
+        warnings_sl.append(
+            f"Znatno zastiranje neba (SVF = {svf:.1f} %): razmislite o premiku stojišča na bližnjo odprto točko ali statični izmeri."
+        )
+        warnings_en.append(
+            f"Significant sky obstruction (SVF = {svf:.1f}%): consider offsetting to a nearby open-sky point or using Static GNSS."
+        )
+    if pdop > 3.5:
+        warnings_sl.append(
+            f"Slabša satelitska geometrija (povp. PDOP = {pdop:.2f}): izberite eno izmed predlaganih optimalnih oken."
+        )
+        warnings_en.append(
+            f"Degraded satellite geometry (mean PDOP = {pdop:.2f}): schedule measurements inside one of the Top 3 optimal windows."
+        )
+
+    net_sl = "VRS SIGNAL" if in_slovenia else "VRS / NTRIP"
+    net_en = "VRS SIGNAL (Slovenia)" if in_slovenia else "VRS / NTRIP"
+    hint_l = str(method_hint or "auto").strip().lower()
+
+    if svf < 55.0 or pdop > 3.5 or kp >= 5.0 or mp_sl == "Visoko" or hint_l == "static":
+        method_sl = "Statična GNSS izmera (Static)"
+        method_en = "Static GNSS Survey"
+        dur_min = "45–60 min" if (kp >= 5.0 or svf < 42.0) else "30–45 min"
+        duration_sl = f"Statična izmera min. {dur_min} (s stativom, večkonstelacijsko, naknadna obdelava RINEX)"
+        duration_en = f"Static occupation min. {dur_min} (tripod-mounted, multi-constellation RINEX post-processing)"
+        color_hex = "#DC2626" if site_score < 50 else "#D97706"
+        rating_sl = "Zahtevno stojišče — priporočena statična izmera" if site_score < 55 else "Omejeno stojišče — priporočena statična izmera"
+        rating_en = "Challenging site — Static GNSS recommended" if site_score < 55 else "Constrained site — Static GNSS recommended"
+    elif svf < 75.0 or pdop > 2.3 or mp_sl == "Zmerno" or kp >= 4.0:
+        method_sl = f"Hitra statična (Fast-Static) ali kontrolirani RTK ({net_sl})"
+        method_en = f"Fast-Static or Checked RTK ({net_en})"
+        duration_sl = "Fast-Static 15–20 min ali RTK z 2-kratno neodvisno inicializacijo (60 s povprečenje, dvignjen drog 2,0–2,5 m)"
+        duration_en = "Fast-Static 15–20 min or RTK with 2 independent initializations (60 s averaging, 2.0–2.5 m pole)"
+        color_hex = "#D97706"
+        rating_sl = "Zmerno primerno stojišče — potrebna kontrola"
+        rating_en = "Moderately suitable site — independent checks required"
+    else:
+        method_sl = f"RTK ({net_sl})"
+        method_en = f"RTK ({net_en})"
+        duration_sl = "RTK z 2-kratno neodvisno inicializacijo (15–30 s / točko, maska 15°, vsi 4 sistemi)"
+        duration_en = "RTK with 2 independent initializations (15–30 s / point, 15° cutoff, all 4 constellations)"
+        color_hex = "#16A34A"
+        rating_sl = "Odlično stojišče za RTK izmero"
+        rating_en = "Excellent site for RTK surveying"
+
+    return {
+        "site_score": site_score,
+        "multipath_risk": mp_sl,
+        "multipath_risk_sl": mp_sl,
+        "multipath_risk_en": mp_en,
+        "recommended_method_sl": method_sl,
+        "recommended_method_en": method_en,
+        "recommended_duration_sl": duration_sl,
+        "recommended_duration_en": duration_en,
+        "rating_sl": rating_sl,
+        "rating_en": rating_en,
+        "warnings_sl": warnings_sl,
+        "warnings_en": warnings_en,
+        "color_hex": color_hex,
+        "in_slovenia": bool(in_slovenia),
+    }
+
+
 def build_animated_skyplot_figure(
     gnss_res: dict[str, Any],
     *,
     selected_ep_idx: int = 0,
     lang: str = "sl",
 ) -> Any:
-    """Build an interactive Plotly Polar Skyplot with terrain/canopy horizon, ground tracks & Play/Pause animation."""
+    """Build an interactive Plotly Polar Skyplot with terrain/canopy/photo horizon, ground tracks & Play/Pause animation."""
     import plotly.graph_objects as go
 
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
@@ -1775,6 +2005,12 @@ def build_animated_skyplot_figure(
     az_closed = np.append(az_c, az_c[0])
     terr_closed = np.append(gnss_res["terrain_mask_deg"], gnss_res["terrain_mask_deg"][0])
     obs_closed = np.append(gnss_res["obstacle_mask_deg"], gnss_res["obstacle_mask_deg"][0])
+    photo_m = gnss_res.get("photo_mask_deg")
+    photo_closed = (
+        np.append(photo_m, photo_m[0])
+        if photo_m is not None and len(photo_m) == len(az_c)
+        else np.zeros_like(az_closed)
+    )
     cut_closed = np.full_like(az_closed, float(gnss_res["cutoff_deg"]))
     ring_az = np.concatenate([az_closed, az_closed[::-1]])
 
@@ -1812,6 +2048,18 @@ def build_animated_skyplot_figure(
                 fillcolor="rgba(217, 119, 6, 0.24)",
                 line=dict(color="#D97706", width=1.4),
                 name="Ovire krošenj / stavb" if lang == "sl" else "Canopy / Building Mask",
+            )
+        )
+    if float(np.max(photo_closed)) > 0.5:
+        photo_r = np.concatenate([np.zeros_like(az_closed), photo_closed[::-1]])
+        base_traces.append(
+            go.Scatterpolar(
+                r=photo_r,
+                theta=ring_az,
+                fill="toself",
+                fillcolor="rgba(147, 51, 234, 0.22)",
+                line=dict(color="#9333EA", width=1.8, dash="dot"),
+                name="Ovire iz terenske foto" if lang == "sl" else "Field Photo Obstruction",
             )
         )
     base_traces.append(
