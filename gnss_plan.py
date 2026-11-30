@@ -674,13 +674,16 @@ def compute_obstacle_mask_from_s2_indices(
 
     obs_cls = np.zeros(ndvi.shape, dtype=np.uint8)
     valid_px = np.isfinite(ndvi) & np.isfinite(ndbi)
-    is_forest = valid_px & (ndvi >= 0.50)
-    is_building = valid_px & (ndbi > 0.05) & (ndvi < 0.20)
-    obs_cls[is_forest] = 1
+    is_dense_forest = valid_px & (ndvi > 0.55)
+    is_mod_veg = valid_px & (ndvi >= 0.35) & (ndvi <= 0.55)
+    is_building = valid_px & (ndbi > 0.05) & (ndvi < 0.35)
+    obs_cls[is_dense_forest] = 1
     obs_cls[is_building] = 2
+    obs_cls[is_mod_veg & (~is_building)] = 3
 
     obs_h = np.zeros(ndvi.shape, dtype=np.float64)
-    obs_h[is_forest] = float(canopy_h_m)
+    obs_h[is_dense_forest] = float(canopy_h_m)
+    obs_h[is_mod_veg & (~is_building)] = float(canopy_h_m) * 0.45
     obs_h[is_building] = float(building_h_m)
 
     xx, yy = np.meshgrid(xv, yv)
@@ -706,7 +709,7 @@ def fetch_copernicus_dem_mask(
     lon_deg: float,
     *,
     ant_height_m: float = 2.0,
-    radius_m: float = 2500.0,
+    radius_m: float = 5000.0,
     target_epsg: str = CRS_D96TM,
 ) -> tuple[np.ndarray, float, bool]:
     """Stream Copernicus DEM 30 m (`cop-dem-glo-30`) around station and compute 360° terrain mask."""
@@ -832,9 +835,12 @@ def fetch_sentinel2_obstacle_mask(
 
                 x_vals = np.asarray(ndvi_da.coords["x"].values, dtype=np.float64)
                 y_vals = np.asarray(ndvi_da.coords["y"].values, dtype=np.float64)
+                ndvi_np = np.asarray(ndvi_da.values, dtype=np.float32)
+                ndbi_np = np.asarray(ndbi_da.values, dtype=np.float32)
+
                 obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
-                    ndvi_da.values,
-                    ndbi_da.values,
+                    ndvi_np,
+                    ndbi_np,
                     x_vals,
                     y_vals,
                     sta_e,
@@ -868,10 +874,13 @@ def fetch_sentinel2_obstacle_mask(
                     "scene_date": scene_date,
                     "rgb_u8": rgb_u8,
                     "obs_cls": obs_cls,
+                    "ndvi_arr": ndvi_np,
+                    "ndbi_arr": ndbi_np,
                     "x_coords": x_vals,
                     "y_coords": y_vals,
                     "station_e": sta_e,
                     "station_n": sta_n,
+                    "target_epsg": target_epsg,
                     "error": None,
                 }
             except Exception as inner_exc:
@@ -1182,12 +1191,12 @@ def run_gnss_mission_plan(
     h_station_m = float(station_height_override_m) if station_height_override_m is not None else 300.0
     dem_ok = False
     if use_dem:
-        _prog(0.18, "Prenašam Copernicus DEM 30 m (2,5 km okolica) za terenske ovire...")
+        _prog(0.18, "Prenašam Copernicus DEM 30 m (5 km okolica) za terenske ovire...")
         terrain_mask, dem_h_m, dem_ok = fetch_copernicus_dem_mask(
             lat_deg,
             lon_deg,
             ant_height_m=ant_height_m,
-            radius_m=2500.0,
+            radius_m=5000.0,
             target_epsg=target_epsg,
         )
         if station_height_override_m is None and dem_ok:
@@ -1199,20 +1208,23 @@ def run_gnss_mission_plan(
         "scene_date": None,
         "rgb_u8": None,
         "obs_cls": None,
+        "ndvi_arr": None,
+        "ndbi_arr": None,
         "x_coords": None,
         "y_coords": None,
         "station_e": sta_e,
         "station_n": sta_n,
+        "target_epsg": target_epsg,
     }
     if use_s2_obstacles:
-        _prog(0.42, "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (200 m okolica)...")
+        _prog(0.42, "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (350 m okolica)...")
         s2_info = fetch_sentinel2_obstacle_mask(
             lat_deg,
             lon_deg,
             ant_height_m=ant_height_m,
             canopy_h_m=canopy_h_m,
             building_h_m=building_h_m,
-            radius_m=200.0,
+            radius_m=350.0,
             target_epsg=target_epsg,
         )
 
@@ -1220,11 +1232,29 @@ def run_gnss_mission_plan(
     cutoff_arr = np.full(N_AZ_SECTORS, float(cutoff_deg), dtype=np.float64)
     total_mask = np.maximum(cutoff_arr, np.maximum(terrain_mask, obstacle_mask))
 
-    # Solid-angle sky blockage fraction above 0° horizon (exact sin(el) hemisphere integral)
+    # Solid-angle sky blockage fraction & exact Lambertian Sky View Factor (SVF %)
     sky_blocked_pct = float(100.0 * np.mean(np.sin(np.radians(total_mask))))
     obst_only_pct = float(
         100.0 * np.mean(np.sin(np.radians(np.maximum(terrain_mask, obstacle_mask))))
     )
+    svf_pct = round(100.0 * float(np.mean(np.cos(np.radians(np.maximum(terrain_mask, obstacle_mask))) ** 2)), 1)
+
+    open_sky_info: dict[str, Any] | None = None
+    if s2_info.get("ok") and s2_info.get("ndvi_arr") is not None and s2_info.get("ndbi_arr") is not None:
+        open_sky_info = compute_open_sky_suitability_grid(
+            ndvi_arr=s2_info["ndvi_arr"],
+            ndbi_arr=s2_info["ndbi_arr"],
+            x_coords=s2_info["x_coords"],
+            y_coords=s2_info["y_coords"],
+            station_e=float(s2_info["station_e"]),
+            station_n=float(s2_info["station_n"]),
+            terrain_mask_deg=terrain_mask,
+            cutoff_deg=float(cutoff_deg),
+            canopy_h_m=float(canopy_h_m),
+            building_h_m=float(building_h_m),
+            target_epsg=str(s2_info.get("target_epsg") or target_epsg),
+            rgb_u8=s2_info.get("rgb_u8"),
+        )
 
     # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
     _prog(0.65, "Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
@@ -1270,6 +1300,7 @@ def run_gnss_mission_plan(
         open_el: list[float] = []
         real_az: list[float] = []
         real_el: list[float] = []
+        per_c = {c: 0 for c in CONSTELLATIONS}
         sat_states: list[dict[str, Any]] = []
 
         for sat in sat_list:
@@ -1287,6 +1318,9 @@ def run_gnss_mission_plan(
             if is_visible_real:
                 real_az.append(az_v)
                 real_el.append(el_v)
+                c_name = str(sat["constellation"])
+                if c_name in per_c:
+                    per_c[c_name] += 1
 
             sat_states.append(
                 {
@@ -1311,6 +1345,10 @@ def run_gnss_mission_plan(
                 "visible_open": len(open_az),
                 "visible_real": len(real_az),
                 "blocked_count": max(0, len(open_az) - len(real_az)),
+                "vis_GPS": per_c["GPS"],
+                "vis_GLONASS": per_c["GLONASS"],
+                "vis_Galileo": per_c["Galileo"],
+                "vis_BeiDou": per_c["BeiDou"],
                 "hdop_open": dop_o["HDOP"],
                 "vdop_open": dop_o["VDOP"],
                 "pdop_open": dop_o["PDOP"],
@@ -1329,6 +1367,14 @@ def run_gnss_mission_plan(
     optimal_windows = find_optimal_windows(
         timeline_df, max_pdop=2.5, min_sats=6, step_minutes=step_minutes
     )
+    top_windows = find_optimal_gnss_windows(
+        timeline_df,
+        window_minutes=90,
+        step_minutes=step_minutes,
+        top_n=3,
+        start_hour=int(session_start_hour),
+        end_hour=int(session_end_hour),
+    )
 
     valid_pdop = timeline_df["pdop_real"].dropna()
     summary = {
@@ -1338,7 +1384,9 @@ def run_gnss_mission_plan(
         "mean_pdop_real": round(float(valid_pdop.mean()), 2) if not valid_pdop.empty else float("nan"),
         "sky_blocked_pct": round(sky_blocked_pct, 1),
         "obstacle_blocked_pct": round(obst_only_pct, 1),
+        "svf_pct": svf_pct,
         "optimal_windows": optimal_windows,
+        "top_windows": top_windows,
         "station_elev_m": round(float(h_station_m), 1),
     }
 
@@ -1371,6 +1419,7 @@ def run_gnss_mission_plan(
         "ephemeris_meta": ephemeris_meta,
         "dem_ok": dem_ok,
         "s2_info": s2_info,
+        "open_sky_info": open_sky_info,
         "az_centers_deg": AZ_SECTOR_CENTERS_DEG,
         "terrain_mask_deg": terrain_mask,
         "obstacle_mask_deg": obstacle_mask,
@@ -1381,3 +1430,641 @@ def run_gnss_mission_plan(
         "csv_bytes": csv_bytes,
         "csv_filename": f"GNSS_Plan_{plan_date.isoformat()}_E{int(round(sta_e))}_N{int(round(sta_n))}.csv",
     }
+
+
+# ---------------------------------------------------------------------------
+# 5. Open-Sky Suitability Fusion, Animated Skyplot, Top Windows, NOAA Kp & Report
+# ---------------------------------------------------------------------------
+def _rgba_to_png_data_uri(rgba_u8: np.ndarray) -> str:
+    """Encode an HxWx4 RGBA (or HxWx3 RGB) uint8 array into a base64 PNG data URI."""
+    import base64
+    import io
+    from PIL import Image
+
+    mode = "RGBA" if rgba_u8.ndim == 3 and rgba_u8.shape[2] == 4 else "RGB"
+    img = Image.fromarray(np.asarray(rgba_u8, dtype=np.uint8), mode=mode)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def compute_open_sky_suitability_grid(
+    ndvi_arr: np.ndarray,
+    ndbi_arr: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    station_e: float,
+    station_n: float,
+    *,
+    terrain_mask_deg: np.ndarray | None = None,
+    cutoff_deg: float = 15.0,
+    canopy_h_m: float = 18.0,
+    building_h_m: float = 12.0,
+    target_epsg: str = CRS_D96TM,
+    rgb_u8: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Fuse terrain horizon + 10 m NDVI/NDBI canopy/building heights into an Open-Sky GNSS Suitability grid.
+
+    Suitability classes (``suitability_cls``):
+    - ``1`` = 🟢 Open Sky (``SVF >= 75%``)
+    - ``2`` = 🟡 Marginal / Multipath risk (``45% <= SVF < 75%``)
+    - ``3`` = 🔴 Obstructed (``SVF < 45%``)
+    """
+    ndvi = np.asarray(ndvi_arr, dtype=np.float32)
+    ndbi = np.asarray(ndbi_arr, dtype=np.float32)
+    xv = np.asarray(x_coords, dtype=np.float64)
+    yv = np.asarray(y_coords, dtype=np.float64)
+
+    valid = np.isfinite(ndvi) & np.isfinite(ndbi)
+    obs_h = np.zeros(ndvi.shape, dtype=np.float32)
+    obs_h[valid & (ndvi > 0.55)] = float(canopy_h_m)
+    obs_h[valid & (ndvi >= 0.35) & (ndvi <= 0.55)] = float(canopy_h_m) * 0.45
+    obs_h[valid & (ndbi > 0.05) & (ndvi < 0.35)] = float(building_h_m)
+
+    # Fast 2D box-average of surrounding obstacle heights (30 m & 70 m neighborhoods) via numpy padding
+    def _box_mean(arr2d: np.ndarray, r_px: int) -> np.ndarray:
+        if r_px <= 0 or arr2d.shape[0] < 3 or arr2d.shape[1] < 3:
+            return arr2d.copy()
+        pad = np.pad(arr2d, ((r_px, r_px), (r_px, r_px)), mode="edge")
+        cs = np.cumsum(np.cumsum(pad, axis=0), axis=1)
+        h, w = arr2d.shape
+        k = 2 * r_px + 1
+        cs_p = np.pad(cs, ((1, 0), (1, 0)), mode="constant", constant_values=0.0)
+        tot = cs_p[k : k + h, k : k + w] - cs_p[:h, k : k + w] - cs_p[k : k + h, :w] + cs_p[:h, :w]
+        return tot / float(k * k)
+
+    h_near = _box_mean(obs_h, 2)  # ~50 m neighborhood (at 10 m px)
+    h_mid = _box_mean(obs_h, 5)   # ~110 m neighborhood
+
+    # Effective horizon elevation angle from local obstacles + standing directly under canopy/building
+    el_local_deg = np.degrees(np.arctan2(np.maximum(0.0, h_near - 2.0), 22.0))
+    el_mid_deg = np.degrees(np.arctan2(np.maximum(0.0, h_mid - 2.0), 55.0))
+    el_self_deg = np.where(obs_h >= 12.0, 58.0, np.where(obs_h >= 6.0, 32.0, 0.0))
+
+    terr_base_svf = (
+        float(np.mean(np.cos(np.radians(np.asarray(terrain_mask_deg, dtype=np.float64))) ** 2))
+        if terrain_mask_deg is not None and len(terrain_mask_deg) > 0
+        else 1.0
+    )
+    eff_el_deg = np.clip(np.maximum.reduce([el_local_deg, el_mid_deg, el_self_deg]), 0.0, 85.0)
+    svf_grid = np.clip(100.0 * terr_base_svf * (np.cos(np.radians(eff_el_deg)) ** 2), 0.0, 100.0).astype(np.float32)
+
+    suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
+    suit_cls[valid & (svf_grid >= 75.0)] = 1
+    suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
+    suit_cls[valid & (svf_grid < 45.0)] = 3
+
+    # Station pixel suitability & nearest optimal Open-Sky offset point
+    ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
+    iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
+    sta_cls = int(suit_cls[iy0, ix0]) if suit_cls.size else 1
+    sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else round(100.0 * terr_base_svf, 1)
+
+    nearest_open: dict[str, Any] | None = None
+    if sta_cls != 1 and np.any(suit_cls == 1):
+        xx, yy = np.meshgrid(xv, yv)
+        de = xx - float(station_e)
+        dn = yy - float(station_n)
+        dist = np.hypot(de, dn)
+        open_mask = (suit_cls == 1) & (dist >= 15.0) & (dist <= 350.0)
+        if np.any(open_mask):
+            masked_dist = np.where(open_mask, dist, np.inf)
+            flat_best = int(np.argmin(masked_dist))
+            by, bx = np.unravel_index(flat_best, masked_dist.shape)
+            best_e, best_n = float(xv[bx]), float(yv[by])
+            best_dist = float(dist[by, bx])
+            best_az = (math.degrees(math.atan2(best_e - float(station_e), best_n - float(station_n))) + 360.0) % 360.0
+            best_lon, best_lat = transform_coords(best_e, best_n, target_epsg, EPSG_WGS84)
+            nearest_open = {
+                "e": round(best_e, 1),
+                "n": round(best_n, 1),
+                "lat": round(float(best_lat), 6),
+                "lon": round(float(best_lon), 6),
+                "dist_m": round(best_dist, 1),
+                "az_deg": round(best_az, 0),
+                "svf_pct": round(float(svf_grid[by, bx]), 1),
+            }
+
+    # Build semi-transparent RGBA suitability PNG + WGS84 bounds for Leaflet
+    rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
+    rgba[suit_cls == 1] = [22, 163, 74, 130]    # Green Open Sky
+    rgba[suit_cls == 2] = [245, 158, 11, 145]   # Amber Marginal
+    rgba[suit_cls == 3] = [220, 38, 38, 160]    # Red Obstructed
+    # Ensure north-up orientation for Leaflet ImageOverlay
+    if yv.size > 1 and yv[0] < yv[-1]:
+        rgba_out = rgba[::-1, :, :]
+        rgb_out = rgb_u8[::-1, :, :] if rgb_u8 is not None else None
+    else:
+        rgba_out = rgba
+        rgb_out = rgb_u8
+
+    open_sky_uri = _rgba_to_png_data_uri(rgba_out)
+    s2_rgb_uri = _rgba_to_png_data_uri(rgb_out) if rgb_out is not None else None
+
+    min_x, max_x = float(np.min(xv)), float(np.max(xv))
+    min_y, max_y = float(np.min(yv)), float(np.max(yv))
+    sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
+    ne_lon, ne_lat = transform_coords(max_x, max_y, target_epsg, EPSG_WGS84)
+    bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
+
+    n_valid = max(1, int(np.count_nonzero(suit_cls > 0)))
+    return {
+        "svf_pct_grid": svf_grid,
+        "suitability_cls": suit_cls,
+        "station_svf_pct": sta_svf,
+        "station_cls": sta_cls,
+        "open_pct": round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1),
+        "marginal_pct": round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1),
+        "obstructed_pct": round(100.0 * float(np.count_nonzero(suit_cls == 3)) / n_valid, 1),
+        "nearest_open_point": nearest_open,
+        "open_sky_overlay_uri": open_sky_uri,
+        "s2_rgb_overlay_uri": s2_rgb_uri,
+        "overlay_bounds_4326": bounds_4326,
+    }
+
+
+def find_optimal_gnss_windows(
+    timeline_df: pd.DataFrame,
+    *,
+    window_minutes: int = 90,
+    step_minutes: int = 15,
+    top_n: int = 3,
+    start_hour: int = 0,
+    end_hour: int = 24,
+) -> list[dict[str, Any]]:
+    """Scan sliding survey windows and return the Top N windows with lowest mean/peak PDOP & highest satellites."""
+    if timeline_df is None or timeline_df.empty or "time_str" not in timeline_df.columns:
+        return []
+
+    pdop_col = "pdop_real" if "pdop_real" in timeline_df.columns else "PDOP"
+    vis_col = "visible_real" if "visible_real" in timeline_df.columns else "visible_open"
+
+    # Filter to requested hour range
+    hrs = timeline_df["time_str"].astype(str).str.slice(0, 2).astype(int)
+    sub = timeline_df[(hrs >= int(start_hour)) & (hrs < int(end_hour))].reset_index(drop=True)
+    if len(sub) < 2:
+        sub = timeline_df.reset_index(drop=True)
+
+    win_steps = max(2, int(round(float(window_minutes) / max(int(step_minutes), 5))))
+    if len(sub) < win_steps:
+        win_steps = len(sub)
+
+    candidates: list[dict[str, Any]] = []
+    for i in range(0, len(sub) - win_steps + 1):
+        sl = sub.iloc[i : i + win_steps]
+        pdops = pd.to_numeric(sl[pdop_col], errors="coerce").dropna()
+        sats = pd.to_numeric(sl[vis_col], errors="coerce").dropna()
+        if len(pdops) < max(1, win_steps // 2) or sats.empty:
+            continue
+        mean_p = float(pdops.mean())
+        max_p = float(pdops.max())
+        min_s = int(sats.min())
+        mean_s = float(sats.mean())
+        score = mean_p + 0.35 * max_p - 0.04 * mean_s
+        t0 = str(sl["time_str"].iloc[0])
+        # Compute window end time
+        t_last = str(sl["time_str"].iloc[-1])
+        hh, mm = [int(p) for p in t_last.split(":")[:2]]
+        end_m = hh * 60 + mm + int(step_minutes)
+        t1 = "24:00" if end_m >= 1440 else f"{end_m // 60:02d}:{end_m % 60:02d}"
+        candidates.append(
+            {
+                "start_idx": i,
+                "end_idx": i + win_steps - 1,
+                "start_time": t0,
+                "end_time": t1,
+                "mean_pdop": round(mean_p, 2),
+                "max_pdop": round(max_p, 2),
+                "min_sats": min_s,
+                "mean_sats": round(mean_s, 1),
+                "score": score,
+            }
+        )
+
+    candidates.sort(key=lambda d: d["score"])
+    selected: list[dict[str, Any]] = []
+    for cand in candidates:
+        # Avoid heavily overlapping windows
+        if any(not (cand["end_idx"] < s["start_idx"] or cand["start_idx"] > s["end_idx"]) for s in selected):
+            continue
+        mp = cand["mean_pdop"]
+        if mp < 2.0:
+            q_sl, q_en = "Odlično (RTK / statika)", "Excellent (RTK / static)"
+        elif mp < 4.0:
+            q_sl, q_en = "Dobro", "Good"
+        elif mp < 6.0:
+            q_sl, q_en = "Zmerno", "Moderate"
+        else:
+            q_sl, q_en = "Slabo", "Poor"
+        selected.append(
+            {
+                "rank": len(selected) + 1,
+                "start_idx": cand["start_idx"],
+                "end_idx": cand["end_idx"],
+                "start_time": cand["start_time"],
+                "end_time": cand["end_time"],
+                "mean_pdop": cand["mean_pdop"],
+                "max_pdop": cand["max_pdop"],
+                "min_sats": cand["min_sats"],
+                "mean_sats": cand["mean_sats"],
+                "quality_sl": q_sl,
+                "quality_en": q_en,
+            }
+        )
+        if len(selected) >= int(top_n):
+            break
+    return selected
+
+
+NOAA_KP_URL: str = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
+
+
+def _classify_kp(kp_val: float, obs_utc: str, *, live: bool) -> dict[str, Any]:
+    kp_f = round(float(kp_val), 2)
+    if kp_f < 4.0:
+        return {
+            "kp": kp_f,
+            "observed_utc": obs_utc,
+            "level": "quiet",
+            "emoji": "🟢",
+            "label_sl": "Mirna ionosfera",
+            "label_en": "Quiet ionosphere",
+            "desc_sl": "Ugodni pogoji za RTK in statično GNSS izmero.",
+            "desc_en": "Favorable conditions for RTK and static GNSS surveying.",
+            "live": live,
+        }
+    if kp_f < 5.0:
+        return {
+            "kp": kp_f,
+            "observed_utc": obs_utc,
+            "level": "unsettled",
+            "emoji": "🟡",
+            "label_sl": "Rahlo vznemirjena ionosfera",
+            "label_en": "Unsettled ionosphere",
+            "desc_sl": "Možna daljša inicializacija RTK; priporočena večkonstelacijska fiksacija.",
+            "desc_en": "Slightly longer RTK initialization possible; multi-constellation fix recommended.",
+            "live": live,
+        }
+    return {
+        "kp": kp_f,
+        "observed_utc": obs_utc,
+        "level": "storm",
+        "emoji": "🔴",
+        "label_sl": "Geomagnetna nevihta (G1+)",
+        "label_en": "Geomagnetic storm (G1+)",
+        "desc_sl": "Povečane ionosferske napake in tveganje za izgubo fiksne rešitve (RTK Float / daljše statične seje)!",
+        "desc_en": "Elevated ionospheric errors and risk of RTK Float loss — use longer static sessions!",
+        "live": live,
+    }
+
+
+def _fetch_noaa_kp_uncached() -> dict[str, Any]:
+    try:
+        resp = requests.get(NOAA_KP_URL, timeout=5, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, list) and len(data) >= 2:
+            # Latest valid row: [time_tag, Kp, a_running, station_count]
+            for row in reversed(data[1:]):
+                if isinstance(row, list) and len(row) >= 2:
+                    try:
+                        kp_v = float(row[1])
+                        obs = str(row[0]).strip()
+                        return _classify_kp(kp_v, obs, live=True)
+                    except (TypeError, ValueError):
+                        continue
+    except Exception:
+        pass
+    return {
+        **_classify_kp(2.0, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), live=False),
+        "desc_sl": "NOAA SWPC trenutno nedosegljiv — prikazana ocenjena mirna ionosfera (Kp ≈ 2).",
+        "desc_en": "NOAA SWPC currently unreachable — showing nominal quiet ionosphere estimate (Kp ≈ 2).",
+    }
+
+
+try:
+    import streamlit as _st_kp
+
+    @_st_kp.cache_data(ttl=1800, show_spinner=False)
+    def fetch_noaa_kp_index() -> dict[str, Any]:
+        """Fetch live planetary geomagnetic Kp-index from NOAA SWPC (cached 30 min, graceful offline fallback)."""
+        return _fetch_noaa_kp_uncached()
+
+except Exception:
+
+    def fetch_noaa_kp_index() -> dict[str, Any]:
+        """Fetch live planetary geomagnetic Kp-index from NOAA SWPC (graceful offline fallback)."""
+        return _fetch_noaa_kp_uncached()
+
+
+def build_animated_skyplot_figure(
+    gnss_res: dict[str, Any],
+    *,
+    selected_ep_idx: int = 0,
+    lang: str = "sl",
+) -> Any:
+    """Build an interactive Plotly Polar Skyplot with terrain/canopy horizon, ground tracks & Play/Pause animation."""
+    import plotly.graph_objects as go
+
+    tl_df: pd.DataFrame = gnss_res["timeline_df"]
+    t_labels = tl_df["time_str"].tolist()
+    n_ep = len(t_labels)
+    sel_idx = max(0, min(int(selected_ep_idx), max(0, n_ep - 1)))
+
+    az_c = np.asarray(gnss_res["az_centers_deg"], dtype=np.float64)
+    az_closed = np.append(az_c, az_c[0])
+    terr_closed = np.append(gnss_res["terrain_mask_deg"], gnss_res["terrain_mask_deg"][0])
+    obs_closed = np.append(gnss_res["obstacle_mask_deg"], gnss_res["obstacle_mask_deg"][0])
+    cut_closed = np.full_like(az_closed, float(gnss_res["cutoff_deg"]))
+    ring_az = np.concatenate([az_closed, az_closed[::-1]])
+
+    # Determine session epoch indices for dashed ground tracks & animation frames
+    sh = int(gnss_res.get("session_start_hour", 0))
+    eh = int(gnss_res.get("session_end_hour", 24))
+    sess_indices = [
+        i for i, ts in enumerate(t_labels)
+        if sh <= int(str(ts).split(":")[0]) < eh
+    ]
+    if len(sess_indices) < 4:
+        sess_indices = list(range(n_ep))
+
+    # Static background traces (horizon masks + cutoff + dashed ground tracks)
+    base_traces: list[Any] = []
+    if float(np.max(terr_closed)) > 0.5:
+        terr_r = np.concatenate([np.zeros_like(az_closed), terr_closed[::-1]])
+        base_traces.append(
+            go.Scatterpolar(
+                r=terr_r,
+                theta=ring_az,
+                fill="toself",
+                fillcolor="rgba(120, 113, 108, 0.34)",
+                line=dict(color="#57534E", width=1.4),
+                name="Terenski horizont (DEM)" if lang == "sl" else "Terrain Horizon (DEM)",
+            )
+        )
+    if float(np.max(obs_closed)) > 0.5:
+        obs_r = np.concatenate([np.zeros_like(az_closed), obs_closed[::-1]])
+        base_traces.append(
+            go.Scatterpolar(
+                r=obs_r,
+                theta=ring_az,
+                fill="toself",
+                fillcolor="rgba(217, 119, 6, 0.24)",
+                line=dict(color="#D97706", width=1.4),
+                name="Ovire krošenj / stavb" if lang == "sl" else "Canopy / Building Mask",
+            )
+        )
+    base_traces.append(
+        go.Scatterpolar(
+            r=cut_closed,
+            theta=az_closed,
+            mode="lines",
+            line=dict(color="#DC2626", width=1.4, dash="dash"),
+            name=f"Elevacijska maska ({int(gnss_res['cutoff_deg'])}°)"
+            if lang == "sl"
+            else f"Elevation Mask ({int(gnss_res['cutoff_deg'])}°)",
+        )
+    )
+
+    # Dashed satellite ground tracks over the survey session (grouped per constellation for fast rendering)
+    consts = list(gnss_res.get("constellations") or CONSTELLATIONS)
+    for const in consts:
+        track_by_prn: dict[str, tuple[list[float], list[float]]] = {}
+        for ei in sess_indices:
+            for s in gnss_res["epoch_sat_states"][ei]:
+                if s["constellation"] == const and float(s["el_deg"]) >= 5.0:
+                    prn = str(s["prn"])
+                    if prn not in track_by_prn:
+                        track_by_prn[prn] = ([], [])
+                    track_by_prn[prn][0].append(float(s["el_deg"]))
+                    track_by_prn[prn][1].append(float(s["az_deg"]))
+        r_all: list[float | None] = []
+        th_all: list[float | None] = []
+        for r_pts, th_pts in track_by_prn.values():
+            if len(r_pts) >= 2:
+                r_all.extend(r_pts + [None])
+                th_all.extend(th_pts + [None])
+        if r_all:
+            base_traces.append(
+                go.Scatterpolar(
+                    r=r_all,
+                    theta=th_all,
+                    mode="lines",
+                    line=dict(color=CONSTELLATION_COLORS.get(const, "#64748B"), width=1.0, dash="dot"),
+                    opacity=0.35,
+                    showlegend=False,
+                    hoverinfo="skip",
+                )
+            )
+
+    def _dynamic_traces_for_epoch(ep_idx: int) -> list[Any]:
+        ep_sats = gnss_res["epoch_sat_states"][ep_idx]
+        dyn: list[Any] = []
+        for const in consts:
+            vis_c = [s for s in ep_sats if s["constellation"] == const and s["visible_real"]]
+            dyn.append(
+                go.Scatterpolar(
+                    r=[s["el_deg"] for s in vis_c],
+                    theta=[s["az_deg"] for s in vis_c],
+                    mode="markers+text",
+                    text=[s["prn"] for s in vis_c],
+                    textposition="top center",
+                    textfont=dict(size=9.5, color="#0F172A"),
+                    marker=dict(
+                        size=10,
+                        color=CONSTELLATION_COLORS.get(const, "#2563EB"),
+                        line=dict(color="#FFFFFF", width=1.2),
+                    ),
+                    hovertemplate="%{text}<br>Az: %{theta:.1f}° · El: %{r:.1f}°<extra>" + const + "</extra>",
+                    name=f"{const} ({len(vis_c)})",
+                )
+            )
+        blocked_sats = [s for s in ep_sats if not s["visible_real"]]
+        dyn.append(
+            go.Scatterpolar(
+                r=[s["el_deg"] for s in blocked_sats],
+                theta=[s["az_deg"] for s in blocked_sats],
+                mode="markers+text",
+                text=[s["prn"] for s in blocked_sats],
+                textposition="top center",
+                textfont=dict(size=8.5, color="#64748B"),
+                marker=dict(size=8.5, symbol="x", color="#94A3B8", line=dict(width=1.4)),
+                hovertemplate="%{text} (oviran)<br>Az: %{theta:.1f}° · El: %{r:.1f}°<extra></extra>",
+                name=("Oviran / pod masko" if lang == "sl" else "Blocked / masked") + f" ({len(blocked_sats)})",
+            )
+        )
+        return dyn
+
+    n_base = len(base_traces)
+    init_dyn = _dynamic_traces_for_epoch(sel_idx)
+    dyn_indices = list(range(n_base, n_base + len(init_dyn)))
+
+    # Animation frames across session (capped at 36 frames for smooth browser playback)
+    anim_step = max(1, len(sess_indices) // 36)
+    anim_ep_indices = sess_indices[::anim_step]
+    frames: list[Any] = []
+    slider_steps: list[dict[str, Any]] = []
+    for ei in anim_ep_indices:
+        lbl = t_labels[ei]
+        frames.append(
+            go.Frame(
+                data=_dynamic_traces_for_epoch(ei),
+                traces=dyn_indices,
+                name=lbl,
+            )
+        )
+        slider_steps.append(
+            {
+                "args": [[lbl], {"frame": {"duration": 350, "redraw": True}, "mode": "immediate"}],
+                "label": lbl,
+                "method": "animate",
+            }
+        )
+
+    ep_row = tl_df.iloc[sel_idx]
+    pdop_ep_str = f"{ep_row['pdop_real']:.2f}" if pd.notna(ep_row["pdop_real"]) else "N/A"
+    fig = go.Figure(data=base_traces + init_dyn, frames=frames)
+    fig.update_layout(
+        title=dict(
+            text=(
+                f"Skyplot · {gnss_res['plan_date']} {t_labels[sel_idx]} · "
+                f"{'Vidni' if lang == 'sl' else 'Visible'}: {int(ep_row['visible_real'])} · PDOP: {pdop_ep_str}"
+            ),
+            font=dict(size=13, color="#0F172A"),
+        ),
+        polar=dict(
+            bgcolor="#FFFFFF",
+            angularaxis=dict(
+                direction="clockwise",
+                rotation=90,
+                tickmode="array",
+                tickvals=[0, 45, 90, 135, 180, 225, 270, 315],
+                ticktext=["N (0°)", "NE", "E (90°)", "SE", "S (180°)", "SW", "W (270°)", "NW"],
+                gridcolor="#E2E8F0",
+            ),
+            radialaxis=dict(
+                range=[90, 0],
+                tickvals=[90, 60, 30, 0],
+                ticktext=["90°", "60°", "30°", "0°"],
+                gridcolor="#E2E8F0",
+            ),
+        ),
+        updatemenus=[
+            {
+                "type": "buttons",
+                "showactive": False,
+                "x": 0.0,
+                "y": 1.12,
+                "xanchor": "left",
+                "direction": "left",
+                "buttons": [
+                    {
+                        "label": "▶ Predvajaj" if lang == "sl" else "▶ Play",
+                        "method": "animate",
+                        "args": [None, {"frame": {"duration": 420, "redraw": True}, "fromcurrent": True}],
+                    },
+                    {
+                        "label": "⏸ Pavza" if lang == "sl" else "⏸ Pause",
+                        "method": "animate",
+                        "args": [[None], {"frame": {"duration": 0, "redraw": False}, "mode": "immediate"}],
+                    },
+                ],
+            }
+        ],
+        sliders=[
+            {
+                "active": 0,
+                "currentvalue": {"prefix": ("⏱️ Čas: " if lang == "sl" else "⏱️ Time: ")},
+                "pad": {"t": 35, "b": 5},
+                "steps": slider_steps,
+            }
+        ],
+        height=610,
+        paper_bgcolor="#FFFFFF",
+        font=dict(color="#0F172A"),
+        legend=dict(orientation="h", yanchor="bottom", y=-0.28, xanchor="center", x=0.5),
+    )
+    return fig
+
+
+def build_gnss_field_report_txt(
+    gnss_res: dict[str, Any],
+    kp_info: dict[str, Any] | None = None,
+    coords_all: dict[str, Any] | None = None,
+    *,
+    lang: str = "sl",
+) -> bytes:
+    """Build a clean, structured geodetic GNSS field mission plan report (UTF-8 .txt)."""
+    g_sum = gnss_res.get("summary") or {}
+    ep_meta = gnss_res.get("ephemeris_meta") or {}
+    tl_df: pd.DataFrame = gnss_res["timeline_df"]
+    top_w = g_sum.get("top_windows") or []
+
+    lines: list[str] = []
+    if lang == "sl":
+        lines.append("===================================================================")
+        lines.append("GEODETSKI TERENSKI NAČRT GNSS IZMERE (DALJINSKO ZAZNAVANJE)")
+        lines.append("===================================================================")
+        lines.append(f"Datum izmere: {gnss_res.get('plan_date')} ({gnss_res.get('tz_name')})")
+        lines.append(f"WGS84: φ = {gnss_res['lat']:.6f}°, λ = {gnss_res['lon']:.6f}°")
+        if coords_all:
+            lines.append(f"WGS84 (DMS): {coords_all.get('lat_dms', '')}, {coords_all.get('lon_dms', '')}")
+            if coords_all.get("d96_e") is not None:
+                lines.append(f"D96/TM (EPSG:3794): E = {coords_all['d96_e']:,.2f} m, N = {coords_all['d96_n']:,.2f} m")
+            if coords_all.get("d48_y") is not None:
+                lines.append(f"D48/GK (EPSG:3912): Y = {coords_all['d48_y']:,.2f} m, X = {coords_all['d48_x']:,.2f} m")
+            lines.append(f"UTM {coords_all.get('utm_zone')}{coords_all.get('utm_hemi')} (EPSG:{coords_all.get('utm_epsg')}): E = {coords_all.get('utm_e', 0):,.2f} m, N = {coords_all.get('utm_n', 0):,.2f} m")
+        lines.append(f"Višina stojišča H: {g_sum.get('station_elev_m', 0):.1f} m | Antena: {gnss_res.get('ant_height_m', 2.0):.1f} m | Maska: {gnss_res.get('cutoff_deg', 15.0):.0f}°")
+        lines.append(f"Konstelacije: {', '.join(gnss_res.get('constellations') or [])}")
+        lines.append(f"Vir efemerid: {ep_meta.get('source_name', '')} | Epoha: {ep_meta.get('ephemeris_epoch_utc', '')}")
+        lines.append(f"Sky View Factor (SVF): {g_sum.get('svf_pct', 0):.1f} % | Zastiranje neba: {g_sum.get('sky_blocked_pct', 0):.1f} %")
+        if kp_info:
+            lines.append(f"Ionosfera (NOAA Kp): Kp = {kp_info.get('kp')} ({kp_info.get('label_sl')}) — {kp_info.get('desc_sl')}")
+        lines.append("")
+        lines.append("--- TOP 3 OPTIMALNA ČASOVNA OKNA IZMERE ---")
+        for w in top_w:
+            lines.append(f"  #{w['rank']}: {w['start_time']}–{w['end_time']} | Povp. PDOP={w['mean_pdop']:.2f} (Max {w['max_pdop']:.2f}) | Min sat.={w['min_sats']} | {w['quality_sl']}")
+        lines.append("")
+        lines.append("--- URNI PREGLED VIDNOSTI IN DOP ---")
+    else:
+        lines.append("===================================================================")
+        lines.append("GEODETIC GNSS FIELD MISSION PLAN")
+        lines.append("===================================================================")
+        lines.append(f"Survey Date: {gnss_res.get('plan_date')} ({gnss_res.get('tz_name')})")
+        lines.append(f"WGS84: lat = {gnss_res['lat']:.6f}°, lon = {gnss_res['lon']:.6f}°")
+        if coords_all:
+            lines.append(f"WGS84 (DMS): {coords_all.get('lat_dms', '')}, {coords_all.get('lon_dms', '')}")
+            if coords_all.get("d96_e") is not None:
+                lines.append(f"D96/TM (EPSG:3794): E = {coords_all['d96_e']:,.2f} m, N = {coords_all['d96_n']:,.2f} m")
+            if coords_all.get("d48_y") is not None:
+                lines.append(f"D48/GK (EPSG:3912): Y = {coords_all['d48_y']:,.2f} m, X = {coords_all['d48_x']:,.2f} m")
+            lines.append(f"UTM {coords_all.get('utm_zone')}{coords_all.get('utm_hemi')} (EPSG:{coords_all.get('utm_epsg')}): E = {coords_all.get('utm_e', 0):,.2f} m, N = {coords_all.get('utm_n', 0):,.2f} m")
+        lines.append(f"Station Elev H: {g_sum.get('station_elev_m', 0):.1f} m | Antenna: {gnss_res.get('ant_height_m', 2.0):.1f} m | Cutoff: {gnss_res.get('cutoff_deg', 15.0):.0f}°")
+        lines.append(f"Constellations: {', '.join(gnss_res.get('constellations') or [])}")
+        lines.append(f"Ephemeris Source: {ep_meta.get('source_name_en', ep_meta.get('source_name', ''))} | Epoch: {ep_meta.get('ephemeris_epoch_utc', '')}")
+        lines.append(f"Sky View Factor (SVF): {g_sum.get('svf_pct', 0):.1f}% | Sky Blocked: {g_sum.get('sky_blocked_pct', 0):.1f}%")
+        if kp_info:
+            lines.append(f"Ionosphere (NOAA Kp): Kp = {kp_info.get('kp')} ({kp_info.get('label_en')}) — {kp_info.get('desc_en')}")
+        lines.append("")
+        lines.append("--- TOP 3 OPTIMAL SURVEY WINDOWS ---")
+        for w in top_w:
+            lines.append(f"  #{w['rank']}: {w['start_time']}–{w['end_time']} | Mean PDOP={w['mean_pdop']:.2f} (Max {w['max_pdop']:.2f}) | Min Sats={w['min_sats']} | {w['quality_en']}")
+        lines.append("")
+        lines.append("--- HOURLY VISIBILITY & DOP SUMMARY ---")
+
+    lines.append("Time  | UTC   | Vis | GPS | GLO | GAL | BDS |  PDOP |  HDOP |  VDOP |  GDOP")
+    lines.append("------+-------+-----+-----+-----+-----+-----+-------+-------+-------+------")
+    hourly = tl_df[tl_df["time_str"].astype(str).str.endswith(":00")]
+    if hourly.empty:
+        hourly = tl_df.iloc[::4]
+    for _, r in hourly.iterrows():
+        def _fd(v: Any) -> str:
+            return f"{float(v):5.2f}" if pd.notna(v) else "  N/A"
+        lines.append(
+            f"{str(r['time_str']):5s} | {str(r.get('utc_str', '')):5s} | {int(r['visible_real']):3d} | "
+            f"{int(r.get('vis_GPS', 0)):3d} | {int(r.get('vis_GLONASS', 0)):3d} | {int(r.get('vis_Galileo', 0)):3d} | "
+            f"{int(r.get('vis_BeiDou', 0)):3d} | {_fd(r['pdop_real'])} | {_fd(r['hdop_real'])} | "
+            f"{_fd(r['vdop_real'])} | {_fd(r['gdop_real'])}"
+        )
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
