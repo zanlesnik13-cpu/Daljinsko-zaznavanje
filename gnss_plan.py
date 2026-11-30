@@ -14,8 +14,10 @@ and strict topocentric ENU Dilution of Precision (HDOP, VDOP, PDOP, GDOP) combin
 from __future__ import annotations
 
 import gc
+import json
 import math
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo
 
@@ -45,27 +47,34 @@ from stac_loader import (
 )
 
 # ---------------------------------------------------------------------------
-# Constants: Constellations, CelesTrak Endpoints & Colors (No Purple)
+# Constants: 4 GNSS Constellations, CelesTrak Endpoints & Colors
 # ---------------------------------------------------------------------------
-CONSTELLATIONS: tuple[str, ...] = ("GPS", "Galileo", "GLONASS")
+CONSTELLATIONS: tuple[str, ...] = ("GPS", "GLONASS", "Galileo", "BeiDou")
 
+CELESTRAK_BASE_URL: str = "https://celestrak.org/NORAD/elements/gp.php"
 CELESTRAK_TLE_URLS: dict[str, str] = {
-    "GPS": "https://celestrak.org/NORAD/elements/gp.php?GROUP=gps-ops&FORMAT=tle",
-    "Galileo": "https://celestrak.org/NORAD/elements/gp.php?GROUP=galileo&FORMAT=tle",
-    "GLONASS": "https://celestrak.org/NORAD/elements/gp.php?GROUP=glo-ops&FORMAT=tle",
+    "GPS": f"{CELESTRAK_BASE_URL}?GROUP=gps-ops&FORMAT=tle",
+    "GLONASS": f"{CELESTRAK_BASE_URL}?GROUP=glo-ops&FORMAT=tle",
+    "Galileo": f"{CELESTRAK_BASE_URL}?GROUP=galileo&FORMAT=tle",
+    "BeiDou": f"{CELESTRAK_BASE_URL}?GROUP=beidou&FORMAT=tle",
 }
 
 CONSTELLATION_COLORS: dict[str, str] = {
-    "GPS": "#0F766E",      # Cartographic Teal
-    "Galileo": "#0284C7",  # Ocean Blue
-    "GLONASS": "#D97706",  # Warm Amber
+    "GPS": "#2563EB",      # Blue
+    "GLONASS": "#DC2626",  # Red
+    "Galileo": "#D97706",  # Amber / Gold
+    "BeiDou": "#059669",   # Emerald Green
 }
 
 CONSTELLATION_PREFIX: dict[str, str] = {
     "GPS": "G",
-    "Galileo": "E",
     "GLONASS": "R",
+    "Galileo": "E",
+    "BeiDou": "C",
 }
+
+TLE_CACHE_TTL_SEC: int = 43_200  # 12 hours
+TLE_CACHE_FILE: Path = Path(__file__).resolve().parent / "data" / "gnss_tle_cache.json"
 
 N_AZ_SECTORS: int = 72
 SECTOR_WIDTH_DEG: float = 5.0
@@ -78,12 +87,26 @@ _WGS84_E2: float = _WGS84_F * (2.0 - _WGS84_F)
 
 
 # ---------------------------------------------------------------------------
-# 1. CelesTrak TLE Fetcher (Cached 6 h) + Walker Nominal Fallback
+# 1. CelesTrak TLE Fetcher (12 h Memory + Local File Cache) + SGP4 Propagator
 # ---------------------------------------------------------------------------
-def _parse_tle_text(text: str, constellation: str) -> list[tuple[str, str, str]]:
-    """Parse 3-line TLE text into ``[(short_label, line1, line2), ...]``."""
+def _parse_tle_epoch_utc(line1: str) -> datetime | None:
+    """Parse exact UTC epoch timestamp from TLE line 1 columns 19–32 (``YYDDD.DDDDDDDD``)."""
+    try:
+        tok = str(line1 or "")[18:32].strip()
+        if len(tok) < 5:
+            return None
+        yy = int(tok[:2])
+        year = 2000 + yy if yy < 57 else 1900 + yy
+        day_of_year = float(tok[2:])
+        return datetime(year, 1, 1, tzinfo=timezone.utc) + timedelta(days=day_of_year - 1.0)
+    except Exception:
+        return None
+
+
+def _parse_tle_text(text: str, constellation: str) -> list[dict[str, str]]:
+    """Parse 3-line TLE text into ``[{'prn', 'sat_name', 'line1', 'line2', 'epoch_utc'}, ...]``."""
     lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
-    entries: list[tuple[str, str, str]] = []
+    entries: list[dict[str, str]] = []
     prefix = CONSTELLATION_PREFIX.get(constellation, "S")
     idx = 0
     sat_num = 1
@@ -92,7 +115,6 @@ def _parse_tle_text(text: str, constellation: str) -> list[tuple[str, str, str]]
         l1 = lines[idx + 1]
         l2 = lines[idx + 2]
         if l1.startswith("1 ") and l2.startswith("2 "):
-            # Extract compact PRN label if present, e.g. "(PRN 14)" or "GSAT0201"
             short = f"{prefix}{sat_num:02d}"
             upper_name = name_ln.upper()
             prn_pos = upper_name.find("PRN ")
@@ -100,7 +122,16 @@ def _parse_tle_text(text: str, constellation: str) -> list[tuple[str, str, str]]
                 digits = "".join(ch for ch in upper_name[prn_pos + 4 : prn_pos + 7] if ch.isdigit())
                 if digits:
                     short = f"{prefix}{int(digits):02d}"
-            entries.append((short, l1, l2))
+            ep_dt = _parse_tle_epoch_utc(l1)
+            entries.append(
+                {
+                    "prn": short,
+                    "sat_name": name_ln[:40],
+                    "line1": l1,
+                    "line2": l2,
+                    "epoch_utc": ep_dt.strftime("%Y-%m-%d %H:%M UTC") if ep_dt else "",
+                }
+            )
             sat_num += 1
             idx += 3
         else:
@@ -108,10 +139,74 @@ def _parse_tle_text(text: str, constellation: str) -> list[tuple[str, str, str]]
     return entries
 
 
-def _fetch_celestrak_tle_uncached(constellations: tuple[str, ...]) -> dict[str, list[tuple[str, str, str]]]:
-    result: dict[str, list[tuple[str, str, str]]] = {}
-    headers = {"User-Agent": "DaljinskoZaznavanje-GNSS-Planner/1.0"}
-    for const in constellations:
+def _compute_catalog_epoch(tles: dict[str, list[dict[str, str]]]) -> str:
+    """Compute the median/latest TLE epoch timestamp formatted as ``YYYY-MM-DD HH:MM UTC``."""
+    epoch_ts: list[float] = []
+    for sat_list in tles.values():
+        for entry in sat_list:
+            dt_e = _parse_tle_epoch_utc(entry.get("line1", ""))
+            if dt_e is not None:
+                epoch_ts.append(dt_e.timestamp())
+    if not epoch_ts:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    med_dt = datetime.fromtimestamp(float(np.median(epoch_ts)), tz=timezone.utc)
+    return med_dt.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _load_local_tle_cache(*, allow_stale: bool = False) -> dict[str, Any] | None:
+    """Read cached CelesTrak TLE catalog from ``data/gnss_tle_cache.json``."""
+    try:
+        if not TLE_CACHE_FILE.exists():
+            return None
+        payload = json.loads(TLE_CACHE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("tles"), dict):
+            return None
+        fetched_ts = float(payload.get("fetched_epoch_s") or 0.0)
+        age_s = datetime.now(timezone.utc).timestamp() - fetched_ts
+        if not allow_stale and age_s > TLE_CACHE_TTL_SEC:
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def _save_local_tle_cache(payload: dict[str, Any]) -> None:
+    """Persist fetched CelesTrak TLE catalog to ``data/gnss_tle_cache.json``."""
+    try:
+        TLE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TLE_CACHE_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _fetch_gnss_tle_catalog_uncached(
+    constellations: tuple[str, ...],
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Fetch live CelesTrak TLEs for all requested constellations with local-file cache fallback."""
+    if not force_refresh:
+        cached = _load_local_tle_cache(allow_stale=False)
+        if cached and all(len(cached.get("tles", {}).get(c) or []) >= 6 for c in constellations):
+            tles_sub = {c: list(cached["tles"].get(c) or []) for c in constellations}
+            counts = {c: len(tles_sub.get(c) or []) for c in CONSTELLATIONS}
+            for c in CONSTELLATIONS:
+                if c not in tles_sub:
+                    counts[c] = len(cached["tles"].get(c) or [])
+            return {
+                "tles": tles_sub,
+                "source_name": "CelesTrak / NORAD GP TLE (SGP4 · predpomnilnik)",
+                "source_name_en": "CelesTrak / NORAD GP TLE (SGP4 · cached)",
+                "source_url": CELESTRAK_BASE_URL,
+                "source_kind": "celestrak_cache",
+                "ephemeris_epoch_utc": str(cached.get("ephemeris_epoch_utc") or _compute_catalog_epoch(tles_sub)),
+                "satellite_counts": counts,
+                "fetched_at_utc": str(cached.get("fetched_at_utc") or ""),
+            }
+
+    fetched: dict[str, list[dict[str, str]]] = {}
+    headers = {"User-Agent": "DaljinskoZaznavanje-GNSS-Planner/2.0"}
+    for const in CONSTELLATIONS:
         url = CELESTRAK_TLE_URLS.get(const)
         if not url:
             continue
@@ -120,24 +215,106 @@ def _fetch_celestrak_tle_uncached(constellations: tuple[str, ...]) -> dict[str, 
             resp.raise_for_status()
             parsed = _parse_tle_text(resp.text, const)
             if len(parsed) >= 6:
-                result[const] = parsed
+                fetched[const] = parsed
         except Exception:
             continue
-    return result
+
+    if fetched:
+        now_utc = datetime.now(timezone.utc)
+        ep_str = _compute_catalog_epoch(fetched)
+        counts = {c: len(fetched.get(c) or []) for c in CONSTELLATIONS}
+        cache_obj = {
+            "tles": fetched,
+            "ephemeris_epoch_utc": ep_str,
+            "fetched_at_utc": now_utc.strftime("%Y-%m-%d %H:%M UTC"),
+            "fetched_epoch_s": now_utc.timestamp(),
+            "satellite_counts": counts,
+        }
+        _save_local_tle_cache(cache_obj)
+        tles_sub = {c: list(fetched.get(c) or []) for c in constellations if fetched.get(c)}
+        return {
+            "tles": tles_sub,
+            "source_name": "CelesTrak / NORAD GP TLE (SGP4)",
+            "source_name_en": "CelesTrak / NORAD GP TLE (SGP4)",
+            "source_url": CELESTRAK_BASE_URL,
+            "source_kind": "celestrak_live",
+            "ephemeris_epoch_utc": ep_str,
+            "satellite_counts": counts,
+            "fetched_at_utc": cache_obj["fetched_at_utc"],
+        }
+
+    # Try stale local cache before falling back to nominal Walker
+    stale = _load_local_tle_cache(allow_stale=True)
+    if stale and stale.get("tles"):
+        tles_sub = {c: list(stale["tles"].get(c) or []) for c in constellations if stale["tles"].get(c)}
+        if tles_sub:
+            counts = {c: len(stale["tles"].get(c) or []) for c in CONSTELLATIONS}
+            return {
+                "tles": tles_sub,
+                "source_name": "CelesTrak / NORAD GP TLE (SGP4 · lokalni arhiv)",
+                "source_name_en": "CelesTrak / NORAD GP TLE (SGP4 · local cache)",
+                "source_url": CELESTRAK_BASE_URL,
+                "source_kind": "celestrak_cache",
+                "ephemeris_epoch_utc": str(stale.get("ephemeris_epoch_utc") or _compute_catalog_epoch(tles_sub)),
+                "satellite_counts": counts,
+                "fetched_at_utc": str(stale.get("fetched_at_utc") or ""),
+            }
+
+    # Offline nominal Walker constellation fallback
+    nom_counts = {
+        c: int(_WALKER_SPECS[c]["n_planes"] * _WALKER_SPECS[c]["sats_per_plane"])
+        for c in CONSTELLATIONS
+    }
+    return {
+        "tles": {},
+        "source_name": "Nominalna Walker konstelacija (offline rezerva)",
+        "source_name_en": "Nominal Walker constellation (offline fallback)",
+        "source_url": CELESTRAK_BASE_URL,
+        "source_kind": "nominal_walker",
+        "ephemeris_epoch_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "satellite_counts": nom_counts,
+        "fetched_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
 
 
 try:
     import streamlit as _st
 
-    @_st.cache_data(ttl=21600, show_spinner=False)
-    def fetch_celestrak_tles(constellations: tuple[str, ...]) -> dict[str, list[tuple[str, str, str]]]:
-        """Fetch and cache (6 h) live CelesTrak TLE ephemerides for GPS, Galileo, and GLONASS."""
-        return _fetch_celestrak_tle_uncached(constellations)
+    @_st.cache_data(ttl=TLE_CACHE_TTL_SEC, show_spinner=False)
+    def _fetch_gnss_tle_catalog_cached(constellations: tuple[str, ...]) -> dict[str, Any]:
+        return _fetch_gnss_tle_catalog_uncached(constellations, force_refresh=False)
+
+    def fetch_gnss_tle_catalog(
+        constellations: Sequence[str] = CONSTELLATIONS,
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch live CelesTrak GP TLEs (12 h memory + file cache) with provenance metadata."""
+        ct = tuple(c for c in constellations if c in CONSTELLATIONS) or CONSTELLATIONS
+        if force_refresh:
+            _fetch_gnss_tle_catalog_cached.clear()
+            return _fetch_gnss_tle_catalog_uncached(ct, force_refresh=True)
+        return _fetch_gnss_tle_catalog_cached(ct)
 
 except Exception:
 
-    def fetch_celestrak_tles(constellations: tuple[str, ...]) -> dict[str, list[tuple[str, str, str]]]:
-        return _fetch_celestrak_tle_uncached(constellations)
+    def fetch_gnss_tle_catalog(
+        constellations: Sequence[str] = CONSTELLATIONS,
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch live CelesTrak GP TLEs (file cache) with provenance metadata."""
+        ct = tuple(c for c in constellations if c in CONSTELLATIONS) or CONSTELLATIONS
+        return _fetch_gnss_tle_catalog_uncached(ct, force_refresh=force_refresh)
+
+
+def fetch_celestrak_tles(constellations: tuple[str, ...] = CONSTELLATIONS) -> dict[str, list[tuple[str, str, str]]]:
+    """Backwards-compatible wrapper returning ``{constellation: [(prn, line1, line2), ...]}``."""
+    cat = fetch_gnss_tle_catalog(constellations)
+    out: dict[str, list[tuple[str, str, str]]] = {}
+    for const, items in (cat.get("tles") or {}).items():
+        out[const] = [(it["prn"], it["line1"], it["line2"]) for it in items]
+    return out
 
 
 def _geodetic_to_ecef(lat_deg: float, lon_deg: float, h_m: float) -> np.ndarray:
@@ -187,6 +364,15 @@ _WALKER_SPECS: dict[str, dict[str, Any]] = {
         "raan0_deg": 15.0,
         "phase_f": 2,
     },
+    "GLONASS": {
+        "n_planes": 3,
+        "sats_per_plane": 8,
+        "a_m": 25_510_000.0,
+        "inc_deg": 64.8,
+        "period_s": 40_544.0,
+        "raan0_deg": 135.0,
+        "phase_f": 1,
+    },
     "Galileo": {
         "n_planes": 3,
         "sats_per_plane": 8,
@@ -196,13 +382,13 @@ _WALKER_SPECS: dict[str, dict[str, Any]] = {
         "raan0_deg": 77.0,
         "phase_f": 1,
     },
-    "GLONASS": {
+    "BeiDou": {
         "n_planes": 3,
         "sats_per_plane": 8,
-        "a_m": 25_510_000.0,
-        "inc_deg": 64.8,
-        "period_s": 40_544.0,
-        "raan0_deg": 135.0,
+        "a_m": 27_906_000.0,
+        "inc_deg": 55.0,
+        "period_s": 46_399.0,
+        "raan0_deg": 45.0,
         "phase_f": 1,
     },
 }
@@ -215,12 +401,11 @@ def _propagate_nominal_walker(
     h_m: float,
     epochs_utc: Sequence[datetime],
 ) -> list[list[dict[str, Any]]]:
-    """Propagate nominal 24-satellite Walker constellations to exact topocentric (Az, El)."""
+    """Propagate nominal 24-satellite Walker constellations to exact topocentric (Az, El, Range)."""
     sta_ecef = _geodetic_to_ecef(lat_deg, lon_deg, h_m)
     rot_enu = _ecef_to_enu_matrix(lat_deg, lon_deg)
     j2000 = datetime(2000, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
-    # Pre-build satellite orbital elements
     sats: list[tuple[str, str, float, float, float, float, float]] = []
     for const in constellations:
         spec = _WALKER_SPECS.get(const)
@@ -257,12 +442,10 @@ def _propagate_nominal_walker(
             c_o, s_o = math.cos(raan), math.sin(raan)
             c_i, s_i = math.cos(inc), math.sin(inc)
 
-            # ECI position
             x_eci = a_m * (c_o * c_u - s_o * s_u * c_i)
             y_eci = a_m * (s_o * c_u + c_o * s_u * c_i)
             z_eci = a_m * (s_u * s_i)
 
-            # Rotate ECI -> ECEF via GMST
             x_ecef = c_g * x_eci + s_g * y_eci
             y_ecef = -s_g * x_eci + c_g * y_eci
             z_ecef = z_eci
@@ -273,16 +456,103 @@ def _propagate_nominal_walker(
             el_deg = math.degrees(math.atan2(u_val, horiz))
             if el_deg > 0.0:
                 az_deg = (math.degrees(math.atan2(e_val, n_val)) + 360.0) % 360.0
+                slant_km = float(np.linalg.norm(dx)) / 1000.0
                 epoch_list.append(
                     {
                         "prn": prn,
+                        "sat_name": f"{const} {prn}",
                         "constellation": const,
                         "az_deg": round(az_deg, 2),
                         "el_deg": round(el_deg, 2),
+                        "azimuth_deg": round(az_deg, 2),
+                        "elevation_deg": round(el_deg, 2),
+                        "slant_range_km": round(slant_km, 1),
                     }
                 )
         epochs_sats.append(epoch_list)
     return epochs_sats
+
+
+def _propagate_sgp4_catalog(
+    tle_catalog: dict[str, list[dict[str, str]]],
+    constellations: Sequence[str],
+    lat_deg: float,
+    lon_deg: float,
+    h_m: float,
+    epochs_utc: Sequence[datetime],
+) -> tuple[list[list[dict[str, Any]]], bool]:
+    """Propagate CelesTrak TLEs via ``sgp4.api.Satrec`` -> GMST ECEF -> topocentric ENU."""
+    from sgp4.api import Satrec, jday
+
+    sta_ecef = _geodetic_to_ecef(lat_deg, lon_deg, h_m)
+    rot_enu = _ecef_to_enu_matrix(lat_deg, lon_deg)
+
+    n_ep = len(epochs_utc)
+    jd_arr = np.empty(n_ep, dtype=np.float64)
+    fr_arr = np.empty(n_ep, dtype=np.float64)
+    cg_arr = np.empty(n_ep, dtype=np.float64)
+    sg_arr = np.empty(n_ep, dtype=np.float64)
+    for i, dt_u in enumerate(epochs_utc):
+        jd, fr = jday(dt_u.year, dt_u.month, dt_u.day, dt_u.hour, dt_u.minute, dt_u.second + dt_u.microsecond * 1e-6)
+        jd_arr[i] = jd
+        fr_arr[i] = fr
+        gmst = _gmst_rad(dt_u)
+        cg_arr[i] = math.cos(gmst)
+        sg_arr[i] = math.sin(gmst)
+
+    epochs_sats: list[list[dict[str, Any]]] = [[] for _ in range(n_ep)]
+    used_any = False
+
+    for const in constellations:
+        sat_entries = tle_catalog.get(const) or []
+        if not sat_entries:
+            nom_part = _propagate_nominal_walker([const], lat_deg, lon_deg, h_m, epochs_utc)
+            for idx, part in enumerate(nom_part):
+                epochs_sats[idx].extend(part)
+            continue
+
+        for entry in sat_entries:
+            try:
+                sat = Satrec.twoline2rv(entry["line1"], entry["line2"])
+                errs, r_teme_km, _v_teme = sat.sgp4_array(jd_arr, fr_arr)
+                r_m = np.asarray(r_teme_km, dtype=np.float64) * 1000.0
+                prn = str(entry.get("prn") or "")
+                sat_name = str(entry.get("sat_name") or prn)
+                used_any = True
+                for idx in range(n_ep):
+                    if int(errs[idx]) != 0:
+                        continue
+                    x_eci, y_eci, z_eci = float(r_m[idx, 0]), float(r_m[idx, 1]), float(r_m[idx, 2])
+                    if not (math.isfinite(x_eci) and math.isfinite(y_eci) and math.isfinite(z_eci)):
+                        continue
+                    c_g, s_g = float(cg_arr[idx]), float(sg_arr[idx])
+                    x_ecef = c_g * x_eci + s_g * y_eci
+                    y_ecef = -s_g * x_eci + c_g * y_eci
+                    z_ecef = z_eci
+
+                    dx = np.array([x_ecef, y_ecef, z_ecef], dtype=np.float64) - sta_ecef
+                    e_val, n_val, u_val = rot_enu @ dx
+                    horiz = math.hypot(e_val, n_val)
+                    el_v = math.degrees(math.atan2(u_val, horiz))
+                    if math.isfinite(el_v) and el_v > 0.0:
+                        az_v = (math.degrees(math.atan2(e_val, n_val)) + 360.0) % 360.0
+                        slant_km = float(np.linalg.norm(dx)) / 1000.0
+                        epochs_sats[idx].append(
+                            {
+                                "prn": prn,
+                                "sat_name": sat_name,
+                                "constellation": const,
+                                "az_deg": round(az_v, 2),
+                                "el_deg": round(el_v, 2),
+                                "azimuth_deg": round(az_v, 2),
+                                "elevation_deg": round(el_v, 2),
+                                "slant_range_km": round(slant_km, 1),
+                            }
+                        )
+            except Exception:
+                continue
+
+    return epochs_sats, used_any
 
 
 def propagate_gnss_constellations(
@@ -293,62 +563,26 @@ def propagate_gnss_constellations(
     epochs_utc: Sequence[datetime],
     *,
     use_live_tle: bool = True,
+    force_refresh_tle: bool = False,
+    tle_catalog: dict[str, Any] | None = None,
 ) -> tuple[list[list[dict[str, Any]]], str]:
-    """Propagate GNSS orbits across ``epochs_utc`` using live CelesTrak TLEs (Skyfield) or Walker fallback.
+    """Propagate GNSS orbits across ``epochs_utc`` using live CelesTrak TLEs (SGP4) or Walker fallback.
 
     Returns ``(epochs_sats, orbit_source)`` where ``orbit_source`` is ``"celestrak_tle"``
     or ``"nominal_walker"``.
     """
     const_tuple = tuple(c for c in constellations if c in CONSTELLATIONS)
     if not const_tuple:
-        const_tuple = ("GPS", "Galileo")
+        const_tuple = CONSTELLATIONS
 
     if use_live_tle:
         try:
-            from skyfield.api import EarthSatellite, load, wgs84
-
-            tle_dict = fetch_celestrak_tles(const_tuple)
+            cat = tle_catalog if isinstance(tle_catalog, dict) else fetch_gnss_tle_catalog(const_tuple, force_refresh=force_refresh_tle)
+            tle_dict = cat.get("tles") or {}
             if tle_dict:
-                ts = load.timescale(builtin=True)
-                t_sf = ts.from_datetimes(list(epochs_utc))
-                observer = wgs84.latlon(float(lat_deg), float(lon_deg), elevation_m=float(h_m))
-
-                epochs_sats: list[list[dict[str, Any]]] = [[] for _ in epochs_utc]
-                used_any = False
-
-                for const in const_tuple:
-                    sat_entries = tle_dict.get(const, [])
-                    if not sat_entries:
-                        # Fill missing individual constellation with nominal Walker if needed
-                        nom_part = _propagate_nominal_walker([const], lat_deg, lon_deg, h_m, epochs_utc)
-                        for idx, part in enumerate(nom_part):
-                            epochs_sats[idx].extend(part)
-                        continue
-
-                    for prn, l1, l2 in sat_entries:
-                        try:
-                            sat = EarthSatellite(l1, l2, prn, ts)
-                            diff = sat - observer
-                            topocentric = diff.at(t_sf)
-                            alt, az, _dist = topocentric.altaz()
-                            el_arr = np.asarray(alt.degrees, dtype=np.float64)
-                            az_arr = np.asarray(az.degrees, dtype=np.float64)
-                            used_any = True
-                            for idx in range(len(epochs_utc)):
-                                el_v = float(el_arr[idx])
-                                if math.isfinite(el_v) and el_v > 0.0:
-                                    az_v = float(az_arr[idx]) % 360.0
-                                    epochs_sats[idx].append(
-                                        {
-                                            "prn": prn,
-                                            "constellation": const,
-                                            "az_deg": round(az_v, 2),
-                                            "el_deg": round(el_v, 2),
-                                        }
-                                    )
-                        except Exception:
-                            continue
-
+                epochs_sats, used_any = _propagate_sgp4_catalog(
+                    tle_dict, const_tuple, lat_deg, lon_deg, h_m, epochs_utc
+                )
                 if used_any:
                     return epochs_sats, "celestrak_tle"
         except Exception:
@@ -699,6 +933,173 @@ def compute_dop_from_az_el(
     return (round(hdop, 2), round(vdop, 2), round(pdop, 2), round(gdop, 2))
 
 
+def compute_dop_full(
+    az_deg_list: Sequence[float],
+    el_deg_list: Sequence[float],
+) -> dict[str, float]:
+    """Compute exact ``GDOP``, ``PDOP``, ``HDOP``, ``VDOP``, and ``TDOP`` via ``Q = (H^T H)^-1``."""
+    nan_d = {"GDOP": float("nan"), "PDOP": float("nan"), "HDOP": float("nan"), "VDOP": float("nan"), "TDOP": float("nan")}
+    n = len(az_deg_list)
+    if n < 4:
+        return nan_d
+
+    az = np.radians(np.asarray(az_deg_list, dtype=np.float64))
+    el = np.radians(np.asarray(el_deg_list, dtype=np.float64))
+    cos_el = np.cos(el)
+    h_mat = np.column_stack(
+        [
+            cos_el * np.sin(az),
+            cos_el * np.cos(az),
+            np.sin(el),
+            np.ones(n, dtype=np.float64),
+        ]
+    )
+    normal = h_mat.T @ h_mat
+    try:
+        if np.linalg.cond(normal) > 1e10:
+            return nan_d
+        q_mat = np.linalg.inv(normal)
+    except np.linalg.LinAlgError:
+        return nan_d
+
+    q_ee, q_nn, q_uu, q_tt = float(q_mat[0, 0]), float(q_mat[1, 1]), float(q_mat[2, 2]), float(q_mat[3, 3])
+    if q_ee < 0.0 or q_nn < 0.0 or q_uu < 0.0 or q_tt < 0.0:
+        return nan_d
+
+    pdop = math.sqrt(q_ee + q_nn + q_uu)
+    if pdop > 50.0:
+        return nan_d
+    return {
+        "GDOP": round(math.sqrt(q_ee + q_nn + q_uu + q_tt), 2),
+        "PDOP": round(pdop, 2),
+        "HDOP": round(math.sqrt(q_ee + q_nn), 2),
+        "VDOP": round(math.sqrt(q_uu), 2),
+        "TDOP": round(math.sqrt(q_tt), 2),
+    }
+
+
+def compute_gnss_ephemeris_window(
+    lat_deg: float,
+    lon_deg: float,
+    h_m: float,
+    plan_date: date,
+    *,
+    constellations: Sequence[str] = CONSTELLATIONS,
+    cutoff_deg: float = 15.0,
+    start_hour: int = 0,
+    end_hour: int = 24,
+    step_minutes: int = 15,
+    session_step_minutes: int = 10,
+    tz_name: str = "Europe/Ljubljana",
+    horizon_mask_deg: np.ndarray | None = None,
+    use_live_tle: bool = True,
+    force_refresh_tle: bool = False,
+) -> dict[str, Any]:
+    """Compute time-stepped SGP4 GNSS visibility & full DOP (24 h @ 15 min + session @ 10 min)."""
+    sel_const = tuple(c for c in constellations if c in CONSTELLATIONS) or CONSTELLATIONS
+    try:
+        tz = timezone.utc if tz_name == "UTC" else ZoneInfo(tz_name)
+    except Exception:
+        tz = timezone.utc
+
+    tle_cat = fetch_gnss_tle_catalog(sel_const, force_refresh=force_refresh_tle) if use_live_tle else {
+        "tles": {},
+        "source_name": "Nominalna Walker konstelacija (offline rezerva)",
+        "source_name_en": "Nominal Walker constellation (offline fallback)",
+        "source_url": CELESTRAK_BASE_URL,
+        "source_kind": "nominal_walker",
+        "ephemeris_epoch_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "satellite_counts": {c: int(_WALKER_SPECS[c]["n_planes"] * _WALKER_SPECS[c]["sats_per_plane"]) for c in CONSTELLATIONS},
+        "fetched_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+
+    mask_arr = (
+        np.maximum(float(cutoff_deg), np.asarray(horizon_mask_deg, dtype=np.float64))
+        if horizon_mask_deg is not None and len(horizon_mask_deg) == N_AZ_SECTORS
+        else np.full(N_AZ_SECTORS, float(cutoff_deg), dtype=np.float64)
+    )
+
+    def _eval_grid(epochs_local: list[datetime]) -> tuple[pd.DataFrame, list[list[dict[str, Any]]], str]:
+        ep_utc = [dt.astimezone(timezone.utc) for dt in epochs_local]
+        ep_sats, orb_src = propagate_gnss_constellations(
+            sel_const,
+            lat_deg=lat_deg,
+            lon_deg=lon_deg,
+            h_m=h_m,
+            epochs_utc=ep_utc,
+            use_live_tle=use_live_tle,
+            tle_catalog=tle_cat,
+        )
+        rows_g: list[dict[str, Any]] = []
+        states_g: list[list[dict[str, Any]]] = []
+        for idx, sat_list in enumerate(ep_sats):
+            vis_az: list[float] = []
+            vis_el: list[float] = []
+            st_list: list[dict[str, Any]] = []
+            for sat in sat_list:
+                az_v = float(sat["az_deg"])
+                el_v = float(sat["el_deg"])
+                sec = int(az_v // SECTOR_WIDTH_DEG) % N_AZ_SECTORS
+                is_vis = el_v >= float(mask_arr[sec])
+                if is_vis:
+                    vis_az.append(az_v)
+                    vis_el.append(el_v)
+                st_list.append(
+                    {
+                        **sat,
+                        "visible_real": is_vis,
+                        "blocked_by_obstacle": (el_v >= float(cutoff_deg)) and (not is_vis),
+                    }
+                )
+            dops = compute_dop_full(vis_az, vis_el)
+            rows_g.append(
+                {
+                    "time_str": epochs_local[idx].strftime("%H:%M"),
+                    "utc_str": ep_utc[idx].strftime("%H:%M"),
+                    "visible_real": len(vis_az),
+                    "GDOP": dops["GDOP"],
+                    "PDOP": dops["PDOP"],
+                    "HDOP": dops["HDOP"],
+                    "VDOP": dops["VDOP"],
+                    "TDOP": dops["TDOP"],
+                }
+            )
+            states_g.append(st_list)
+        return pd.DataFrame(rows_g), states_g, orb_src
+
+    day_start = datetime(plan_date.year, plan_date.month, plan_date.day, 0, 0, tzinfo=tz)
+    n_24 = max(24, int(1440 // max(int(step_minutes), 5)))
+    ep_24 = [day_start + timedelta(minutes=i * int(step_minutes)) for i in range(n_24)]
+    df_24, states_24, orb_src = _eval_grid(ep_24)
+
+    sh = max(0, min(23, int(start_hour)))
+    eh = max(sh + 1, min(24, int(end_hour)))
+    sess_mins = (eh - sh) * 60
+    s_step = max(5, int(session_step_minutes))
+    n_sess = max(2, int(sess_mins // s_step) + 1)
+    sess_start = day_start + timedelta(hours=sh)
+    ep_sess = [sess_start + timedelta(minutes=i * s_step) for i in range(n_sess)]
+    df_sess, states_sess, _ = _eval_grid(ep_sess)
+
+    ephemeris_meta = {
+        "source_name": tle_cat.get("source_name", ""),
+        "source_name_en": tle_cat.get("source_name_en", tle_cat.get("source_name", "")),
+        "source_url": tle_cat.get("source_url", CELESTRAK_BASE_URL),
+        "source_kind": tle_cat.get("source_kind", orb_src),
+        "ephemeris_epoch_utc": tle_cat.get("ephemeris_epoch_utc", ""),
+        "satellite_counts": dict(tle_cat.get("satellite_counts") or {}),
+        "fetched_at_utc": tle_cat.get("fetched_at_utc", ""),
+    }
+    return {
+        "orbit_source": orb_src,
+        "ephemeris_meta": ephemeris_meta,
+        "timeline_df": df_24,
+        "epoch_sat_states": states_24,
+        "session_timeline_df": df_sess,
+        "session_sat_states": states_sess,
+    }
+
+
 def find_optimal_windows(
     timeline_df: pd.DataFrame,
     *,
@@ -747,20 +1148,24 @@ def run_gnss_mission_plan(
     lat_deg: float,
     lon_deg: float,
     plan_date: date,
-    constellations: Sequence[str] = ("GPS", "Galileo", "GLONASS"),
-    cutoff_deg: float = 10.0,
+    constellations: Sequence[str] = CONSTELLATIONS,
+    cutoff_deg: float = 15.0,
     ant_height_m: float = 2.0,
+    station_height_override_m: float | None = None,
     canopy_h_m: float = 18.0,
     building_h_m: float = 12.0,
     use_dem: bool = True,
     use_s2_obstacles: bool = True,
     use_live_tle: bool = True,
+    force_refresh_tle: bool = False,
     tz_name: str = "Europe/Ljubljana",
     step_minutes: int = 15,
+    session_start_hour: int = 6,
+    session_end_hour: int = 18,
     target_epsg: str = CRS_D96TM,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run complete 24-hour geodetic GNSS mission planning with DEM + Sentinel-2 horizon masking."""
+    """Run complete 24-hour geodetic GNSS mission planning with SGP4 + DEM + Sentinel-2 horizon masking."""
 
     def _prog(frac: float, msg: str) -> None:
         if progress_cb is not None:
@@ -769,22 +1174,24 @@ def run_gnss_mission_plan(
     if not target_epsg or str(target_epsg).strip().lower() == "auto":
         target_epsg, _ = get_best_metric_crs(lat_deg, lon_deg, mode="auto")
 
-    sel_const = [c for c in constellations if c in CONSTELLATIONS] or ["GPS", "Galileo"]
+    sel_const = [c for c in constellations if c in CONSTELLATIONS] or list(CONSTELLATIONS)
     sta_e, sta_n = transform_coords(lon_deg, lat_deg, EPSG_WGS84, target_epsg)
 
     # 1. Horizon Obstruction Mask (Terrain DEM + Local Sentinel-2 Obstacles)
     terrain_mask = np.zeros(N_AZ_SECTORS, dtype=np.float64)
-    h_station_m = 300.0
+    h_station_m = float(station_height_override_m) if station_height_override_m is not None else 300.0
     dem_ok = False
     if use_dem:
         _prog(0.18, "Prenašam Copernicus DEM 30 m (2,5 km okolica) za terenske ovire...")
-        terrain_mask, h_station_m, dem_ok = fetch_copernicus_dem_mask(
+        terrain_mask, dem_h_m, dem_ok = fetch_copernicus_dem_mask(
             lat_deg,
             lon_deg,
             ant_height_m=ant_height_m,
             radius_m=2500.0,
             target_epsg=target_epsg,
         )
+        if station_height_override_m is None and dem_ok:
+            h_station_m = float(dem_h_m)
 
     s2_info: dict[str, Any] = {
         "obstacle_mask_deg": np.zeros(N_AZ_SECTORS, dtype=np.float64),
@@ -819,12 +1226,23 @@ def run_gnss_mission_plan(
         100.0 * np.mean(np.sin(np.radians(np.maximum(terrain_mask, obstacle_mask))))
     )
 
-    # 2. Build 24-hour epoch grid in local CET/CEST or UTC
-    _prog(0.65, "Računam 24-urne orbite GNSS satelitov (Azimut / Elevacija)...")
+    # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
+    _prog(0.65, "Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
     try:
         tz = timezone.utc if tz_name == "UTC" else ZoneInfo(tz_name)
     except Exception:
         tz = timezone.utc
+
+    tle_cat = fetch_gnss_tle_catalog(sel_const, force_refresh=force_refresh_tle) if use_live_tle else {
+        "tles": {},
+        "source_name": "Nominalna Walker konstelacija (offline rezerva)",
+        "source_name_en": "Nominal Walker constellation (offline fallback)",
+        "source_url": CELESTRAK_BASE_URL,
+        "source_kind": "nominal_walker",
+        "ephemeris_epoch_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "satellite_counts": {c: int(_WALKER_SPECS[c]["n_planes"] * _WALKER_SPECS[c]["sats_per_plane"]) for c in CONSTELLATIONS},
+        "fetched_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
 
     n_steps = max(24, int(1440 // max(int(step_minutes), 5)))
     start_local = datetime(plan_date.year, plan_date.month, plan_date.day, 0, 0, tzinfo=tz)
@@ -839,10 +1257,11 @@ def run_gnss_mission_plan(
         h_m=h_station_m + float(ant_height_m),
         epochs_utc=epochs_utc,
         use_live_tle=use_live_tle,
+        tle_catalog=tle_cat,
     )
 
     # 3. Evaluate Real Obstructed Sky vs. Open Sky & Exact ENU DOP for every epoch
-    _prog(0.86, "Računam matriko zasnove ENU in vrednosti PDOP / HDOP / VDOP...")
+    _prog(0.86, "Računam matriko zasnove ENU in vrednosti GDOP / PDOP / HDOP / VDOP / TDOP...")
     rows: list[dict[str, Any]] = []
     epoch_sat_states: list[list[dict[str, Any]]] = []
 
@@ -872,16 +1291,18 @@ def run_gnss_mission_plan(
             sat_states.append(
                 {
                     "prn": sat["prn"],
+                    "sat_name": sat.get("sat_name", sat["prn"]),
                     "constellation": sat["constellation"],
                     "az_deg": az_v,
                     "el_deg": el_v,
+                    "slant_range_km": sat.get("slant_range_km"),
                     "visible_real": is_visible_real,
                     "blocked_by_obstacle": is_above_cutoff and (not is_visible_real),
                 }
             )
 
-        hdop_o, vdop_o, pdop_o, gdop_o = compute_dop_from_az_el(open_az, open_el)
-        hdop_r, vdop_r, pdop_r, gdop_r = compute_dop_from_az_el(real_az, real_el)
+        dop_o = compute_dop_full(open_az, open_el)
+        dop_r = compute_dop_full(real_az, real_el)
 
         rows.append(
             {
@@ -890,14 +1311,16 @@ def run_gnss_mission_plan(
                 "visible_open": len(open_az),
                 "visible_real": len(real_az),
                 "blocked_count": max(0, len(open_az) - len(real_az)),
-                "hdop_open": hdop_o,
-                "vdop_open": vdop_o,
-                "pdop_open": pdop_o,
-                "gdop_open": gdop_o,
-                "hdop_real": hdop_r,
-                "vdop_real": vdop_r,
-                "pdop_real": pdop_r,
-                "gdop_real": gdop_r,
+                "hdop_open": dop_o["HDOP"],
+                "vdop_open": dop_o["VDOP"],
+                "pdop_open": dop_o["PDOP"],
+                "gdop_open": dop_o["GDOP"],
+                "tdop_open": dop_o["TDOP"],
+                "hdop_real": dop_r["HDOP"],
+                "vdop_real": dop_r["VDOP"],
+                "pdop_real": dop_r["PDOP"],
+                "gdop_real": dop_r["GDOP"],
+                "tdop_real": dop_r["TDOP"],
             }
         )
         epoch_sat_states.append(sat_states)
@@ -919,6 +1342,16 @@ def run_gnss_mission_plan(
         "station_elev_m": round(float(h_station_m), 1),
     }
 
+    ephemeris_meta = {
+        "source_name": tle_cat.get("source_name", ""),
+        "source_name_en": tle_cat.get("source_name_en", tle_cat.get("source_name", "")),
+        "source_url": tle_cat.get("source_url", CELESTRAK_BASE_URL),
+        "source_kind": tle_cat.get("source_kind", orbit_source),
+        "ephemeris_epoch_utc": tle_cat.get("ephemeris_epoch_utc", ""),
+        "satellite_counts": dict(tle_cat.get("satellite_counts") or {}),
+        "fetched_at_utc": tle_cat.get("fetched_at_utc", ""),
+    }
+
     csv_bytes = timeline_df.to_csv(index=False).encode("utf-8")
     _prog(1.0, "GNSS načrt izmere pripravljen.")
 
@@ -929,10 +1362,13 @@ def run_gnss_mission_plan(
         "n_3794": round(float(sta_n), 1),
         "plan_date": plan_date.isoformat(),
         "tz_name": tz_name,
+        "session_start_hour": int(session_start_hour),
+        "session_end_hour": int(session_end_hour),
         "constellations": sel_const,
         "cutoff_deg": float(cutoff_deg),
         "ant_height_m": float(ant_height_m),
         "orbit_source": orbit_source,
+        "ephemeris_meta": ephemeris_meta,
         "dem_ok": dem_ok,
         "s2_info": s2_info,
         "az_centers_deg": AZ_SECTOR_CENTERS_DEG,

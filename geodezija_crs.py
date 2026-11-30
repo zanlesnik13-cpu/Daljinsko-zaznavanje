@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import gc
 import os
+import re
 from functools import lru_cache
-from typing import Sequence
+from typing import Any, Sequence
 
 # Ensure GDAL/rasterio honors custom system/proxy CA bundles before library init
 _ca_bundle = os.environ.get("CURL_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
@@ -32,12 +33,14 @@ from shapely.ops import transform as shapely_transform
 # Supported CRS definitions
 # ---------------------------------------------------------------------------
 EPSG_D96TM: int = 3794
+EPSG_D48GK: int = 3912
 EPSG_WGS84: int = 4326
 EPSG_UTM33N: int = 32633
 EPSG_POLAR_NORTH: int = 3413
 EPSG_POLAR_SOUTH: int = 3031
 
 CRS_D96TM: str = "EPSG:3794"
+CRS_D48GK: str = "EPSG:3912"
 CRS_WGS84: str = "EPSG:4326"
 CRS_UTM33N: str = "EPSG:32633"
 CRS_POLAR_NORTH: str = "EPSG:3413"
@@ -50,6 +53,13 @@ SUPPORTED_CRS: dict[str, dict[str, object]] = {
         "short_name": "D96/TM",
         "units": "m",
         "axes": ("Easting (e)", "Northing (n)"),
+    },
+    CRS_D48GK: {
+        "epsg": EPSG_D48GK,
+        "name": "MGI 1901 / Slovene National Grid (D48/GK)",
+        "short_name": "D48/GK",
+        "units": "m",
+        "axes": ("Easting (Y)", "Northing (X)"),
     },
     CRS_WGS84: {
         "epsg": EPSG_WGS84,
@@ -972,3 +982,166 @@ def export_to_geotiff_bytes(
     gc.collect()
 
     return tif_bytes
+
+
+# ---------------------------------------------------------------------------
+# Multi-CRS Coordinate Input & DMS Parsing / Formatting (GNSS & Geodesy)
+# ---------------------------------------------------------------------------
+def parse_dms_or_decimal(text: str) -> float:
+    """Parse a coordinate value in decimal degrees OR DMS (e.g. ``46°32'54.1"N``, ``14 58 30.1 E``).
+
+    Raises ``ValueError`` if the string cannot be parsed into a finite degree value.
+    """
+    raw = str(text or "").strip().replace(",", ".")
+    if not raw:
+        raise ValueError("Empty coordinate string.")
+
+    # Detect hemisphere letter (N/S/E/W)
+    hemi_match = re.search(r"[NSEWnsew]", raw)
+    hemi = hemi_match.group(0).upper() if hemi_match else ""
+    cleaned = re.sub(r"[NSEWnsew]", " ", raw).strip()
+
+    # Check leading sign
+    neg = cleaned.startswith("-") or hemi in ("S", "W")
+
+    # Extract numeric tokens (supports °, ', ", ′, ″, spaces, colons)
+    nums = [float(tok) for tok in re.findall(r"[+-]?\d+(?:\.\d+)?", cleaned)]
+    if not nums:
+        raise ValueError(f"Cannot parse coordinate: {text!r}")
+
+    if len(nums) == 1:
+        val = abs(nums[0])
+    elif len(nums) == 2:
+        deg, mins = abs(nums[0]), abs(nums[1])
+        val = deg + mins / 60.0
+    else:
+        deg, mins, secs = abs(nums[0]), abs(nums[1]), abs(nums[2])
+        val = deg + mins / 60.0 + secs / 3600.0
+
+    if not np.isfinite(val):
+        raise ValueError(f"Non-finite coordinate: {text!r}")
+    return -val if neg else val
+
+
+def parse_wgs84_pair(text: str) -> tuple[float, float]:
+    """Parse a ``(lat, lon)`` pair from decimal or DMS text (comma, semicolon, or hemisphere-delimited)."""
+    raw = str(text or "").strip()
+    if not raw:
+        raise ValueError("Empty WGS84 coordinate pair.")
+    # Prefer semicolon or comma split (only when not a single decimal comma like '46,5')
+    if ";" in raw:
+        parts = [p.strip() for p in raw.split(";") if p.strip()]
+    elif "," in raw and raw.count(",") == 1:
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+    else:
+        # Split after N/S if present (e.g. `46°32'54.1"N 14°58'30.1"E`)
+        m = re.match(r"^(.*?[NSns])\s+(.*)$", raw)
+        if m:
+            parts = [m.group(1).strip(), m.group(2).strip()]
+        else:
+            parts = raw.split()
+    if len(parts) != 2:
+        raise ValueError(f"Expected 2 coordinates (lat, lon), got: {text!r}")
+    lat = parse_dms_or_decimal(parts[0])
+    lon = parse_dms_or_decimal(parts[1])
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        raise ValueError(f"WGS84 out of range: lat={lat}, lon={lon}")
+    return float(lat), float(lon)
+
+
+def format_dms(deg: float, *, is_lat: bool = True) -> str:
+    """Format decimal degrees into crisp DMS notation, e.g. ``46°32'54.1\"N``."""
+    v = float(deg)
+    hemi = ("N" if v >= 0 else "S") if is_lat else ("E" if v >= 0 else "W")
+    av = abs(v)
+    d = int(av)
+    m_float = (av - d) * 60.0
+    m = int(m_float)
+    s = (m_float - m) * 60.0
+    if s >= 59.95:
+        s = 0.0
+        m += 1
+    if m >= 60:
+        m = 0
+        d += 1
+    return f"{d}°{m:02d}'{s:04.1f}\"{hemi}"
+
+
+def convert_to_wgs84(
+    crs_mode: str,
+    x: float,
+    y: float,
+    *,
+    utm_zone: int = 33,
+    utm_hemi: str = "N",
+) -> tuple[float, float]:
+    """Convert a point from ``d96tm`` (EPSG:3794), ``d48gk`` (EPSG:3912), ``utm``, or ``wgs84`` to ``(lat, lon)``.
+
+    Axis convention:
+    - ``d96tm``: ``x = E [m]``, ``y = N [m]``
+    - ``d48gk``: ``x = Y (Easting) [m]``, ``y = X (Northing) [m]``
+    - ``utm``:   ``x = E [m]``, ``y = N [m]`` with ``utm_zone`` (1–60) & ``utm_hemi`` (``'N'``/``'S'``)
+    - ``wgs84``: ``x = lon [deg]``, ``y = lat [deg]``
+    """
+    mode = str(crs_mode or "wgs84").strip().lower()
+    if mode in ("wgs84", "epsg:4326"):
+        return float(y), float(x)
+    if mode in ("d96tm", "d96", "epsg:3794"):
+        src_epsg = EPSG_D96TM
+    elif mode in ("d48gk", "d48", "gk", "epsg:3912"):
+        src_epsg = EPSG_D48GK
+    elif mode == "utm":
+        z = max(1, min(60, int(utm_zone)))
+        hemi = str(utm_hemi or "N").strip().upper()
+        src_epsg = (32600 if hemi != "S" else 32700) + z
+    else:
+        raise ValueError(f"Unsupported crs_mode: {crs_mode!r}")
+
+    lon, lat = transform_coords(float(x), float(y), src_epsg, EPSG_WGS84)
+    return float(lat), float(lon)
+
+
+def convert_from_wgs84_all(lat: float, lon: float) -> dict[str, Any]:
+    """Convert WGS84 ``(lat, lon)`` into all geodetic readouts: WGS84 (dec+DMS), D96/TM, D48/GK, and Auto-UTM."""
+    lat_f = float(lat)
+    lon_f = float(lon)
+    in_slo = bool(is_in_slovenia(lat_f, lon_f))
+
+    utm_zone = max(1, min(60, int(np.floor((lon_f + 180.0) / 6.0)) + 1))
+    utm_hemi = "N" if lat_f >= 0.0 else "S"
+    utm_epsg = (32600 if utm_hemi == "N" else 32700) + utm_zone
+    utm_e, utm_n = transform_coords(lon_f, lat_f, EPSG_WGS84, utm_epsg)
+
+    d96_e: float | None = None
+    d96_n: float | None = None
+    d48_y: float | None = None
+    d48_x: float | None = None
+    if in_slo:
+        try:
+            e96, n96 = transform_coords(lon_f, lat_f, EPSG_WGS84, EPSG_D96TM)
+            d96_e, d96_n = round(float(e96), 2), round(float(n96), 2)
+        except Exception:
+            pass
+        try:
+            y48, x48 = transform_coords(lon_f, lat_f, EPSG_WGS84, EPSG_D48GK)
+            d48_y, d48_x = round(float(y48), 2), round(float(x48), 2)
+        except Exception:
+            pass
+
+    return {
+        "lat": round(lat_f, 6),
+        "lon": round(lon_f, 6),
+        "lat_dms": format_dms(lat_f, is_lat=True),
+        "lon_dms": format_dms(lon_f, is_lat=False),
+        "in_slovenia": in_slo,
+        "d96_e": d96_e,
+        "d96_n": d96_n,
+        "d48_y": d48_y,
+        "d48_x": d48_x,
+        "utm_zone": utm_zone,
+        "utm_hemi": utm_hemi,
+        "utm_epsg": utm_epsg,
+        "utm_e": round(float(utm_e), 2),
+        "utm_n": round(float(utm_n), 2),
+    }
+
