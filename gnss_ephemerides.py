@@ -1092,11 +1092,13 @@ def _download_single_ephemeris_item(
     if p_up == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
         base_rec["note"] = "ℹ️ Ultra-Rapid (ULT) za starejši datum ni več v arhivu zrcala — uporabite RAP ali FIN."
     elif p_up == "FIN" and ac_up == "IGS":
+        base_rec["status"] = "pending"
         base_rec["note"] = (
-            "ℹ️ IGS Combined Final (IGS0OPSFIN) še ni objavljen na odprtih strežnikih (BKG/SOPAC) "
-            "— uporabite CODE FIN, ESOC FIN ali IGS RAP."
+            f"🟡 IGS Combined Final za GPS teden {cal['gps_week_str']} še ni objavljen na odprtih zrcalih "
+            "(zamik IGS združitve je lahko 18–28 dni) — uporabite CODE/ESOC FIN ali IGS RAP."
         )
     elif avail["status"] == "pending":
+        base_rec["status"] = "pending"
         base_rec["note"] = (
             f"Datoteka še ni najdena na strežnikih (predvidena objava: {avail['expected_release_date']})."
         )
@@ -1328,6 +1330,112 @@ def _download_slo_quasigeoid(
                         continue
         except Exception:
             pass
+
+        # 2b. Fallback to official GURS SLO-VRP2016-Koper GeoTIFF on OSGeo PROJ CDN (CC-BY-4.0)
+        #     and export exact Surfer ASCII .grd + .xyz directly into kvazigeoid_SLO_VRP2016/
+        if not gurs_found:
+            proj_tif_url = "https://cdn.proj.org/si_gurs_SLO-VRP2016-Koper.tif"
+            try:
+                r_tif = requester(proj_tif_url, headers=_HTTP_HEADERS, timeout=timeout, allow_redirects=True)
+                if r_tif.status_code == 200 and len(r_tif.content) > 10_000:
+                    tif_bytes = r_tif.content
+                    gurs_found = True
+                    out_recs.append(
+                        {
+                            "date": "SVS2010",
+                            "gps_week": 0,
+                            "doy": 0,
+                            "product_type": "SLO_VRP2016",
+                            "analysis_center": "GURS / PROJ CDN",
+                            "filename": "si_gurs_SLO-VRP2016-Koper.tif",
+                            "source_mirror": "OSGeo PROJ CDN (GURS)",
+                            "source_url": proj_tif_url,
+                            "status": "ok",
+                            "size_kb": round(len(tif_bytes) / 1024.0, 1),
+                            "note": "Preneseno (uradni GURS GeoTIFF za QGIS / PROJ)",
+                            "payload_bytes": tif_bytes,
+                        }
+                    )
+                    # Convert exact 241x321 GURS grid into Surfer ASCII .grd and/or .xyz
+                    try:
+                        import numpy as np
+                        import rasterio
+
+                        with rasterio.MemoryFile(tif_bytes) as mem:
+                            with mem.open() as ds:
+                                arr = ds.read(1).astype(np.float64)
+                                nrows, ncols = arr.shape
+                                tr = ds.transform
+                                # Grid node centers (AREA_OR_POINT=Point)
+                                lons = np.array([tr.c + (j + 0.5) * tr.a for j in range(ncols)], dtype=np.float64)
+                                lats = np.array([tr.f + (i + 0.5) * tr.e for i in range(nrows)], dtype=np.float64)
+
+                        # Ensure south-to-north row ordering for Surfer ASCII DSAA (.grd)
+                        if lats[0] > lats[-1]:
+                            lats_sn = lats[::-1]
+                            arr_sn = arr[::-1, :]
+                        else:
+                            lats_sn = lats
+                            arr_sn = arr
+
+                        if "GRD/GRI" in sel_fmts:
+                            zmin = float(np.nanmin(arr_sn))
+                            zmax = float(np.nanmax(arr_sn))
+                            grd_lines = [
+                                "DSAA",
+                                f"{ncols} {nrows}",
+                                f"{lons[0]:.6f} {lons[-1]:.6f}",
+                                f"{lats_sn[0]:.6f} {lats_sn[-1]:.6f}",
+                                f"{zmin:.4f} {zmax:.4f}",
+                            ]
+                            for r_idx in range(nrows):
+                                grd_lines.append(" ".join(f"{val:.4f}" for val in arr_sn[r_idx]))
+                            grd_bytes = ("\n".join(grd_lines) + "\n").encode("ascii")
+                            out_recs.append(
+                                {
+                                    "date": "SVS2010",
+                                    "gps_week": 0,
+                                    "doy": 0,
+                                    "product_type": "SLO_VRP2016",
+                                    "analysis_center": "GURS / PROJ CDN",
+                                    "filename": "SLOVRP2016-Koper.grd",
+                                    "source_mirror": "OSGeo PROJ CDN (GURS)",
+                                    "source_url": proj_tif_url,
+                                    "status": "ok",
+                                    "size_kb": round(len(grd_bytes) / 1024.0, 1),
+                                    "note": "Preneseno (Surfer ASCII DSAA mreža 321×241 iz uradnega GURS modela)",
+                                    "payload_bytes": grd_bytes,
+                                }
+                            )
+
+                        if "XYZ" in sel_fmts:
+                            xyz_lines = ["# lon_deg lat_deg N_SVS2010_m (GURS SLO_VRP2016/Koper)"]
+                            for r_idx in range(nrows):
+                                lat_v = lats_sn[r_idx]
+                                row_vals = arr_sn[r_idx]
+                                for c_idx in range(ncols):
+                                    xyz_lines.append(f"{lons[c_idx]:.6f} {lat_v:.6f} {row_vals[c_idx]:.4f}")
+                            xyz_bytes = ("\n".join(xyz_lines) + "\n").encode("ascii")
+                            out_recs.append(
+                                {
+                                    "date": "SVS2010",
+                                    "gps_week": 0,
+                                    "doy": 0,
+                                    "product_type": "SLO_VRP2016",
+                                    "analysis_center": "GURS / PROJ CDN",
+                                    "filename": "SLOVRP2016-Koper.xyz",
+                                    "source_mirror": "OSGeo PROJ CDN (GURS)",
+                                    "source_url": proj_tif_url,
+                                    "status": "ok",
+                                    "size_kb": round(len(xyz_bytes) / 1024.0, 1),
+                                    "note": "Preneseno (XYZ točke 77.361 celic iz uradnega GURS modela)",
+                                    "payload_bytes": xyz_bytes,
+                                }
+                            )
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
         if not gurs_found:
             out_recs.append(
