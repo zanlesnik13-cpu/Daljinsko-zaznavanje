@@ -198,6 +198,10 @@ def sanitize_chat_messages(messages: Any) -> list[dict[str, Any]]:
             entry["fallback_note"] = str(raw["fallback_note"])[:500]
         if raw.get("photo_note"):
             entry["photo_note"] = str(raw["photo_note"])[:240]
+        if raw.get("used_model"):
+            entry["used_model"] = str(raw["used_model"])[:80]
+        if raw.get("api_tier") in ("free", "paid", "local"):
+            entry["api_tier"] = str(raw["api_tier"])
 
         raw_spec = raw.get("replay_spec")
         if isinstance(raw_spec, dict) and raw_spec:

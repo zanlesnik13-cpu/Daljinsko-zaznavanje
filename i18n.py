@@ -728,6 +728,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sb_nasa_token_help": "CODE, ESOC in IGS zrcala (BKG/IGN) že delujejo brez prijave. Brezplačen NASA Earthdata Bearer žeton omogoči še neposreden prenos iz arhiva NASA CDDIS.",
         "ai_ephem_open_ws5_btn": "📥 Odpri v 5. GNSS Planiranje (Prenos efemerid)",
         "ai_ephem_replay_btn": "📥 Ponovno prenesi ZIP paket efemerid (brez AI)",
+        "ai_key_free_label": "Gemini API ključ — Free (primarni)",
+        "ai_key_paid_label": "Gemini API ključ — Paid (rezervni ob prezasedenosti)",
+        "ai_key_free_set": "🆓 Free API ključ: ✅ Nastavljen",
+        "ai_key_free_unset": "🆓 Free API ključ: ⚪ Ni nastavljen",
+        "ai_key_paid_set": "💳 Paid API ključ (rezerva): ✅ Nastavljen",
+        "ai_key_paid_unset": "💳 Paid API ključ (rezerva): ⚪ Ni nastavljen",
         # Quality & UX fixes: AOI cloud fallback, keyboard-free scene picker, 2-3 date comparator
         "aoi_clear_thr_label": "Prag jasnih pikslov v AOI [%]:",
         "aoi_clear_thr_help": (
@@ -1801,6 +1807,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sb_nasa_token_help": "CODE, ESOC, and open IGS mirrors (BKG/IGN) already work without login. A free NASA Earthdata Bearer token additionally enables direct NASA CDDIS archive downloads.",
         "ai_ephem_open_ws5_btn": "📥 Open in 5. GNSS Planning (Ephemeris Downloader)",
         "ai_ephem_replay_btn": "📥 Re-download Ephemerides ZIP Package (no AI)",
+        "ai_key_free_label": "Gemini API Key — Free (primary)",
+        "ai_key_paid_label": "Gemini API Key — Paid (automatic failover)",
+        "ai_key_free_set": "🆓 Free API key: ✅ Configured",
+        "ai_key_free_unset": "🆓 Free API key: ⚪ Not set",
+        "ai_key_paid_set": "💳 Paid API key (failover): ✅ Configured",
+        "ai_key_paid_unset": "💳 Paid API key (failover): ⚪ Not set",
         # Quality & UX fixes: AOI cloud fallback, keyboard-free scene picker, 2-3 date comparator
         "aoi_clear_thr_label": "AOI Clear Pixel Threshold [%]:",
         "aoi_clear_thr_help": (

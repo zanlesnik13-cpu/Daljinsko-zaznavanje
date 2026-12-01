@@ -126,37 +126,29 @@ from gee_engine import (
 # ---------------------------------------------------------------------------
 # Constants, Schema Allowed Values & Quick Example Prompts
 # ---------------------------------------------------------------------------
-DEFAULT_GEMINI_MODEL: str = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL: str = "gemini-4-hydrogen"
 FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-2.0-flash",
-)
-_LEGACY_INVALID_GEMINI_MODELS: frozenset[str] = frozenset(
-    {
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-4-hydrogen",
-    }
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
 )
 GEMINI_MODELS_LIST_URL: str = "https://generativelanguage.googleapis.com/v1beta/models"
 
 GEMINI_MODEL_OPTIONS: tuple[dict[str, str], ...] = (
     {
-        "id": "gemini-2.5-flash",
-        "label_sl": "2.5 Flash",
-        "label_en": "2.5 Flash",
+        "id": "gemini-4-hydrogen",
+        "label_sl": "4 Hydrogen (Privzeto)",
+        "label_en": "4 Hydrogen (Default)",
     },
     {
-        "id": "gemini-2.5-pro",
-        "label_sl": "2.5 Pro",
-        "label_en": "2.5 Pro",
+        "id": "gemini-3.8-flash",
+        "label_sl": "3.8 Flash",
+        "label_en": "3.8 Flash",
     },
     {
-        "id": "gemini-2.0-flash",
-        "label_sl": "2.0 Flash",
-        "label_en": "2.0 Flash",
+        "id": "gemini-3.6-flash",
+        "label_sl": "3.6 Flash",
+        "label_en": "3.6 Flash",
     },
     {
         "id": "custom",
@@ -164,6 +156,25 @@ GEMINI_MODEL_OPTIONS: tuple[dict[str, str], ...] = (
         "label_en": "Custom",
     },
 )
+
+# Per-API-key cached live model lists (keyed by sha256 prefix, ttl=3600s; never stores raw keys)
+_LIVE_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+
+
+def build_model_priority_chain(selected_model: str | None = None) -> list[str]:
+    """Build ordered modern Gemini model fallback chain (never silently downgrades to 2.x)."""
+    sel = resolve_gemini_model_id(selected_model)
+    if sel == "gemini-4-hydrogen":
+        return ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]
+    if sel == "gemini-3.8-flash":
+        return ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"]
+    if sel == "gemini-3.6-flash":
+        return ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"]
+    chain = [sel]
+    for fb in FALLBACK_GEMINI_MODELS:
+        if fb not in chain:
+            chain.append(fb)
+    return chain
 
 
 def resolve_gemini_model_id(choice: str | None, custom_id: str | None = None) -> str:
@@ -173,7 +184,7 @@ def resolve_gemini_model_id(choice: str | None, custom_id: str | None = None) ->
         raw = str(custom_id or "").strip()
     if raw.startswith("models/"):
         raw = raw[len("models/") :].strip()
-    if not raw or raw in _LEGACY_INVALID_GEMINI_MODELS:
+    if not raw:
         return DEFAULT_GEMINI_MODEL
     return raw
 
@@ -214,6 +225,39 @@ def list_available_gemini_models(api_key: str, timeout: int = 10) -> list[str]:
     return out
 
 
+def resolve_available_model_id(api_key: str, preferred_id: str) -> str:
+    """Match ``preferred_id`` against cached live Gemini model IDs (exact or prefix match, ttl=3600s).
+
+    Wrapped safely in ``try/except`` so a failed ``list_models`` request never blocks execution.
+    """
+    clean_pref = resolve_gemini_model_id(preferred_id)
+    clean_key = str(api_key or "").strip()
+    if not clean_key:
+        return clean_pref
+    try:
+        import hashlib
+        import time
+
+        key_hash = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:16]
+        now_ts = time.time()
+        cached = _LIVE_MODELS_CACHE.get(key_hash)
+        if cached and (now_ts - cached[0]) < 3600.0:
+            live_models = cached[1]
+        else:
+            live_models = list_available_gemini_models(clean_key, timeout=6)
+            _LIVE_MODELS_CACHE[key_hash] = (now_ts, live_models)
+        if clean_pref in live_models:
+            return clean_pref
+        prefix_matches = [m for m in live_models if m.startswith(clean_pref + "-") or m.startswith(clean_pref)]
+        if prefix_matches:
+            # Prefer shortest exact-prefix match (e.g., gemini-4-hydrogen-preview)
+            prefix_matches.sort(key=len)
+            return prefix_matches[0]
+    except Exception:
+        pass
+    return clean_pref
+
+
 def verify_gemini_api_connection(
     api_key: str,
     model: str = DEFAULT_GEMINI_MODEL,
@@ -222,11 +266,12 @@ def verify_gemini_api_connection(
     """Verify whether ``api_key`` is valid and whether ``model`` is reachable on that key."""
     clean_model = resolve_gemini_model_id(model)
     live_models = list_available_gemini_models(api_key, timeout=timeout)
-    model_found = clean_model in live_models
+    resolved_live = resolve_available_model_id(api_key, clean_model)
+    model_found = (clean_model in live_models) or (resolved_live in live_models)
     fallback = next((m for m in FALLBACK_GEMINI_MODELS if m in live_models), live_models[0] if live_models else DEFAULT_GEMINI_MODEL)
     return {
         "ok": True,
-        "model": clean_model,
+        "model": resolved_live if model_found else clean_model,
         "model_found": model_found,
         "total_models": len(live_models),
         "fallback": fallback,
@@ -721,33 +766,97 @@ def _normalize_ascii(text: str) -> str:
 # ---------------------------------------------------------------------------
 # API Key Discovery
 # ---------------------------------------------------------------------------
-def get_active_gemini_api_key(user_key: str | None = None) -> tuple[str | None, str]:
-    """Resolve Gemini API key from session input, env vars (GitHub Codespaces / HF Spaces Secrets), or Streamlit secrets.
+def get_gemini_api_keys(
+    free_key: str | None = None,
+    paid_key: str | None = None,
+) -> dict[str, Any]:
+    """Resolve dual Gemini API keys: Primary Free Tier key + Fallback Paid Tier key.
 
-    Checks ``os.environ.get("GEMINI_API_KEY")`` before ``st.secrets`` so GitHub Codespaces
-    and Hugging Face Spaces deployments work cleanly without touching ``.streamlit/secrets.toml``,
-    and wraps ``st.secrets`` access safely so ``StreamlitSecretNotFoundError`` is never raised.
-
-    Returns ``(api_key_or_none, source_tag)`` where ``source_tag`` is one of
-    ``"session"``, ``"env"``, ``"secrets"``, or ``"none"``.
+    Resolution order:
+    - Free key: explicit arg -> ``st.session_state['gemini_api_key_free']`` -> ``st.session_state['tab6_gemini_key']``
+      -> ``st.secrets['GEMINI_API_KEY_FREE']`` -> ``st.secrets['GEMINI_API_KEY']``
+      -> ``os.environ['GEMINI_API_KEY_FREE']`` -> ``os.environ['GEMINI_API_KEY']``.
+    - Paid key: explicit arg -> ``st.session_state['gemini_api_key_paid']``
+      -> ``st.secrets['GEMINI_API_KEY_PAID']`` -> ``os.environ['GEMINI_API_KEY_PAID']``.
     """
-    if user_key and str(user_key).strip():
-        return str(user_key).strip(), "session"
-
-    env_key = os.environ.get("GEMINI_API_KEY")
-    if env_key and str(env_key).strip():
-        return str(env_key).strip(), "env"
-
+    st_mod = None
     try:
-        import streamlit as st
+        import streamlit as _st
 
-        if "GEMINI_API_KEY" in st.secrets:
-            sec_key = st.secrets.get("GEMINI_API_KEY")
-            if sec_key and str(sec_key).strip():
-                return str(sec_key).strip(), "secrets"
+        st_mod = _st
     except Exception:
-        pass
+        st_mod = None
 
+    def _from_session(k: str) -> str:
+        if st_mod is None:
+            return ""
+        try:
+            return str(st_mod.session_state.get(k) or "").strip()
+        except Exception:
+            return ""
+
+    def _from_secrets(k: str) -> str:
+        if st_mod is None:
+            return ""
+        try:
+            if k in st_mod.secrets:
+                return str(st_mod.secrets.get(k) or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    # 1. Primary (Free) key
+    resolved_free = ""
+    free_src = "none"
+    for val, src in (
+        (str(free_key or "").strip(), "session"),
+        (_from_session("gemini_api_key_free"), "session"),
+        (_from_session("tab6_gemini_key"), "session"),
+        (_from_secrets("GEMINI_API_KEY_FREE"), "secrets"),
+        (_from_secrets("GEMINI_API_KEY"), "secrets"),
+        (str(os.environ.get("GEMINI_API_KEY_FREE") or "").strip(), "env"),
+        (str(os.environ.get("GEMINI_API_KEY") or "").strip(), "env"),
+    ):
+        if val:
+            resolved_free = val
+            free_src = src
+            break
+
+    # 2. Fallback (Paid) key
+    resolved_paid = ""
+    paid_src = "none"
+    for val, src in (
+        (str(paid_key or "").strip(), "session"),
+        (_from_session("gemini_api_key_paid"), "session"),
+        (_from_secrets("GEMINI_API_KEY_PAID"), "secrets"),
+        (str(os.environ.get("GEMINI_API_KEY_PAID") or "").strip(), "env"),
+    ):
+        if val:
+            resolved_paid = val
+            paid_src = src
+            break
+
+    if resolved_paid and resolved_paid == resolved_free:
+        resolved_paid = ""
+        paid_src = "none"
+
+    return {
+        "free_key": resolved_free or None,
+        "free_source": free_src,
+        "paid_key": resolved_paid or None,
+        "paid_source": paid_src,
+        "has_free": bool(resolved_free),
+        "has_paid": bool(resolved_paid),
+    }
+
+
+def get_active_gemini_api_key(user_key: str | None = None) -> tuple[str | None, str]:
+    """Resolve primary active Gemini API key (Free key first, falling back to Paid key if only Paid is configured)."""
+    keys = get_gemini_api_keys(free_key=user_key)
+    if keys["free_key"]:
+        return keys["free_key"], str(keys["free_source"])
+    if keys["paid_key"]:
+        return keys["paid_key"], str(keys["paid_source"])
     return None, "none"
 
 
@@ -4304,6 +4413,93 @@ def execute_ai_plan(
 # ---------------------------------------------------------------------------
 # Multi-Turn Conversational EO Agent (Router + Rich Response Generator)
 # ---------------------------------------------------------------------------
+def _call_gemini_with_failover(
+    payload: dict[str, Any],
+    *,
+    free_api_key: str | None = None,
+    paid_api_key: str | None = None,
+    model: str = DEFAULT_GEMINI_MODEL,
+    timeout: int = 30,
+    request_fn: Callable[..., Any] | None = None,
+    resolve_live_ids: bool = True,
+) -> dict[str, Any]:
+    """Centralized Gemini REST caller with Free-to-Paid API key failover and modern model priority chain.
+
+    Execution order:
+    1. Try preferred ``model`` on the **Free API key** first.
+    2. If Free fails (429/quota/503/busy/404/timeout) and a **Paid API key** is configured,
+       immediately retry the **SAME** preferred ``model`` on the Paid key BEFORE downgrading models.
+    3. If preferred ``model`` fails on all configured keys, iterate through the ordered model priority
+       chain (``gemini-4-hydrogen`` -> ``gemini-3.8-flash`` -> ``gemini-3.6-flash``), trying Free first
+       and Paid second for each model.
+
+    Never exposes raw API keys in notes or error messages.
+    Returns ``{"text", "used_model", "api_tier", "failover_note_sl", "failover_note_en"}``.
+    """
+    keys = get_gemini_api_keys(free_key=free_api_key, paid_key=paid_api_key)
+    free_k = keys["free_key"]
+    paid_k = keys["paid_key"]
+    key_tiers: list[tuple[str, str]] = []
+    if free_k:
+        key_tiers.append(("free", free_k))
+    if paid_k:
+        key_tiers.append(("paid", paid_k))
+    if not key_tiers:
+        raise RuntimeError("No Gemini API key configured (Free or Paid).")
+
+    req_model = resolve_gemini_model_id(model)
+    model_chain = build_model_priority_chain(req_model)
+    post_fn = request_fn or requests.post
+
+    last_err_summary = "unknown error"
+    switched_to_paid_from_free = False
+
+    for m_idx, cand_model in enumerate(model_chain):
+        for k_idx, (tier_name, cur_key) in enumerate(key_tiers):
+            actual_model = (
+                resolve_available_model_id(cur_key, cand_model)
+                if (resolve_live_ids and request_fn is None)
+                else cand_model
+            )
+            try:
+                resp = post_fn(
+                    build_gemini_endpoint(actual_model),
+                    params={"key": cur_key},
+                    json=payload,
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                text = _extract_gemini_text(body)
+                if not text:
+                    raise ValueError("Empty text response from Gemini candidate.")
+
+                notes_sl: list[str] = []
+                notes_en: list[str] = []
+                if tier_name == "paid" and switched_to_paid_from_free:
+                    notes_sl.append("Free API zaseden/kvota → uporabljen Paid API")
+                    notes_en.append("Free API busy/quota → switched to Paid API")
+                if m_idx > 0:
+                    notes_sl.append(f"Model `{req_model}` ni bil dosegljiv → preklop na `{actual_model}`")
+                    notes_en.append(f"Model `{req_model}` unavailable → switched to `{actual_model}`")
+
+                return {
+                    "text": text,
+                    "used_model": actual_model,
+                    "api_tier": tier_name,
+                    "failover_note_sl": " · ".join(notes_sl),
+                    "failover_note_en": " · ".join(notes_en),
+                }
+            except Exception as exc:
+                status_c = getattr(getattr(exc, "response", None), "status_code", None)
+                last_err_summary = f"HTTP {status_c}" if status_c else type(exc).__name__
+                if tier_name == "free" and paid_k:
+                    switched_to_paid_from_free = True
+                continue
+
+    raise RuntimeError(f"All Gemini models/keys failed for {req_model} ({last_err_summary}).")
+
+
 def _call_gemini_rest_with_fallback(
     payload: dict[str, Any],
     *,
@@ -4311,50 +4507,19 @@ def _call_gemini_rest_with_fallback(
     model: str = DEFAULT_GEMINI_MODEL,
     timeout: int = 30,
 ) -> tuple[str, str, str, str]:
-    """Send a generateContent request to Gemini REST API with automatic model fallback cascade.
-
-    Extracts and concatenates ALL non-thought text parts cleanly so Gemini 3.x thinking models
-    never truncate or drop response fragments.
-
-    Returns ``(response_text, used_model, fallback_note_sl, fallback_note_en)``.
-    """
-    req_model = resolve_gemini_model_id(model)
-    candidates: list[str] = [req_model]
-    for fb in FALLBACK_GEMINI_MODELS:
-        if fb not in candidates:
-            candidates.append(fb)
-
-    first_status: int | None = None
-    last_exc: Exception | None = None
-    for idx, cand_model in enumerate(candidates):
-        try:
-            resp = requests.post(
-                build_gemini_endpoint(cand_model),
-                params={"key": api_key},
-                json=payload,
-                timeout=timeout,
-            )
-            resp.raise_for_status()
-            body = resp.json()
-            text = _extract_gemini_text(body)
-            if not text:
-                raise ValueError("Empty text response from Gemini candidate.")
-            if idx == 0:
-                return text, cand_model, "", ""
-            code_txt = f" (HTTP {first_status})" if first_status else ""
-            return (
-                text,
-                cand_model,
-                f"Model `{req_model}` ni bil dosegljiv{code_txt}; samodejni preklop na `{cand_model}`.",
-                f"Model `{req_model}` unavailable{code_txt}; automatically switched to `{cand_model}`.",
-            )
-        except Exception as exc:
-            last_exc = exc
-            if idx == 0:
-                first_status = getattr(getattr(exc, "response", None), "status_code", None)
-            continue
-
-    raise RuntimeError(f"All Gemini models failed ({req_model}): {last_exc}")
+    """Backward-compatible wrapper around ``_call_gemini_with_failover`` returning ``(text, used_model, note_sl, note_en)``."""
+    res = _call_gemini_with_failover(
+        payload,
+        free_api_key=api_key,
+        model=model,
+        timeout=timeout,
+    )
+    return (
+        str(res["text"]),
+        str(res["used_model"]),
+        str(res.get("failover_note_sl") or ""),
+        str(res.get("failover_note_en") or ""),
+    )
 
 
 _GEMINI_ROUTER_SYSTEM_PROMPT = """You are the intent router, geodetic Earth Observation planner, and QGIS-style Cartographic Composer controller for a Slovenian/English Remote Sensing Assistant.
@@ -6527,16 +6692,22 @@ def generate_conversational_reply(
             },
         }
         try:
-            reply_text, used_model, fb_sl, fb_en = _call_gemini_rest_with_fallback(
-                payload, api_key=resolved_key, model=model, timeout=35
+            g_res = _call_gemini_with_failover(
+                payload,
+                free_api_key=resolved_key,
+                model=model,
+                timeout=35,
             )
+            reply_text = str(g_res.get("text") or "")
             if reply_text:
                 return {
                     "text": reply_text,
                     "engine": "gemini",
-                    "gemini_model": used_model,
-                    "fallback_note_sl": fb_sl,
-                    "fallback_note_en": fb_en,
+                    "gemini_model": str(g_res.get("used_model") or model),
+                    "used_model": str(g_res.get("used_model") or model),
+                    "api_tier": str(g_res.get("api_tier") or "free"),
+                    "fallback_note_sl": str(g_res.get("failover_note_sl") or ""),
+                    "fallback_note_en": str(g_res.get("failover_note_en") or ""),
                 }
         except Exception:
             pass
@@ -6553,6 +6724,8 @@ def generate_conversational_reply(
         "text": local_txt,
         "engine": "local",
         "gemini_model": None,
+        "used_model": None,
+        "api_tier": "local",
         "fallback_note_sl": "",
         "fallback_note_en": "",
     }

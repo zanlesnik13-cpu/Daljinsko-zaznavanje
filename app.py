@@ -124,6 +124,7 @@ from ai_pomocnik import (
     execute_ai_plan,
     generate_conversational_reply,
     get_active_gemini_api_key,
+    get_gemini_api_keys,
     has_visual_plan,
     list_available_gemini_models,
     parse_eo_request,
@@ -7722,6 +7723,24 @@ def _render_ai_chat_turn(
         if is_expanded:
             with st.chat_message("assistant"):
                 st.markdown(str(asst_msg.get("content") or ""))
+                used_m_badge = str(asst_msg.get("used_model") or "").strip()
+                tier_badge = str(asst_msg.get("api_tier") or "").strip().lower()
+                if used_m_badge:
+                    if tier_badge == "paid":
+                        tier_txt = "💳 Paid API (preklop)" if lang == "sl" else "💳 Paid API (failover)"
+                        t_bg, t_fg = "#FEF3C7", "#92400E"
+                    elif tier_badge == "free":
+                        tier_txt = "🆓 Free API"
+                        t_bg, t_fg = "#ECFDF5", "#065F46"
+                    else:
+                        tier_txt = "🖥️ Lokalno" if lang == "sl" else "🖥️ Local"
+                        t_bg, t_fg = "#F1F5F9", "#334155"
+                    st.markdown(
+                        f'<div style="margin:2px 0 6px 0;"><span style="display:inline-block;background:{t_bg};color:{t_fg};'
+                        f'font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;border:1px solid #E2E8F0;">'
+                        f'⚡ {html.escape(used_m_badge)} · {html.escape(tier_txt)}</span></div>',
+                        unsafe_allow_html=True,
+                    )
                 fb_chat = str(asst_msg.get("fallback_note") or "").strip()
                 if fb_chat:
                     st.caption(f"ℹ️ {fb_chat}")
@@ -10350,12 +10369,6 @@ def _render_sidebar_gemini_settings(lang: str) -> tuple[str | None, str, str]:
         st.session_state["gemini_model"] = DEFAULT_GEMINI_MODEL
 
     with st.expander(t("ai_sidebar_gemini_expander", lang=lang), expanded=False):
-        st.text_input(
-            t("ai_key_input_label", lang=lang),
-            type="password",
-            key="tab6_gemini_key",
-        )
-
         selected_mod_choice = _touch_selector(
             t("ai_model_select_label", lang=lang),
             options=preset_ids,
@@ -10377,7 +10390,30 @@ def _render_sidebar_gemini_settings(lang: str) -> tuple[str | None, str, str]:
             str(selected_mod_choice or DEFAULT_GEMINI_MODEL),
             custom_id=custom_mod_id,
         )
-        cur_api_key, key_src = get_active_gemini_api_key(st.session_state.get("tab6_gemini_key"))
+
+        st.text_input(
+            t("ai_key_free_label", lang=lang),
+            type="password",
+            key="gemini_api_key_free",
+        )
+        st.text_input(
+            t("ai_key_paid_label", lang=lang),
+            type="password",
+            key="gemini_api_key_paid",
+        )
+
+        g_keys = get_gemini_api_keys(
+            free_key=st.session_state.get("gemini_api_key_free") or st.session_state.get("tab6_gemini_key"),
+            paid_key=st.session_state.get("gemini_api_key_paid"),
+        )
+        st.caption(
+            f"{t('ai_key_free_set' if g_keys['has_free'] else 'ai_key_free_unset', lang=lang)}  \n"
+            f"{t('ai_key_paid_set' if g_keys['has_paid'] else 'ai_key_paid_unset', lang=lang)}"
+        )
+
+        cur_api_key, key_src = get_active_gemini_api_key(
+            st.session_state.get("gemini_api_key_free") or st.session_state.get("tab6_gemini_key")
+        )
 
         if cur_api_key:
             st.caption(t("ai_sidebar_status_active", lang=lang, model=effective_gemini_model))
@@ -14439,7 +14475,7 @@ def main() -> None:
                             {
                                 "role": "assistant",
                                 "content": str(reply_res.get("text") or ""),
-                                "action": "run_analysis",
+                                "action": action_now if action_now in ("gnss_planning", "gnss_ephemeris_download") else "run_analysis",
                                 "plan": parsed_plan,
                                 "replay_spec": replay_spec_payload,
                                 "replay_plan": replay_plan_payload,
@@ -14455,6 +14491,8 @@ def main() -> None:
                                     "actual_aoi_area_km2": ai_out.get("actual_aoi_area_km2"),
                                 },
                                 "result_id": res_key,
+                                "used_model": reply_res.get("used_model") or reply_res.get("gemini_model"),
+                                "api_tier": reply_res.get("api_tier") or "local",
                                 "fallback_note": fb_note_str,
                             }
                         )
@@ -14496,6 +14534,8 @@ def main() -> None:
                                 "action": "chat_qa",
                                 "plan": None,
                                 "result_id": None,
+                                "used_model": reply_res.get("used_model") or reply_res.get("gemini_model"),
+                                "api_tier": reply_res.get("api_tier") or "local",
                                 "fallback_note": fb_note_str,
                             }
                         )
