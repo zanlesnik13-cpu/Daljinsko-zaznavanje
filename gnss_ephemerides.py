@@ -12,6 +12,7 @@ Supports:
 
 from __future__ import annotations
 
+import ftplib
 import gzip
 import io
 import os
@@ -21,12 +22,13 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
 
 DEFAULT_HTTP_TIMEOUT: tuple[float, float] = (4.0, 12.0)
+DEFAULT_FTP_TIMEOUT: float = 6.0
 
 # ---------------------------------------------------------------------------
 # Constants & Product Specifications
@@ -855,12 +857,21 @@ def build_ephemeris_sources(
         ]
         patterns = [p for p in patterns if p != r"^$"]
     else:
-        # IGS Combined (and other 3-letter ACs) -> BKG IGS, SOPAC IGS, and optional NASA CDDIS
+        # IGS Combined (and other 3-letter ACs) -> IGN FTP (verified live for IGS0OPSFIN!),
+        # BKG IGS, SOPAC IGS, and optional NASA CDDIS
         ac3 = ac[:3]
-        dirs = [
-            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
-            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
-        ]
+        if tier == "FIN" and ac3 == "IGS":
+            dirs = [
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+            ]
+        else:
+            dirs = [
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
+            ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
 
@@ -952,6 +963,88 @@ def fetch_directory_listing_cached(
         return html_text
 
 
+def _download_from_ftp_mirror(
+    dir_url: str,
+    direct_names: Sequence[str],
+    patterns: Sequence[str],
+    *,
+    dir_cache: dict[str, str],
+    dir_lock: threading.Lock,
+    timeout: float = DEFAULT_FTP_TIMEOUT,
+) -> tuple[str, str, bytes] | None:
+    """Download a matching ephemeris file from an anonymous FTP mirror (e.g. ``ftp://igs.ign.fr/...``)."""
+    parsed = urlparse(dir_url)
+    host = parsed.hostname or ""
+    remote_dir = parsed.path.rstrip("/") or "/"
+    if not host:
+        return None
+
+    ftp: ftplib.FTP | None = None
+    try:
+        ftp = ftplib.FTP(host, timeout=timeout)
+        ftp.login()
+        ftp.cwd(remote_dir)
+
+        # 1. Try fast direct RETR on exact IGS20 candidate filenames first
+        for fname in direct_names:
+            buf = io.BytesIO()
+            try:
+                ftp.retrbinary(f"RETR {fname}", buf.write)
+                raw = buf.getvalue()
+                if len(raw) > 64:
+                    return fname, f"{dir_url.rstrip('/')}/{fname}", raw
+            except ftplib.error_perm:
+                continue
+            except Exception:
+                break
+
+        # 2. Fallback: thread-safe cached FTP directory listing + ranked regex match
+        cache_key = f"ftp_list::{dir_url}"
+        with dir_lock:
+            cached_listing = dir_cache.get(cache_key)
+        if cached_listing is None:
+            try:
+                names_raw = ftp.nlst()
+                cached_listing = "\n".join(n.split("/")[-1] for n in names_raw if n)
+            except Exception:
+                cached_listing = ""
+            with dir_lock:
+                dir_cache[cache_key] = cached_listing
+
+        if cached_listing:
+            files_list = [ln.strip() for ln in cached_listing.splitlines() if ln.strip()]
+            ranked_hits: list[tuple[tuple[int, int, int, str], str]] = []
+            seen_f: set[str] = set()
+            for pat in patterns:
+                rx = re.compile(pat, re.IGNORECASE)
+                for fn in files_list:
+                    if fn not in seen_f and rx.search(fn):
+                        seen_f.add(fn)
+                        ranked_hits.append((_rank_ephemeris_filename(fn), fn))
+            ranked_hits.sort(key=lambda item: item[0])
+            for _, fn_m in ranked_hits[:2]:
+                buf = io.BytesIO()
+                try:
+                    ftp.retrbinary(f"RETR {fn_m}", buf.write)
+                    raw = buf.getvalue()
+                    if len(raw) > 64:
+                        return fn_m, f"{dir_url.rstrip('/')}/{fn_m}", raw
+                except Exception:
+                    continue
+    except Exception:
+        return None
+    finally:
+        if ftp is not None:
+            try:
+                ftp.quit()
+            except Exception:
+                try:
+                    ftp.close()
+                except Exception:
+                    pass
+    return None
+
+
 def _download_single_ephemeris_item(
     target_date: date,
     product_type: str,
@@ -964,7 +1057,7 @@ def _download_single_ephemeris_item(
     dir_cache: dict[str, str] | None = None,
     dir_lock: threading.Lock | None = None,
 ) -> dict[str, Any]:
-    """Fetch a single ephemeris file across candidate mirrors (direct URLs + cached HTML directory scraping)."""
+    """Fetch a single ephemeris file across candidate mirrors (HTTPS direct/cached index + anonymous FTP)."""
     cal = date_to_gnss_calendar(target_date)
     avail = check_ephemeris_availability(target_date, product_type)
     src_cfg = build_ephemeris_sources(target_date, product_type, analysis_center, nasa_token=nasa_token)
@@ -1002,6 +1095,32 @@ def _download_single_ephemeris_item(
 
     try:
         for mirror_name, dir_url, needs_nasa in src_cfg["dirs"]:
+            if dir_url.lower().startswith("ftp://"):
+                ftp_hit = _download_from_ftp_mirror(
+                    dir_url,
+                    src_cfg["direct_names"],
+                    src_cfg["patterns"],
+                    dir_cache=active_cache,
+                    dir_lock=active_lock,
+                    timeout=DEFAULT_FTP_TIMEOUT,
+                )
+                if ftp_hit is not None:
+                    fname_f, full_ftp_url, raw_f = ftp_hit
+                    out_name, out_bytes = _maybe_decompress_gz(fname_f, raw_f, decompress_gz)
+                    base_rec.update(
+                        {
+                            "filename": out_name,
+                            "source_mirror": mirror_name,
+                            "source_url": full_ftp_url,
+                            "status": "ok",
+                            "size_kb": round(len(out_bytes) / 1024.0, 1),
+                            "note": "Preneseno (FTP)",
+                            "payload_bytes": out_bytes,
+                        }
+                    )
+                    return base_rec
+                continue
+
             hdrs = _req_headers(needs_nasa)
             mirror_unreachable = False
             # 1. Try fast direct candidate filenames first (exact IGS20 02D/01D templates)
