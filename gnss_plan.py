@@ -41,8 +41,9 @@ from geodezija_crs import (
     transform_coords,
 )
 from stac_loader import (
-    STAC_API_URL,
+    SENSOR_LANDSAT,
     SENSOR_S2,
+    STAC_API_URL,
     load_scene,
     search_scenes,
 )
@@ -766,13 +767,13 @@ def fetch_sentinel2_obstacle_mask(
     ant_height_m: float = 2.0,
     canopy_h_m: float = 18.0,
     building_h_m: float = 12.0,
-    radius_m: float = 200.0,
+    radius_m: float = 350.0,
     target_epsg: str = CRS_D96TM,
 ) -> dict[str, Any]:
-    """Stream the clearest 10 m Sentinel-2 L2A scene (last 12 months, <=35% cloud, 200 m radius).
+    """Stream the clearest 10 m Sentinel-2 L2A scene (180-day window, cloud <25% -> <60%, Landsat 8/9 fallback).
 
-    Runs completely independently of any sidebar cloud/date filters and logs exact
-    exceptions instead of silently hiding them.
+    Also renders a crisp 2%–98% contrast-stretched north-up RGB PNG data URI + WGS84 bounds
+    so the Sentinel-2 / Landsat RGB Leaflet overlay is always ready when optical imagery loads.
     """
     import logging
 
@@ -783,34 +784,66 @@ def fetch_sentinel2_obstacle_mask(
         "obstacle_mask_deg": zeros,
         "ok": False,
         "scene_date": None,
+        "sensor_used": None,
         "rgb_u8": None,
+        "s2_rgb_overlay_uri": None,
+        "overlay_bounds_4326": None,
         "obs_cls": None,
+        "ndvi_arr": None,
+        "ndbi_arr": None,
         "x_coords": None,
         "y_coords": None,
         "station_e": sta_e,
         "station_n": sta_n,
+        "target_epsg": target_epsg,
         "error": None,
     }
     try:
         bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, float(radius_m))
         today = date.today()
-        # Independent 12-month search, max_cloud=35%, no strict large-AOI swath rejection
-        items, df = search_scenes(
-            sensor=SENSOR_S2,
-            bbox_4326=bbox_4326,
-            start_date=today - timedelta(days=365),
-            end_date=today,
-            max_cloud_cover=35.0,
-            min_coverage_pct=0.0,
-        )
+
+        # Cascading search: (1) S2 180d <25%, (2) S2 180d <60%, (3) S2 365d <60%, (4) Landsat 8/9 365d <60%
+        search_tiers: list[tuple[str, int, float]] = [
+            (SENSOR_S2, 180, 25.0),
+            (SENSOR_S2, 180, 60.0),
+            (SENSOR_S2, 365, 60.0),
+            (SENSOR_LANDSAT, 365, 60.0),
+        ]
+        items: list[Any] = []
+        df = pd.DataFrame()
+        chosen_sensor = SENSOR_S2
+        for cand_sensor, lookback_d, max_cc in search_tiers:
+            try:
+                it_c, df_c = search_scenes(
+                    sensor=cand_sensor,
+                    bbox_4326=bbox_4326,
+                    start_date=today - timedelta(days=lookback_d),
+                    end_date=today,
+                    max_cloud_cover=max_cc,
+                    min_coverage_pct=0.0,
+                )
+                if it_c and not df_c.empty:
+                    items, df, chosen_sensor = it_c, df_c, cand_sensor
+                    break
+            except Exception as tier_exc:
+                logger.warning("GNSS optical tier (%s, %dd, <%d%%) failed: %s", cand_sensor, lookback_d, int(max_cc), tier_exc)
+
         if not items or df.empty:
-            fallback["error"] = "No Sentinel-2 L2A scenes found in the last 12 months (<=35% cloud)."
-            logger.warning("GNSS Sentinel-2 obstacle search returned no scenes for (%.5f, %.5f)", lat_deg, lon_deg)
+            fallback["error"] = "No cloud-free Sentinel-2 or Landsat 8/9 scenes found in the last 12 months."
+            logger.warning("GNSS optical obstacle search returned no scenes for (%.5f, %.5f)", lat_deg, lon_deg)
             return fallback
 
-        # Order candidates by lowest cloud cover first (clearest scene over the 200 m station clip)
         cc_vals = df["cloud_cover"].fillna(50.0).to_numpy(dtype=np.float64)
         cand_order = np.argsort(cc_vals)[:3]
+
+        is_landsat = chosen_sensor == SENSOR_LANDSAT
+        req_bands = (
+            ["red", "green", "blue", "nir08", "swir16", "qa_pixel"]
+            if is_landsat
+            else ["B04", "B03", "B02", "B08", "B11", "SCL"]
+        )
+        rgb_band_names = ("red", "green", "blue") if is_landsat else ("B04", "B03", "B02")
+        load_res = 30 if is_landsat else 10
 
         last_err: str | None = None
         for idx in cand_order:
@@ -818,15 +851,14 @@ def fetch_sentinel2_obstacle_mask(
             scene_date = str(df.iloc[int(idx)]["date_str"])
             try:
                 ds = load_scene(
-                    sensor=SENSOR_S2,
+                    sensor=chosen_sensor,
                     item=best_group,
                     bbox_4326=bbox_4326,
-                    bands=["B04", "B03", "B02", "B08", "B11", "SCL"],
+                    bands=req_bands,
                     target_epsg=target_epsg,
-                    resolution=10,
+                    resolution=load_res,
                 )
-                ds_m, clear_pct = apply_cloud_mask(ds, mask_clouds=True, sensor=SENSOR_S2)
-                # If this scene is locally clouded right on top of the 200 m station, try next clearest
+                ds_m, clear_pct = apply_cloud_mask(ds, mask_clouds=True, sensor=chosen_sensor)
                 if clear_pct < 15.0 and len(cand_order) > 1 and int(idx) != int(cand_order[-1]):
                     del ds, ds_m
                     continue
@@ -853,11 +885,14 @@ def fetch_sentinel2_obstacle_mask(
                     max_dist_m=float(radius_m),
                 )
 
-                # Build crisp RGB preview array for Chart 3 (Local Obstacles Overview)
+                # Build crisp 2%–98% contrast-stretched RGBA RGB preview + Leaflet overlay URI
                 ch_list: list[np.ndarray] = []
-                for b_name in ("B04", "B03", "B02"):
+                valid_rgb = np.ones(ndvi_np.shape, dtype=bool)
+                for b_name in rgb_band_names:
                     arr = np.asarray(ds[b_name].values, dtype=np.float32)
-                    fin = arr[np.isfinite(arr)]
+                    fin_m = np.isfinite(arr) & (arr > 0.0)
+                    valid_rgb &= fin_m
+                    fin = arr[fin_m]
                     lo = float(np.percentile(fin, 2.0)) if fin.size else 0.0
                     hi = float(np.percentile(fin, 98.0)) if fin.size else 0.3
                     if hi <= lo + 1e-6:
@@ -865,6 +900,15 @@ def fetch_sentinel2_obstacle_mask(
                     norm = np.clip((np.nan_to_num(arr, nan=lo) - lo) / (hi - lo), 0.0, 1.0)
                     ch_list.append(np.clip(np.round(norm * 255.0), 0, 255).astype(np.uint8))
                 rgb_u8 = np.stack(ch_list, axis=-1)
+                rgba_rgb = np.dstack([rgb_u8, np.where(valid_rgb, 255, 0).astype(np.uint8)])
+                rgba_north = rgba_rgb[::-1, :, :] if (y_vals.size > 1 and y_vals[0] < y_vals[-1]) else rgba_rgb
+                rgb_overlay_uri = _rgba_to_png_data_uri(rgba_north)
+
+                min_x, max_x = float(np.min(x_vals)), float(np.max(x_vals))
+                min_y, max_y = float(np.min(y_vals)), float(np.max(y_vals))
+                sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
+                ne_lon, ne_lat = transform_coords(max_x, max_y, target_epsg, EPSG_WGS84)
+                bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
 
                 del ds, ds_m, ndvi_da, ndbi_da
                 gc.collect()
@@ -873,7 +917,10 @@ def fetch_sentinel2_obstacle_mask(
                     "obstacle_mask_deg": obs_mask,
                     "ok": True,
                     "scene_date": scene_date,
+                    "sensor_used": "Landsat 8/9" if is_landsat else "Sentinel-2",
                     "rgb_u8": rgb_u8,
+                    "s2_rgb_overlay_uri": rgb_overlay_uri,
+                    "overlay_bounds_4326": bounds_4326,
                     "obs_cls": obs_cls,
                     "ndvi_arr": ndvi_np,
                     "ndbi_arr": ndbi_np,
@@ -886,13 +933,13 @@ def fetch_sentinel2_obstacle_mask(
                 }
             except Exception as inner_exc:
                 last_err = str(inner_exc)
-                logger.warning("GNSS Sentinel-2 load failed for %s: %s", scene_date, inner_exc)
+                logger.warning("GNSS optical load failed for %s (%s): %s", chosen_sensor, scene_date, inner_exc)
                 continue
 
-        fallback["error"] = last_err or "Failed to load Sentinel-2 L2A clip."
+        fallback["error"] = last_err or "Failed to load Sentinel-2 / Landsat optical clip."
         return fallback
     except Exception as exc:
-        logger.exception("GNSS Sentinel-2 obstacle loader failed: %s", exc)
+        logger.exception("GNSS optical obstacle loader failed: %s", exc)
         fallback["error"] = str(exc)
         return fallback
 
@@ -1265,12 +1312,10 @@ def run_gnss_mission_plan(
     combined_phys_mask = np.maximum(np.maximum(terrain_mask, obstacle_mask), photo_mask)
     total_mask = np.maximum(cutoff_arr, combined_phys_mask)
 
-    # Solid-angle sky blockage fraction & exact Lambertian Sky View Factor (SVF %)
-    sky_blocked_pct = float(100.0 * np.mean(np.sin(np.radians(total_mask))))
-    obst_only_pct = float(
-        100.0 * np.mean(np.sin(np.radians(combined_phys_mask)))
-    )
-    svf_pct = round(100.0 * float(np.mean(np.cos(np.radians(combined_phys_mask)) ** 2)), 1)
+    # Canonical Sky View Factor (SVF %) & Obstruction % (strictly complementary: SVF + Obstruction == 100.0%)
+    svf_pct, obstruction_pct = compute_svf_and_obstruction(combined_phys_mask)
+    sky_blocked_pct = obstruction_pct
+    obst_only_pct = obstruction_pct
 
     open_sky_info: dict[str, Any] | None = None
     if s2_info.get("ok") and s2_info.get("ndvi_arr") is not None and s2_info.get("ndbi_arr") is not None:
@@ -1287,7 +1332,10 @@ def run_gnss_mission_plan(
             building_h_m=float(building_h_m),
             target_epsg=str(s2_info.get("target_epsg") or target_epsg),
             rgb_u8=s2_info.get("rgb_u8"),
+            station_svf_override=svf_pct,
         )
+        if isinstance(open_sky_info, dict) and s2_info.get("s2_rgb_overlay_uri") and not open_sky_info.get("s2_rgb_overlay_uri"):
+            open_sky_info["s2_rgb_overlay_uri"] = s2_info["s2_rgb_overlay_uri"]
 
     # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
     _prog(0.65, "Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
@@ -1553,6 +1601,17 @@ def _rgba_to_png_data_uri(rgba_u8: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def compute_svf_and_obstruction(horizon_mask_deg: np.ndarray | Sequence[float]) -> tuple[float, float]:
+    """Compute canonical Lambertian Sky View Factor (SVF %) and complementary Obstruction % (sum == 100.0%)."""
+    arr = np.clip(np.asarray(horizon_mask_deg, dtype=np.float64), 0.0, 90.0)
+    if arr.size == 0:
+        return 100.0, 0.0
+    svf_pct = round(100.0 * float(np.mean(np.cos(np.radians(arr)) ** 2)), 1)
+    svf_pct = max(0.0, min(100.0, svf_pct))
+    obstruction_pct = round(100.0 - svf_pct, 1)
+    return svf_pct, obstruction_pct
+
+
 def compute_open_sky_suitability_grid(
     ndvi_arr: np.ndarray,
     ndbi_arr: np.ndarray,
@@ -1567,6 +1626,7 @@ def compute_open_sky_suitability_grid(
     building_h_m: float = 12.0,
     target_epsg: str = CRS_D96TM,
     rgb_u8: np.ndarray | None = None,
+    station_svf_override: float | None = None,
 ) -> dict[str, Any]:
     """Fuse terrain horizon + 10 m NDVI/NDBI canopy/building heights into an Open-Sky GNSS Suitability grid.
 
@@ -1619,36 +1679,42 @@ def compute_open_sky_suitability_grid(
     suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
     suit_cls[valid & (svf_grid < 45.0)] = 3
 
-    # Station pixel suitability & nearest optimal Open-Sky offset point
+    # Station pixel suitability & nearest strictly better Open-Sky offset point (>= station SVF + 5.0%)
     ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
     iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
-    sta_cls = int(suit_cls[iy0, ix0]) if suit_cls.size else 1
-    sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else round(100.0 * terr_base_svf, 1)
+    grid_sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else round(100.0 * terr_base_svf, 1)
+    sta_svf = round(float(station_svf_override), 1) if station_svf_override is not None else grid_sta_svf
+    sta_obs = round(100.0 - sta_svf, 1)
+    sta_cls = 1 if sta_svf >= 75.0 else (2 if sta_svf >= 45.0 else 3)
 
     nearest_open: dict[str, Any] | None = None
-    if sta_cls != 1 and np.any(suit_cls == 1):
+    min_target_svf = max(75.0, sta_svf + 5.0)
+    if np.any(svf_grid >= min_target_svf):
         xx, yy = np.meshgrid(xv, yv)
         de = xx - float(station_e)
         dn = yy - float(station_n)
         dist = np.hypot(de, dn)
-        open_mask = (suit_cls == 1) & (dist >= 15.0) & (dist <= 350.0)
+        open_mask = valid & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 350.0)
         if np.any(open_mask):
             masked_dist = np.where(open_mask, dist, np.inf)
             flat_best = int(np.argmin(masked_dist))
             by, bx = np.unravel_index(flat_best, masked_dist.shape)
-            best_e, best_n = float(xv[bx]), float(yv[by])
-            best_dist = float(dist[by, bx])
-            best_az = (math.degrees(math.atan2(best_e - float(station_e), best_n - float(station_n))) + 360.0) % 360.0
-            best_lon, best_lat = transform_coords(best_e, best_n, target_epsg, EPSG_WGS84)
-            nearest_open = {
-                "e": round(best_e, 1),
-                "n": round(best_n, 1),
-                "lat": round(float(best_lat), 6),
-                "lon": round(float(best_lon), 6),
-                "dist_m": round(best_dist, 1),
-                "az_deg": round(best_az, 0),
-                "svf_pct": round(float(svf_grid[by, bx]), 1),
-            }
+            cand_svf = round(float(svf_grid[by, bx]), 1)
+            if cand_svf >= sta_svf + 5.0:
+                best_e, best_n = float(xv[bx]), float(yv[by])
+                best_dist = float(dist[by, bx])
+                best_az = (math.degrees(math.atan2(best_e - float(station_e), best_n - float(station_n))) + 360.0) % 360.0
+                best_lon, best_lat = transform_coords(best_e, best_n, target_epsg, EPSG_WGS84)
+                nearest_open = {
+                    "e": round(best_e, 1),
+                    "n": round(best_n, 1),
+                    "lat": round(float(best_lat), 6),
+                    "lon": round(float(best_lon), 6),
+                    "dist_m": round(best_dist, 1),
+                    "az_deg": round(best_az, 0),
+                    "svf_pct": cand_svf,
+                    "svf_gain_pct": round(cand_svf - sta_svf, 1),
+                }
 
     # Build semi-transparent RGBA suitability PNG + WGS84 bounds for Leaflet
     rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
@@ -1677,6 +1743,7 @@ def compute_open_sky_suitability_grid(
         "svf_pct_grid": svf_grid,
         "suitability_cls": suit_cls,
         "station_svf_pct": sta_svf,
+        "station_obstruction_pct": sta_obs,
         "station_cls": sta_cls,
         "open_pct": round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1),
         "marginal_pct": round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1),
@@ -2149,7 +2216,12 @@ def build_animated_skyplot_figure(
 
     # Animation frames across session (capped at 36 frames for smooth browser playback)
     anim_step = max(1, len(sess_indices) // 36)
-    anim_ep_indices = sess_indices[::anim_step]
+    anim_ep_indices = list(sess_indices[::anim_step])
+    if sel_idx not in anim_ep_indices:
+        anim_ep_indices.append(sel_idx)
+        anim_ep_indices.sort()
+    active_frame_pos = anim_ep_indices.index(sel_idx) if sel_idx in anim_ep_indices else 0
+
     frames: list[Any] = []
     slider_steps: list[dict[str, Any]] = []
     for ei in anim_ep_indices:
@@ -2178,10 +2250,13 @@ def build_animated_skyplot_figure(
                 f"Skyplot · {gnss_res['plan_date']} {t_labels[sel_idx]} · "
                 f"{'Vidni' if lang == 'sl' else 'Visible'}: {int(ep_row['visible_real'])} · PDOP: {pdop_ep_str}"
             ),
+            y=0.98,
+            yanchor="top",
             font=dict(size=13, color="#0F172A"),
         ),
         polar=dict(
             bgcolor="#FFFFFF",
+            domain=dict(x=[0.04, 0.96], y=[0.08, 0.88]),
             angularaxis=dict(
                 direction="clockwise",
                 rotation=90,
@@ -2202,8 +2277,9 @@ def build_animated_skyplot_figure(
                 "type": "buttons",
                 "showactive": False,
                 "x": 0.0,
-                "y": 1.12,
+                "y": 1.18,
                 "xanchor": "left",
+                "yanchor": "top",
                 "direction": "left",
                 "buttons": [
                     {
@@ -2221,16 +2297,26 @@ def build_animated_skyplot_figure(
         ],
         sliders=[
             {
-                "active": 0,
+                "active": active_frame_pos,
+                "y": -0.02,
+                "yanchor": "top",
                 "currentvalue": {"prefix": ("⏱️ Čas: " if lang == "sl" else "⏱️ Time: ")},
-                "pad": {"t": 35, "b": 5},
+                "pad": {"t": 22, "b": 8},
                 "steps": slider_steps,
             }
         ],
-        height=610,
+        height=660,
+        margin=dict(t=125, b=105, l=45, r=45),
         paper_bgcolor="#FFFFFF",
         font=dict(color="#0F172A"),
-        legend=dict(orientation="h", yanchor="bottom", y=-0.28, xanchor="center", x=0.5),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.05,
+            xanchor="center",
+            x=0.5,
+            font=dict(size=11),
+        ),
     )
     return fig
 

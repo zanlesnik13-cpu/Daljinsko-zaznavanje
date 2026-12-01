@@ -670,8 +670,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab7": "📡 Načrtovanje GNSS izmere",
         "gnss_header": "📡 Načrtovanje GNSS izmere (Skyplot, DOP & 360° maska ovir)",
         "gnss_intro": (
-            "Geodetsko načrtovanje 24-urne GNSS izmere (**GPS**, **Galileo**, **GLONASS**) s kombinirano 360° masko ovir "
-            "iz **Copernicus DEM 30 m** (teren v 2,5 km) in zadnjega **Sentinel-2 10 m** (gozd in stavbe v 150 m) v **EPSG:3794**."
+            "Geodetsko načrtovanje 24-urne GNSS izmere (**GPS**, **GLONASS**, **Galileo**, **BeiDou**) s kombinirano 360° masko ovir "
+            "iz **Copernicus DEM 30 m** (teren v 5 km) in zadnjega **Sentinel-2 10 m / Landsat** (krošnje in stavbe v 350 m)."
         ),
         "gnss_station_banner": "Stojišče GNSS — **D96/TM (EPSG:3794):** `e = {e:,.1f} m`, `n = {n:,.1f} m` · **WGS84:** `φ = {lat:.5f}°`, `λ = {lon:.5f}°`",
         "gnss_lat_label": "Širina φ (WGS84):",
@@ -1729,8 +1729,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab7": "📡 GNSS Mission Planning",
         "gnss_header": "📡 GNSS Mission Planning (Skyplot, DOP & 360° Obstruction Mask)",
         "gnss_intro": (
-            "Geodetic 24-hour GNSS mission planning (**GPS**, **Galileo**, **GLONASS**) with a combined 360° horizon obstruction mask "
-            "from **Copernicus DEM 30 m** (2.5 km terrain) and the latest **Sentinel-2 10 m** (forest & buildings within 150 m) in **EPSG:3794**."
+            "Geodetic 24-hour GNSS mission planning (**GPS**, **GLONASS**, **Galileo**, **BeiDou**) with a combined 360° horizon obstruction mask "
+            "from **Copernicus DEM 30 m** (5 km terrain) and the latest **Sentinel-2 10 m / Landsat** (canopy & buildings within 350 m)."
         ),
         "gnss_station_banner": "GNSS Station — **D96/TM (EPSG:3794):** `e = {e:,.1f} m`, `n = {n:,.1f} m` · **WGS84:** `φ = {lat:.5f}°`, `λ = {lon:.5f}°`",
         "gnss_lat_label": "Latitude φ (WGS84):",

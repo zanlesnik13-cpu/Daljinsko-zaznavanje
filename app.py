@@ -6708,12 +6708,39 @@ def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") ->
 
 @st.fragment
 def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
-    """Fragment za satelitsko karto odprtega neba (Esri + S2 RGB + Open-Sky maska + projekcija satelitov)."""
+    """Fragment za satelitsko karto odprtega neba (Esri + S2/Landsat RGB + Open-Sky maska + projekcija satelitov)."""
+    from folium.plugins import Fullscreen
+
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
     t_labels = tl_df["time_str"].tolist()
     default_ep_idx = min(48, max(0, len(t_labels) - 1))
 
-    mc1, mc2, mc3 = st.columns([2.2, 1.0, 1.0], vertical_alignment="center")
+    sta_lat = float(gnss_res["lat"])
+    sta_lon = float(gnss_res["lon"])
+    os_inf = gnss_res.get("open_sky_info")
+    s2_inf = gnss_res.get("s2_info") or {}
+
+    s2_rgb_uri = (
+        (os_inf.get("s2_rgb_overlay_uri") if isinstance(os_inf, dict) else None)
+        or s2_inf.get("s2_rgb_overlay_uri")
+    )
+    overlay_bnds = (
+        (os_inf.get("overlay_bounds_4326") if isinstance(os_inf, dict) else None)
+        or s2_inf.get("overlay_bounds_4326")
+    )
+    has_s2_rgb = bool(s2_rgb_uri and overlay_bnds)
+    sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
+    scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
+    rgb_cb_label = (
+        f"🛰️ {sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"🛰️ {sensor_lbl} RGB"
+    )
+    s2_err_reason = str(s2_inf.get("error") or (
+        "Optični posnetek za to stojišče trenutno ni bil naložen (preverite kljukico Sentinel-2 v nastavitvah)."
+        if lang == "sl"
+        else "Optical imagery was not loaded for this station (check Sentinel-2 toggle in settings)."
+    ))
+
+    mc1, mc2, mc3 = st.columns([2.0, 1.0, 1.2], vertical_alignment="center")
     with mc1:
         chosen_ep_idx = st.select_slider(
             "⏱️ Čas projekcije satelitov na satelitsko karto"
@@ -6732,22 +6759,23 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         )
     with mc3:
         show_s2_rgb = st.checkbox(
-            "🛰️ Sentinel-2 RGB",
+            rgb_cb_label,
             value=False,
+            disabled=not has_s2_rgb,
+            help=(None if has_s2_rgb else s2_err_reason),
             key=f"{key_prefix}_map_show_s2_rgb",
         )
-
-    sta_lat = float(gnss_res["lat"])
-    sta_lon = float(gnss_res["lon"])
-    os_inf = gnss_res.get("open_sky_info")
-    s2_inf = gnss_res.get("s2_info") or {}
+    if not has_s2_rgb:
+        st.caption(f"ℹ️ {rgb_cb_label}: {s2_err_reason}")
 
     m_sky = folium.Map(
         location=[sta_lat, sta_lon],
         zoom_start=16,
         tiles=None,
         control_scale=True,
+        scrollWheelZoom=True,
     )
+    Fullscreen(position="topleft").add_to(m_sky)
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         attr="Esri World Imagery",
@@ -6762,22 +6790,22 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         show=False,
     ).add_to(m_sky)
 
-    if isinstance(os_inf, dict) and os_inf.get("overlay_bounds_4326"):
-        bnds = os_inf["overlay_bounds_4326"]
-        if show_s2_rgb and os_inf.get("s2_rgb_overlay_uri"):
-            folium.raster_layers.ImageOverlay(
-                image=os_inf["s2_rgb_overlay_uri"],
-                bounds=bnds,
-                opacity=0.85,
-                name=f"Sentinel-2 RGB ({s2_inf.get('scene_date', '')})",
-            ).add_to(m_sky)
-        if show_open_sky and os_inf.get("open_sky_overlay_uri"):
-            folium.raster_layers.ImageOverlay(
-                image=os_inf["open_sky_overlay_uri"],
-                bounds=bnds,
-                opacity=0.58,
-                name="🟢 Območje odprtega neba za GNSS" if lang == "sl" else "🟢 GNSS Open-Sky Suitability",
-            ).add_to(m_sky)
+    if has_s2_rgb:
+        folium.raster_layers.ImageOverlay(
+            image=s2_rgb_uri,
+            bounds=overlay_bnds,
+            opacity=0.88,
+            show=bool(show_s2_rgb),
+            name=f"{sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"{sensor_lbl} RGB",
+        ).add_to(m_sky)
+    if isinstance(os_inf, dict) and overlay_bnds and os_inf.get("open_sky_overlay_uri"):
+        folium.raster_layers.ImageOverlay(
+            image=os_inf["open_sky_overlay_uri"],
+            bounds=overlay_bnds,
+            opacity=0.58,
+            show=bool(show_open_sky),
+            name="🟢 Območje odprtega neba za GNSS" if lang == "sl" else "🟢 GNSS Open-Sky Suitability",
+        ).add_to(m_sky)
 
     # Distance rings around station (100 m, 200 m, 280 m)
     for r_m, dash_a in ((100, "4 4"), (200, "4 4"), (280, "2 6")):
@@ -6935,7 +6963,7 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
         f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:9px 11px;">'
         f'<div style="font-size:11px;font-weight:600;color:#64748B;">Sky View Factor (SVF)</div>'
         f'<div style="font-size:18px;font-weight:700;color:#0F766E;">{svf_val:.1f} %</div>'
-        f'<div style="font-size:10.5px;color:#475569;">{"Zastiranje" if lang == "sl" else "Blocked"}: {float(g_sum.get("sky_blocked_pct", 0.0)):.1f} %</div></div>'
+        f'<div style="font-size:10.5px;color:#475569;">{"Zastiranje" if lang == "sl" else "Blocked"}: {max(0.0, round(100.0 - svf_val, 1)):.1f} %</div></div>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -14180,13 +14208,22 @@ def main() -> None:
         ep_bg = "#ECFDF5" if tle_cat_now.get("source_kind") != "nominal_walker" else "#FFFBEB"
         ep_bd = "#A7F3D0" if tle_cat_now.get("source_kind") != "nominal_walker" else "#FDE68A"
         ep_fg = "#065F46" if tle_cat_now.get("source_kind") != "nominal_walker" else "#92400E"
+        # Live NOAA Kp-Index Geomagnetic Space Weather Pill (visible right in the top status strip!)
+        kp_info = fetch_noaa_kp_index()
+        kp_lvl = str(kp_info.get("level", "quiet"))
+        kp_lbl = kp_info.get("label_en" if lang == "en" else "label_sl", "")
+        kp_bg_pill = "#DCFCE7" if kp_lvl == "quiet" else ("#FEF3C7" if kp_lvl == "unsettled" else "#FEE2E2")
+        kp_fg_pill = "#166534" if kp_lvl == "quiet" else ("#92400E" if kp_lvl == "unsettled" else "#991B1B")
+
         with ep_col1:
             st.markdown(
                 f'<div style="background:{ep_bg};border:1px solid {ep_bd};border-radius:10px;'
-                f'padding:8px 12px;font-size:12.5px;color:{ep_fg};line-height:1.45;">'
+                f'padding:8px 12px;font-size:12.5px;color:{ep_fg};line-height:1.5;">'
                 f'<b>📡 {"Vir efemerid" if lang == "sl" else "Ephemeris Source"}:</b> {html.escape(str(ep_src_lbl))} · '
                 f'<b>{"Epoha tirnic" if lang == "sl" else "Orbit Epoch"}:</b> {html.escape(ep_utc_lbl)} · '
-                f'<b>{"Aktivni sateliti" if lang == "sl" else "Active Satellites"}:</b> {html.escape(sat_summary_txt)}'
+                f'<b>{"Aktivni sateliti" if lang == "sl" else "Active Satellites"}:</b> {html.escape(sat_summary_txt)} · '
+                f'<span style="background:{kp_bg_pill};color:{kp_fg_pill};font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap;">'
+                f'{kp_info.get("emoji", "🟢")} NOAA Kp = {kp_info.get("kp", 2.0)} · {html.escape(str(kp_lbl))}</span>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -14212,6 +14249,8 @@ def main() -> None:
             )
 
             if gnss_in_mode == "map":
+                from folium.plugins import Fullscreen as _GnssFullscreen
+
                 st.caption(
                     "Kliknite poljubno točko na satelitskem zemljevidu za neposredno izbiro GNSS stojišča."
                     if lang == "sl"
@@ -14222,7 +14261,9 @@ def main() -> None:
                     zoom_start=14,
                     tiles=None,
                     control_scale=True,
+                    scrollWheelZoom=True,
                 )
+                _GnssFullscreen(position="topleft").add_to(m_gnss)
                 folium.TileLayer(
                     tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
                     attr="Esri World Imagery",
@@ -14252,7 +14293,7 @@ def main() -> None:
                 folium.LayerControl(position="topright").add_to(m_gnss)
                 gnss_map_evt = st_folium(
                     m_gnss,
-                    height=320,
+                    height=470,
                     width=None,
                     returned_objects=["last_clicked"],
                     key="ws5_gnss_station_picker_map",
@@ -14406,10 +14447,12 @@ def main() -> None:
                 f"{float(st.session_state['gnss_sta_h_override']):.1f} m"
                 if st.session_state.get("gnss_sta_h_override") is not None
                 else (
-                    f"{float(gnss_res_prev['summary']['station_elev_m']):.1f} m (DEM)"
+                    f"{float(gnss_res_prev['summary']['station_elev_m']):.1f} m (Copernicus DEM)"
                     if isinstance(gnss_res_prev, dict)
-                    and abs(float(gnss_res_prev.get("lat", 0.0)) - ro["lat"]) < 1e-4
-                    and abs(float(gnss_res_prev.get("lon", 0.0)) - ro["lon"]) < 1e-4
+                    and isinstance(gnss_res_prev.get("summary"), dict)
+                    and gnss_res_prev["summary"].get("station_elev_m") is not None
+                    and abs(float(gnss_res_prev.get("lat", 0.0)) - ro["lat"]) < 1e-3
+                    and abs(float(gnss_res_prev.get("lon", 0.0)) - ro["lon"]) < 1e-3
                     else "auto (Copernicus DEM)"
                 )
             )
