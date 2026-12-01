@@ -677,14 +677,17 @@ def build_ephemeris_sources(
             ws_ydoy = f"{ws_cal['year']}{ws_cal['doy_str']}"
             direct_names = [
                 f"{ac3}0OPSFIN_{ydoy}0000_01D_01D_ERP.ERP.gz",
+                f"{ac3}0OPSFIN_{ws_ydoy}0000_07D_01D_ERP.ERP.gz",
                 f"{ac3}0OPSRAP_{ydoy}0000_01D_01D_ERP.ERP.gz",
                 f"{ac3}0MGXRAP_{ydoy}0000_01D_01D_ERP.ERP.gz",
-                f"{ac3}0OPSFIN_{ws_ydoy}0000_07D_01D_ERP.ERP.gz",
                 f"{ac3}0OPSULT_{ydoy}0000_02D_01D_ERP.ERP.gz",
+                f"{ac3.lower()}{wwww}7.erp.Z",
+                f"{ac3.lower()}{wwww}7.erp.gz",
             ]
             patterns = [
                 rf"^{ac3}0(OPS|MGX|MGN)(FIN|RAP|ULT)_{ydoy}\d{{4}}_(01D|02D)_01D_ERP\.ERP(\.gz|\.Z)?$",
                 rf"^{ac3}0(OPS|MGX|MGN)FIN_{ws_ydoy}\d{{4}}_07D_01D_ERP\.ERP(\.gz|\.Z)?$",
+                rf"^{ac3.lower()}{wwww}7\.erp(\.gz|\.Z)?$",
             ]
         elif p_code == "BIA":
             if ac == "CODE":
@@ -1006,7 +1009,7 @@ def _download_single_ephemeris_item(
                 cand_url = urljoin(dir_url, fname)
                 try:
                     resp = active_session.get(cand_url, headers=hdrs, timeout=timeout, allow_redirects=True)
-                    if resp.status_code == 200 and len(resp.content) > 256:
+                    if resp.status_code == 200 and len(resp.content) > 64:
                         # Reject HTML error pages masquerading as 200
                         head_snip = resp.content[:120].lstrip().lower()
                         if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
@@ -1057,7 +1060,7 @@ def _download_single_ephemeris_item(
                     for match_url in matches[:2]:
                         fname_m = match_url.rstrip("/").split("/")[-1]
                         r_file = active_session.get(match_url, headers=hdrs, timeout=timeout, allow_redirects=True)
-                        if r_file.status_code == 200 and len(r_file.content) > 256:
+                        if r_file.status_code == 200 and len(r_file.content) > 64:
                             head_snip = r_file.content[:120].lstrip().lower()
                             if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
                                 continue
@@ -1089,14 +1092,22 @@ def _download_single_ephemeris_item(
 
     p_up = str(product_type).strip().upper()
     ac_up = str(analysis_center).strip().upper()
+    age_days = (datetime.now(timezone.utc).date() - target_date).days
     if p_up == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
         base_rec["note"] = "ℹ️ Ultra-Rapid (ULT) za starejši datum ni več v arhivu zrcala — uporabite RAP ali FIN."
     elif p_up == "FIN" and ac_up == "IGS":
-        base_rec["status"] = "pending"
-        base_rec["note"] = (
-            f"🟡 IGS Combined Final za GPS teden {cal['gps_week_str']} še ni objavljen na odprtih zrcalih "
-            "(zamik IGS združitve je lahko 18–28 dni) — uporabite CODE/ESOC FIN ali IGS RAP."
-        )
+        if age_days <= 28:
+            base_rec["status"] = "pending"
+            base_rec["note"] = (
+                f"🟡 IGS Combined Final za GPS teden {cal['gps_week_str']} še ni objavljen na odprtih zrcalih "
+                "(zamik IGS združitve je lahko 18–28 dni) — uporabite CODE/ESOC FIN ali IGS RAP."
+            )
+        else:
+            base_rec["status"] = "failed"
+            base_rec["note"] = (
+                f"ℹ️ IGS Combined Final (IGS0OPSFIN) za GPS teden {cal['gps_week_str']} ni na voljo na odprtih zrcalih "
+                "(BKG/SOPAC) — uporabite CODE FIN, ESOC FIN ali IGS RAP."
+            )
     elif avail["status"] == "pending":
         base_rec["status"] = "pending"
         base_rec["note"] = (
