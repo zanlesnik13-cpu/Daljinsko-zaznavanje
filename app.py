@@ -6736,13 +6736,25 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         (os_inf.get("s2_rgb_overlay_uri") if isinstance(os_inf, dict) else None)
         or s2_inf.get("s2_rgb_overlay_uri")
     )
-    overlay_bnds = (
-        (os_inf.get("overlay_bounds_4326") if isinstance(os_inf, dict) else None)
+    open_sky_bnds = (
+        (os_inf.get("open_sky_bounds_4326") if isinstance(os_inf, dict) else None)
+        or (os_inf.get("overlay_bounds_4326") if isinstance(os_inf, dict) else None)
+        or s2_inf.get("open_sky_bounds_4326")
         or s2_inf.get("overlay_bounds_4326")
     )
-    has_s2_rgb = bool(s2_rgb_uri and overlay_bnds)
+    s2_rgb_bnds = (
+        (os_inf.get("s2_rgb_bounds_4326") if isinstance(os_inf, dict) else None)
+        or s2_inf.get("s2_rgb_bounds_4326")
+        or open_sky_bnds
+    )
+    has_s2_rgb = bool(s2_rgb_uri and s2_rgb_bnds)
     sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
     scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
+    lc_src_lbl = str(
+        (os_inf.get("landcover_source") if isinstance(os_inf, dict) else None)
+        or s2_inf.get("landcover_source")
+        or ""
+    ).strip()
     rgb_cb_label = (
         f"🛰️ {sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"🛰️ {sensor_lbl} RGB"
     )
@@ -6752,7 +6764,7 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         else "Optical imagery was not loaded for this station (check Sentinel-2 toggle in settings)."
     ))
 
-    mc1, mc2, mc3 = st.columns([2.0, 1.0, 1.2], vertical_alignment="center")
+    mc1, mc2, mc3, mc4 = st.columns([1.8, 0.9, 1.1, 1.1], vertical_alignment="center")
     with mc1:
         chosen_ep_idx = st.select_slider(
             "⏱️ Čas projekcije satelitov na satelitsko karto"
@@ -6765,7 +6777,7 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         )
     with mc2:
         show_open_sky = st.checkbox(
-            "🟢 Odprto nebo" if lang == "sl" else "🟢 Open-Sky mask",
+            "🩵 Odprto nebo" if lang == "sl" else "🩵 Open-Sky mask",
             value=True,
             key=f"{key_prefix}_map_show_open_sky",
         )
@@ -6777,12 +6789,24 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             help=(None if has_s2_rgb else s2_err_reason),
             key=f"{key_prefix}_map_show_s2_rgb",
         )
+    with mc4:
+        open_sky_opacity_pct = st.slider(
+            "Prosojnost sloja odprtega neba [%]"
+            if lang == "sl"
+            else "Open-Sky opacity [%]",
+            min_value=15,
+            max_value=85,
+            value=45,
+            step=5,
+            disabled=not show_open_sky,
+            key=f"{key_prefix}_map_open_sky_opacity",
+        )
     if not has_s2_rgb:
         st.caption(f"ℹ️ {rgb_cb_label}: {s2_err_reason}")
 
     m_sky = folium.Map(
         location=[sta_lat, sta_lon],
-        zoom_start=16,
+        zoom_start=15 if show_s2_rgb else 16,
         tiles=None,
         control_scale=True,
         scrollWheelZoom=True,
@@ -6802,21 +6826,34 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         show=False,
     ).add_to(m_sky)
 
+    # Render wider ±1400 m Sentinel-2 RGB context BELOW the ±350 m Open-Sky analysis overlay
     if has_s2_rgb:
         folium.raster_layers.ImageOverlay(
             image=s2_rgb_uri,
-            bounds=overlay_bnds,
-            opacity=0.88,
+            bounds=s2_rgb_bnds,
+            opacity=0.90,
+            zindex=200,
             show=bool(show_s2_rgb),
-            name=f"{sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"{sensor_lbl} RGB",
+            name=f"{sensor_lbl} RGB ±1.4 km ({scene_dt_lbl})" if scene_dt_lbl else f"{sensor_lbl} RGB ±1.4 km",
         ).add_to(m_sky)
-    if isinstance(os_inf, dict) and overlay_bnds and os_inf.get("open_sky_overlay_uri"):
+    if isinstance(os_inf, dict) and open_sky_bnds and os_inf.get("open_sky_overlay_uri"):
         folium.raster_layers.ImageOverlay(
             image=os_inf["open_sky_overlay_uri"],
-            bounds=overlay_bnds,
-            opacity=0.58,
+            bounds=open_sky_bnds,
+            opacity=float(open_sky_opacity_pct) / 100.0,
+            zindex=300,
             show=bool(show_open_sky),
-            name="🟢 Območje odprtega neba za GNSS" if lang == "sl" else "🟢 GNSS Open-Sky Suitability",
+            name="🩵 Območje odprtega neba (±350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (±350 m)",
+        ).add_to(m_sky)
+        # Subtle dashed cyan border outlining the ±350 m Open-Sky analysis zone
+        folium.Rectangle(
+            bounds=open_sky_bnds,
+            color="#00D4FF",
+            weight=1.6,
+            opacity=0.85,
+            fill=False,
+            dash_array="6 4",
+            tooltip="Območje analize odprtega neba (±350 m)" if lang == "sl" else "Open-Sky analysis zone (±350 m)",
         ).add_to(m_sky)
 
     # Distance rings around station (100 m, 200 m, 280 m)
@@ -6848,11 +6885,11 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
                 if lang == "sl"
                 else f"🎯 Suggested Open-Sky Point · {near_pt['dist_m']:.0f} m (Az {near_pt['az_deg']:.0f}°) · SVF {near_pt['svf_pct']:.0f}%"
             ),
-            icon=folium.Icon(color="green", icon="check-circle", prefix="fa"),
+            icon=folium.Icon(color="cadetblue", icon="check-circle", prefix="fa"),
         ).add_to(m_sky)
         folium.PolyLine(
             locations=[[sta_lat, sta_lon], [near_pt["lat"], near_pt["lon"]]],
-            color="#16A34A",
+            color="#00D4FF",
             weight=2.5,
             dash_array="6 4",
         ).add_to(m_sky)
@@ -6897,16 +6934,23 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         height=470,
         width=None,
         returned_objects=[],
-        key=f"{key_prefix}_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{int(show_s2_rgb)}",
+        key=f"{key_prefix}_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{int(show_s2_rgb)}_{int(open_sky_opacity_pct)}",
     )
 
-    # Compact legend + optional open-sky offset recommendation banner
+    # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + land-cover source badge
     if isinstance(os_inf, dict):
-        st.caption(
-            f"🟢 {'Odprto nebo (SVF ≥ 75%)' if lang == 'sl' else 'Open Sky (SVF ≥ 75%)'}: **{os_inf['open_pct']:.1f} %** · "
-            f"🟡 {'Delno ovirano (45–75%)' if lang == 'sl' else 'Marginal (45–75%)'}: **{os_inf['marginal_pct']:.1f} %** · "
-            f"🔴 {'Ovirano (< 45%)' if lang == 'sl' else 'Obstructed (< 45%)'}: **{os_inf['obstructed_pct']:.1f} %** · "
-            f"🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou"
+        dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
+        lc_badge = f" · <b>{'Model' if lang == 'sl' else 'Model'}:</b> {html.escape(lc_src_lbl)}" if lc_src_lbl else ""
+        st.markdown(
+            f'<div style="font-size:12.5px;color:#334155;margin:4px 0 8px 0;line-height:1.5;">'
+            f'<span style="{dot_style}background:#00D4FF;"></span>'
+            f'{"Odprto nebo (SVF ≥ 75%)" if lang == "sl" else "Open Sky (SVF ≥ 75%)"}: <b>{os_inf["open_pct"]:.1f} %</b> · '
+            f'<span style="{dot_style}background:#FACC15;"></span>'
+            f'{"Delno ovirano (45–75%)" if lang == "sl" else "Marginal (45–75%)"}: <b>{os_inf["marginal_pct"]:.1f} %</b> · '
+            f'<span style="{dot_style}background:#E11D48;"></span>'
+            f'{"Ovirano (< 45%)" if lang == "sl" else "Obstructed (< 45%)"}: <b>{os_inf["obstructed_pct"]:.1f} %</b>'
+            f'{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
+            unsafe_allow_html=True,
         )
         if isinstance(near_pt, dict):
             st.info(

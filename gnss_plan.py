@@ -648,6 +648,92 @@ def compute_horizon_mask_from_dem_array(
     return np.clip(mask_deg, 0.0, 89.0), h0
 
 
+def classify_surface_obstruction_heights(
+    ndvi_arr: np.ndarray,
+    ndbi_arr: np.ndarray,
+    *,
+    worldcover_arr: np.ndarray | None = None,
+    green_refl: np.ndarray | None = None,
+    swir1_refl: np.ndarray | None = None,
+    canopy_h_m: float = 18.0,
+    building_h_m: float = 10.0,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """Compute unified 10 m obstacle heights (m) and class codes from ESA WorldCover or spectral fallback.
+
+    Class codes:
+    - ``0`` = Open ground / Meadow / Cropland / Water (height ``0.0 m``)
+    - ``1`` = Forest / Tree cover (WorldCover class ``10`` or dark high-NDVI canopy)
+    - ``2`` = Buildings / Built-up (WorldCover class ``50`` or NDBI > 0.05 & NDVI < 0.35)
+    - ``3`` = Shrubland / Low vegetation (WorldCover class ``20``, height ``3.0 m``)
+    """
+    ndvi = np.asarray(ndvi_arr, dtype=np.float32)
+    ndbi = np.asarray(ndbi_arr, dtype=np.float32)
+    obs_h = np.zeros(ndvi.shape, dtype=np.float32)
+    obs_cls = np.zeros(ndvi.shape, dtype=np.uint8)
+
+    # Path A: Primary Land-Cover Source — ESA WorldCover 10 m
+    if worldcover_arr is not None:
+        wc = np.asarray(worldcover_arr)
+        if wc.shape == ndvi.shape and np.any(wc > 0):
+            is_tree = wc == 10
+            is_shrub = wc == 20
+            is_built = wc == 50
+            # Classes 30 (Grassland), 40 (Cropland), 60 (Bare), 70 (Snow), 80 (Water), 90 (Wetland), 100 (Moss) -> 0.0 m
+
+            if np.any(is_tree):
+                # Refine tree height slightly by NDVI density when finite, keeping [0.80, 1.15] * canopy_h_m
+                ndvi_clean = np.where(np.isfinite(ndvi), np.clip(ndvi, 0.25, 0.95), 0.70)
+                density_scale = np.clip(0.80 + 0.50 * (ndvi_clean - 0.35), 0.80, 1.15).astype(np.float32)
+                obs_h[is_tree] = float(canopy_h_m) * density_scale[is_tree]
+                obs_cls[is_tree] = 1
+
+            if np.any(is_built):
+                obs_h[is_built] = float(building_h_m)
+                obs_cls[is_built] = 2
+
+            if np.any(is_shrub):
+                obs_h[is_shrub] = 3.0
+                obs_cls[is_shrub] = 3
+
+            return obs_h, obs_cls, "ESA WorldCover 10 m"
+
+    # Path B: Spectral Fallback (ONLY if ESA WorldCover is unavailable)
+    valid_px = np.isfinite(ndvi) & np.isfinite(ndbi)
+
+    def _norm_refl(arr: np.ndarray | None) -> np.ndarray | None:
+        if arr is None:
+            return None
+        a = np.asarray(arr, dtype=np.float32)
+        if a.shape != ndvi.shape:
+            return None
+        fin = a[np.isfinite(a) & (a > 0.0)]
+        if fin.size and float(np.median(fin)) > 1.5:
+            a = a / 10000.0
+        return a
+
+    g_r = _norm_refl(green_refl)
+    sw_r = _norm_refl(swir1_refl)
+
+    if g_r is not None and sw_r is not None:
+        # Dense forest canopy has high NDVI (> 0.62) AND low visible/SWIR brightness;
+        # bright green meadows (Green >= 0.055 or SWIR1 >= 0.14) stay 0.0 m (Open Sky).
+        is_dark_canopy = np.isfinite(g_r) & np.isfinite(sw_r) & (g_r < 0.055) & (sw_r < 0.14)
+        is_dense_forest = valid_px & (ndvi > 0.62) & is_dark_canopy
+    elif g_r is not None:
+        is_dense_forest = valid_px & (ndvi > 0.62) & np.isfinite(g_r) & (g_r < 0.055)
+    elif sw_r is not None:
+        is_dense_forest = valid_px & (ndvi > 0.62) & np.isfinite(sw_r) & (sw_r < 0.14)
+    else:
+        is_dense_forest = valid_px & (ndvi > 0.72)
+
+    is_building = valid_px & (ndbi > 0.05) & (ndvi < 0.35)
+    obs_h[is_dense_forest] = float(canopy_h_m)
+    obs_cls[is_dense_forest] = 1
+    obs_h[is_building] = float(building_h_m)
+    obs_cls[is_building] = 2
+    return obs_h, obs_cls, "Sentinel-2 spektralni model (rezerva)"
+
+
 def compute_obstacle_mask_from_s2_indices(
     ndvi_arr: np.ndarray,
     ndbi_arr: np.ndarray,
@@ -656,37 +742,29 @@ def compute_obstacle_mask_from_s2_indices(
     station_e: float,
     station_n: float,
     *,
+    worldcover_arr: np.ndarray | None = None,
+    green_refl: np.ndarray | None = None,
+    swir1_refl: np.ndarray | None = None,
     ant_height_m: float = 2.0,
     canopy_h_m: float = 18.0,
-    building_h_m: float = 12.0,
+    building_h_m: float = 10.0,
     min_dist_m: float = 10.0,
-    max_dist_m: float = 150.0,
+    max_dist_m: float = 350.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Classify local 10 m Sentinel-2 obstacles (Forest / Built-up) and compute 72-sector mask.
-
-    Returns ``(obstacle_mask_72, obstacle_class_map)`` where class codes are:
-    ``0`` = Open ground, ``1`` = Forest / Tall vegetation (``NDVI >= 0.50``),
-    ``2`` = Buildings / Built-up (``NDBI > 0.05`` & ``NDVI < 0.20``).
-    """
+    """Classify local 10 m obstacles (ESA WorldCover + spectral fallback) and compute 72-sector mask."""
     mask_deg = np.zeros(N_AZ_SECTORS, dtype=np.float64)
-    ndvi = np.asarray(ndvi_arr, dtype=np.float32)
-    ndbi = np.asarray(ndbi_arr, dtype=np.float32)
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
 
-    obs_cls = np.zeros(ndvi.shape, dtype=np.uint8)
-    valid_px = np.isfinite(ndvi) & np.isfinite(ndbi)
-    is_dense_forest = valid_px & (ndvi > 0.55)
-    is_mod_veg = valid_px & (ndvi >= 0.35) & (ndvi <= 0.55)
-    is_building = valid_px & (ndbi > 0.05) & (ndvi < 0.35)
-    obs_cls[is_dense_forest] = 1
-    obs_cls[is_building] = 2
-    obs_cls[is_mod_veg & (~is_building)] = 3
-
-    obs_h = np.zeros(ndvi.shape, dtype=np.float64)
-    obs_h[is_dense_forest] = float(canopy_h_m)
-    obs_h[is_mod_veg & (~is_building)] = float(canopy_h_m) * 0.45
-    obs_h[is_building] = float(building_h_m)
+    obs_h, obs_cls, _ = classify_surface_obstruction_heights(
+        ndvi_arr,
+        ndbi_arr,
+        worldcover_arr=worldcover_arr,
+        green_refl=green_refl,
+        swir1_refl=swir1_refl,
+        canopy_h_m=canopy_h_m,
+        building_h_m=building_h_m,
+    )
 
     xx, yy = np.meshgrid(xv, yv)
     de = xx - float(station_e)
@@ -695,7 +773,7 @@ def compute_obstacle_mask_from_s2_indices(
 
     active = (obs_h > float(ant_height_m)) & (dist >= float(min_dist_m)) & (dist <= float(max_dist_m))
     if np.any(active):
-        dh = obs_h[active] - float(ant_height_m)
+        dh = obs_h[active].astype(np.float64) - float(ant_height_m)
         el_deg = np.degrees(np.arctan2(dh, dist[active]))
         az_deg = (np.degrees(np.arctan2(de[active], dn[active])) + 360.0) % 360.0
         sectors = (az_deg // SECTOR_WIDTH_DEG).astype(np.int32) % N_AZ_SECTORS
@@ -704,6 +782,63 @@ def compute_obstacle_mask_from_s2_indices(
             np.maximum.at(mask_deg, sectors[pos], el_deg[pos])
 
     return np.clip(mask_deg, 0.0, 89.0), obs_cls
+
+
+def fetch_esa_worldcover_grid(
+    bbox_4326: Sequence[float],
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    *,
+    target_epsg: str = CRS_D96TM,
+    timeout_s: float = 10.0,
+) -> np.ndarray | None:
+    """Fetch 10 m ESA WorldCover (`esa-worldcover` v200/2021) aligned to ``(x_coords, y_coords)``."""
+    try:
+        from pystac_client.stac_api_io import StacApiIO
+
+        stac_io = StacApiIO(timeout=timeout_s)
+        catalog = pystac_client.Client.open(
+            STAC_API_URL,
+            modifier=planetary_computer.sign_inplace,
+            stac_io=stac_io,
+        )
+        search = catalog.search(
+            collections=["esa-worldcover"],
+            bbox=list(bbox_4326),
+            query={"esa_worldcover:product_version": {"eq": "2.0.0"}},
+            max_items=6,
+        )
+        items = list(search.items())
+        if not items:
+            search = catalog.search(
+                collections=["esa-worldcover"],
+                bbox=list(bbox_4326),
+                max_items=6,
+            )
+            items = list(search.items())
+        if not items:
+            return None
+
+        ds_wc = odc.stac.load(
+            items,
+            bands=["map"],
+            bbox=list(bbox_4326),
+            crs=target_epsg,
+            resolution=10,
+            resampling="nearest",
+        )
+        da_wc = ds_wc["map"].isel(time=-1).compute()
+        da_aligned = da_wc.interp(
+            x=np.asarray(x_coords, dtype=np.float64),
+            y=np.asarray(y_coords, dtype=np.float64),
+            method="nearest",
+        )
+        wc_np = np.nan_to_num(da_aligned.values, nan=0).astype(np.uint8)
+        del ds_wc, da_wc, da_aligned
+        gc.collect()
+        return wc_np if np.any(wc_np > 0) else None
+    except Exception:
+        return None
 
 
 def fetch_copernicus_dem_mask(
@@ -766,14 +901,16 @@ def fetch_sentinel2_obstacle_mask(
     *,
     ant_height_m: float = 2.0,
     canopy_h_m: float = 18.0,
-    building_h_m: float = 12.0,
+    building_h_m: float = 10.0,
     radius_m: float = 350.0,
+    rgb_context_radius_m: float = 1400.0,
     target_epsg: str = CRS_D96TM,
 ) -> dict[str, Any]:
-    """Stream the clearest 10 m Sentinel-2 L2A scene (180-day window, cloud <25% -> <60%, Landsat 8/9 fallback).
+    """Stream the clearest 10 m Sentinel-2 L2A scene + ESA WorldCover 10 m land-cover grid.
 
-    Also renders a crisp 2%–98% contrast-stretched north-up RGB PNG data URI + WGS84 bounds
-    so the Sentinel-2 / Landsat RGB Leaflet overlay is always ready when optical imagery loads.
+    Computes the detailed Open-Sky obstruction model over ``±radius_m`` (default ``350 m``)
+    and renders a wider ``±rgb_context_radius_m`` (default ``1400 m``) contrast-stretched
+    Sentinel-2 / Landsat RGB Leaflet overlay so the full surrounding valley is visible.
     """
     import logging
 
@@ -785,10 +922,16 @@ def fetch_sentinel2_obstacle_mask(
         "ok": False,
         "scene_date": None,
         "sensor_used": None,
+        "landcover_source": None,
         "rgb_u8": None,
         "s2_rgb_overlay_uri": None,
+        "s2_rgb_bounds_4326": None,
+        "open_sky_bounds_4326": None,
         "overlay_bounds_4326": None,
         "obs_cls": None,
+        "worldcover_arr": None,
+        "green_refl": None,
+        "swir1_refl": None,
         "ndvi_arr": None,
         "ndbi_arr": None,
         "x_coords": None,
@@ -800,6 +943,8 @@ def fetch_sentinel2_obstacle_mask(
     }
     try:
         bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, float(radius_m))
+        wide_r = max(float(rgb_context_radius_m), float(radius_m) * 4.0)
+        wide_bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, wide_r)
         today = date.today()
 
         # Cascading search: (1) S2 180d <25%, (2) S2 180d <60%, (3) S2 365d <60%, (4) Landsat 8/9 365d <60%
@@ -843,7 +988,34 @@ def fetch_sentinel2_obstacle_mask(
             else ["B04", "B03", "B02", "B08", "B11", "SCL"]
         )
         rgb_band_names = ("red", "green", "blue") if is_landsat else ("B04", "B03", "B02")
+        green_band_name = "green" if is_landsat else "B03"
+        swir1_band_name = "swir16" if is_landsat else "B11"
         load_res = 30 if is_landsat else 10
+
+        def _render_rgb_uri(ds_rgb: Any, x_r: np.ndarray, y_r: np.ndarray) -> tuple[np.ndarray, str, list[list[float]]]:
+            ch_list: list[np.ndarray] = []
+            first_shape = np.asarray(ds_rgb[rgb_band_names[0]].values).shape
+            valid_rgb = np.ones(first_shape, dtype=bool)
+            for b_name in rgb_band_names:
+                arr = np.asarray(ds_rgb[b_name].values, dtype=np.float32)
+                fin_m = np.isfinite(arr) & (arr > 0.0)
+                valid_rgb &= fin_m
+                fin = arr[fin_m]
+                lo = float(np.percentile(fin, 2.0)) if fin.size else 0.0
+                hi = float(np.percentile(fin, 98.0)) if fin.size else 0.3
+                if hi <= lo + 1e-6:
+                    hi = lo + 0.3
+                norm = np.clip((np.nan_to_num(arr, nan=lo) - lo) / (hi - lo), 0.0, 1.0)
+                ch_list.append(np.clip(np.round(norm * 255.0), 0, 255).astype(np.uint8))
+            rgb_u8_out = np.stack(ch_list, axis=-1)
+            rgba_rgb = np.dstack([rgb_u8_out, np.where(valid_rgb, 255, 0).astype(np.uint8)])
+            rgba_north = rgba_rgb[::-1, :, :] if (y_r.size > 1 and y_r[0] < y_r[-1]) else rgba_rgb
+            uri_out = _rgba_to_png_data_uri(rgba_north)
+            min_x, max_x = float(np.min(x_r)), float(np.max(x_r))
+            min_y, max_y = float(np.min(y_r)), float(np.max(y_r))
+            sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
+            ne_lon, ne_lat = transform_coords(max_x, max_y, target_epsg, EPSG_WGS84)
+            return rgb_u8_out, uri_out, [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
 
         last_err: str | None = None
         for idx in cand_order:
@@ -870,7 +1042,22 @@ def fetch_sentinel2_obstacle_mask(
                 y_vals = np.asarray(ndvi_da.coords["y"].values, dtype=np.float64)
                 ndvi_np = np.asarray(ndvi_da.values, dtype=np.float32)
                 ndbi_np = np.asarray(ndbi_da.values, dtype=np.float32)
+                green_np = np.asarray(ds_m[green_band_name].values, dtype=np.float32) if green_band_name in ds_m else None
+                swir1_np = np.asarray(ds_m[swir1_band_name].values, dtype=np.float32) if swir1_band_name in ds_m else None
 
+                # Primary 10 m land cover from ESA WorldCover (graceful fallback to spectral darkness + NDVI)
+                wc_np = fetch_esa_worldcover_grid(
+                    bbox_4326, x_vals, y_vals, target_epsg=target_epsg, timeout_s=10.0
+                )
+                _, _, lc_source = classify_surface_obstruction_heights(
+                    ndvi_np,
+                    ndbi_np,
+                    worldcover_arr=wc_np,
+                    green_refl=green_np,
+                    swir1_refl=swir1_np,
+                    canopy_h_m=canopy_h_m,
+                    building_h_m=building_h_m,
+                )
                 obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
                     ndvi_np,
                     ndbi_np,
@@ -878,6 +1065,9 @@ def fetch_sentinel2_obstacle_mask(
                     y_vals,
                     sta_e,
                     sta_n,
+                    worldcover_arr=wc_np,
+                    green_refl=green_np,
+                    swir1_refl=swir1_np,
                     ant_height_m=ant_height_m,
                     canopy_h_m=canopy_h_m,
                     building_h_m=building_h_m,
@@ -885,30 +1075,29 @@ def fetch_sentinel2_obstacle_mask(
                     max_dist_m=float(radius_m),
                 )
 
-                # Build crisp 2%–98% contrast-stretched RGBA RGB preview + Leaflet overlay URI
-                ch_list: list[np.ndarray] = []
-                valid_rgb = np.ones(ndvi_np.shape, dtype=bool)
-                for b_name in rgb_band_names:
-                    arr = np.asarray(ds[b_name].values, dtype=np.float32)
-                    fin_m = np.isfinite(arr) & (arr > 0.0)
-                    valid_rgb &= fin_m
-                    fin = arr[fin_m]
-                    lo = float(np.percentile(fin, 2.0)) if fin.size else 0.0
-                    hi = float(np.percentile(fin, 98.0)) if fin.size else 0.3
-                    if hi <= lo + 1e-6:
-                        hi = lo + 0.3
-                    norm = np.clip((np.nan_to_num(arr, nan=lo) - lo) / (hi - lo), 0.0, 1.0)
-                    ch_list.append(np.clip(np.round(norm * 255.0), 0, 255).astype(np.uint8))
-                rgb_u8 = np.stack(ch_list, axis=-1)
-                rgba_rgb = np.dstack([rgb_u8, np.where(valid_rgb, 255, 0).astype(np.uint8)])
-                rgba_north = rgba_rgb[::-1, :, :] if (y_vals.size > 1 and y_vals[0] < y_vals[-1]) else rgba_rgb
-                rgb_overlay_uri = _rgba_to_png_data_uri(rgba_north)
+                # Inner ±350 m bounds + preview RGB
+                rgb_u8, rgb_overlay_uri, inner_bounds_4326 = _render_rgb_uri(ds, x_vals, y_vals)
+                s2_rgb_bounds_4326 = inner_bounds_4326
 
-                min_x, max_x = float(np.min(x_vals)), float(np.max(x_vals))
-                min_y, max_y = float(np.min(y_vals)), float(np.max(y_vals))
-                sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
-                ne_lon, ne_lat = transform_coords(max_x, max_y, target_epsg, EPSG_WGS84)
-                bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
+                # Wider ±1400 m Sentinel-2 / Landsat RGB context overlay (~280x280 px at 10 m)
+                try:
+                    ds_wide = load_scene(
+                        sensor=chosen_sensor,
+                        item=best_group,
+                        bbox_4326=wide_bbox_4326,
+                        bands=list(rgb_band_names),
+                        target_epsg=target_epsg,
+                        resolution=load_res,
+                    )
+                    wx = np.asarray(ds_wide[rgb_band_names[0]].coords["x"].values, dtype=np.float64)
+                    wy = np.asarray(ds_wide[rgb_band_names[0]].coords["y"].values, dtype=np.float64)
+                    _, wide_uri, wide_bnds = _render_rgb_uri(ds_wide, wx, wy)
+                    if wide_uri and wide_bnds:
+                        rgb_overlay_uri = wide_uri
+                        s2_rgb_bounds_4326 = wide_bnds
+                    del ds_wide
+                except Exception as wide_exc:
+                    logger.warning("Wider ±1400 m RGB context load fell back to inner bbox: %s", wide_exc)
 
                 del ds, ds_m, ndvi_da, ndbi_da
                 gc.collect()
@@ -918,10 +1107,16 @@ def fetch_sentinel2_obstacle_mask(
                     "ok": True,
                     "scene_date": scene_date,
                     "sensor_used": "Landsat 8/9" if is_landsat else "Sentinel-2",
+                    "landcover_source": lc_source,
                     "rgb_u8": rgb_u8,
                     "s2_rgb_overlay_uri": rgb_overlay_uri,
-                    "overlay_bounds_4326": bounds_4326,
+                    "s2_rgb_bounds_4326": s2_rgb_bounds_4326,
+                    "open_sky_bounds_4326": inner_bounds_4326,
+                    "overlay_bounds_4326": inner_bounds_4326,
                     "obs_cls": obs_cls,
+                    "worldcover_arr": wc_np,
+                    "green_refl": green_np,
+                    "swir1_refl": swir1_np,
                     "ndvi_arr": ndvi_np,
                     "ndbi_arr": ndbi_np,
                     "x_coords": x_vals,
@@ -1326,16 +1521,19 @@ def run_gnss_mission_plan(
             y_coords=s2_info["y_coords"],
             station_e=float(s2_info["station_e"]),
             station_n=float(s2_info["station_n"]),
+            worldcover_arr=s2_info.get("worldcover_arr"),
+            green_refl=s2_info.get("green_refl"),
+            swir1_refl=s2_info.get("swir1_refl"),
             terrain_mask_deg=terrain_mask,
             cutoff_deg=float(cutoff_deg),
             canopy_h_m=float(canopy_h_m),
             building_h_m=float(building_h_m),
             target_epsg=str(s2_info.get("target_epsg") or target_epsg),
             rgb_u8=s2_info.get("rgb_u8"),
+            s2_rgb_overlay_uri=s2_info.get("s2_rgb_overlay_uri"),
+            s2_rgb_bounds_4326=s2_info.get("s2_rgb_bounds_4326"),
             station_svf_override=svf_pct,
         )
-        if isinstance(open_sky_info, dict) and s2_info.get("s2_rgb_overlay_uri") and not open_sky_info.get("s2_rgb_overlay_uri"):
-            open_sky_info["s2_rgb_overlay_uri"] = s2_info["s2_rgb_overlay_uri"]
 
     # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
     _prog(0.65, "Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
@@ -1620,33 +1818,46 @@ def compute_open_sky_suitability_grid(
     station_e: float,
     station_n: float,
     *,
+    worldcover_arr: np.ndarray | None = None,
+    green_refl: np.ndarray | None = None,
+    swir1_refl: np.ndarray | None = None,
     terrain_mask_deg: np.ndarray | None = None,
     cutoff_deg: float = 15.0,
     canopy_h_m: float = 18.0,
-    building_h_m: float = 12.0,
+    building_h_m: float = 10.0,
     target_epsg: str = CRS_D96TM,
     rgb_u8: np.ndarray | None = None,
+    s2_rgb_overlay_uri: str | None = None,
+    s2_rgb_bounds_4326: list[list[float]] | None = None,
     station_svf_override: float | None = None,
 ) -> dict[str, Any]:
-    """Fuse terrain horizon + 10 m NDVI/NDBI canopy/building heights into an Open-Sky GNSS Suitability grid.
+    """Fuse terrain horizon + 10 m ESA WorldCover / Sentinel-2 obstacle heights into an Open-Sky GNSS Suitability grid.
 
-    Suitability classes (``suitability_cls``):
-    - ``1`` = 🟢 Open Sky (``SVF >= 75%``)
-    - ``2`` = 🟡 Marginal / Multipath risk (``45% <= SVF < 75%``)
-    - ``3`` = 🔴 Obstructed (``SVF < 45%``)
+    Suitability classes (``suitability_cls``) — High-contrast colorblind-friendly palette:
+    - ``1`` = Cyan ``#00D4FF`` Open Sky (``SVF >= 75%``)
+    - ``2`` = Yellow ``#FACC15`` Marginal / Multipath risk (``45% <= SVF < 75%``)
+    - ``3`` = Crimson ``#E11D48`` Obstructed (``SVF < 45%``)
     """
     ndvi = np.asarray(ndvi_arr, dtype=np.float32)
     ndbi = np.asarray(ndbi_arr, dtype=np.float32)
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
 
-    valid = np.isfinite(ndvi) & np.isfinite(ndbi)
-    obs_h = np.zeros(ndvi.shape, dtype=np.float32)
-    obs_h[valid & (ndvi > 0.55)] = float(canopy_h_m)
-    obs_h[valid & (ndvi >= 0.35) & (ndvi <= 0.55)] = float(canopy_h_m) * 0.45
-    obs_h[valid & (ndbi > 0.05) & (ndvi < 0.35)] = float(building_h_m)
+    obs_h, _, landcover_source = classify_surface_obstruction_heights(
+        ndvi,
+        ndbi,
+        worldcover_arr=worldcover_arr,
+        green_refl=green_refl,
+        swir1_refl=swir1_refl,
+        canopy_h_m=canopy_h_m,
+        building_h_m=building_h_m,
+    )
+    if worldcover_arr is not None and np.asarray(worldcover_arr).shape == ndvi.shape:
+        valid = (np.isfinite(ndvi) & np.isfinite(ndbi)) | (np.asarray(worldcover_arr) > 0)
+    else:
+        valid = np.isfinite(ndvi) & np.isfinite(ndbi)
 
-    # Fast 2D box-average of surrounding obstacle heights (30 m & 70 m neighborhoods) via numpy padding
+    # Fast 2D box-average of surrounding obstacle heights (50 m & 110 m neighborhoods) via numpy padding
     def _box_mean(arr2d: np.ndarray, r_px: int) -> np.ndarray:
         if r_px <= 0 or arr2d.shape[0] < 3 or arr2d.shape[1] < 3:
             return arr2d.copy()
@@ -1674,18 +1885,20 @@ def compute_open_sky_suitability_grid(
     eff_el_deg = np.clip(np.maximum.reduce([el_local_deg, el_mid_deg, el_self_deg]), 0.0, 85.0)
     svf_grid = np.clip(100.0 * terr_base_svf * (np.cos(np.radians(eff_el_deg)) ** 2), 0.0, 100.0).astype(np.float32)
 
-    suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
-    suit_cls[valid & (svf_grid >= 75.0)] = 1
-    suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
-    suit_cls[valid & (svf_grid < 45.0)] = 3
-
-    # Station pixel suitability & nearest strictly better Open-Sky offset point (>= station SVF + 5.0%)
+    # Station pixel suitability — 100% consistent with canonical station SVF when provided
     ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
     iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
     grid_sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else round(100.0 * terr_base_svf, 1)
     sta_svf = round(float(station_svf_override), 1) if station_svf_override is not None else grid_sta_svf
+    if svf_grid.size and station_svf_override is not None:
+        svf_grid[iy0, ix0] = np.float32(sta_svf)
     sta_obs = round(100.0 - sta_svf, 1)
     sta_cls = 1 if sta_svf >= 75.0 else (2 if sta_svf >= 45.0 else 3)
+
+    suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
+    suit_cls[valid & (svf_grid >= 75.0)] = 1
+    suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
+    suit_cls[valid & (svf_grid < 45.0)] = 3
 
     nearest_open: dict[str, Any] | None = None
     min_target_svf = max(75.0, sta_svf + 5.0)
@@ -1716,11 +1929,11 @@ def compute_open_sky_suitability_grid(
                     "svf_gain_pct": round(cand_svf - sta_svf, 1),
                 }
 
-    # Build semi-transparent RGBA suitability PNG + WGS84 bounds for Leaflet
+    # Build crisp high-contrast RGBA suitability PNG (Cyan / Yellow / Crimson) for Leaflet
     rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
-    rgba[suit_cls == 1] = [22, 163, 74, 130]    # Green Open Sky
-    rgba[suit_cls == 2] = [245, 158, 11, 145]   # Amber Marginal
-    rgba[suit_cls == 3] = [220, 38, 38, 160]    # Red Obstructed
+    rgba[suit_cls == 1] = [0, 212, 255, 220]     # Cyan #00D4FF — Open Sky (SVF >= 75%)
+    rgba[suit_cls == 2] = [250, 204, 21, 220]    # Yellow #FACC15 — Marginal (45% <= SVF < 75%)
+    rgba[suit_cls == 3] = [225, 29, 72, 225]     # Crimson #E11D48 — Obstructed (SVF < 45%)
     # Ensure north-up orientation for Leaflet ImageOverlay
     if yv.size > 1 and yv[0] < yv[-1]:
         rgba_out = rgba[::-1, :, :]
@@ -1730,13 +1943,14 @@ def compute_open_sky_suitability_grid(
         rgb_out = rgb_u8
 
     open_sky_uri = _rgba_to_png_data_uri(rgba_out)
-    s2_rgb_uri = _rgba_to_png_data_uri(rgb_out) if rgb_out is not None else None
+    final_s2_rgb_uri = s2_rgb_overlay_uri or (_rgba_to_png_data_uri(rgb_out) if rgb_out is not None else None)
 
     min_x, max_x = float(np.min(xv)), float(np.max(xv))
     min_y, max_y = float(np.min(yv)), float(np.max(yv))
     sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
     ne_lon, ne_lat = transform_coords(max_x, max_y, target_epsg, EPSG_WGS84)
-    bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
+    open_sky_bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
+    final_s2_rgb_bounds = s2_rgb_bounds_4326 or open_sky_bounds_4326
 
     n_valid = max(1, int(np.count_nonzero(suit_cls > 0)))
     return {
@@ -1745,13 +1959,16 @@ def compute_open_sky_suitability_grid(
         "station_svf_pct": sta_svf,
         "station_obstruction_pct": sta_obs,
         "station_cls": sta_cls,
+        "landcover_source": landcover_source,
         "open_pct": round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1),
         "marginal_pct": round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1),
         "obstructed_pct": round(100.0 * float(np.count_nonzero(suit_cls == 3)) / n_valid, 1),
         "nearest_open_point": nearest_open,
         "open_sky_overlay_uri": open_sky_uri,
-        "s2_rgb_overlay_uri": s2_rgb_uri,
-        "overlay_bounds_4326": bounds_4326,
+        "s2_rgb_overlay_uri": final_s2_rgb_uri,
+        "open_sky_bounds_4326": open_sky_bounds_4326,
+        "s2_rgb_bounds_4326": final_s2_rgb_bounds,
+        "overlay_bounds_4326": open_sky_bounds_4326,
     }
 
 
