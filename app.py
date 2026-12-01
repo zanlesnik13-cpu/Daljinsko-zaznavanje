@@ -198,6 +198,17 @@ from geodezija_crs import (
     validate_aoi_geometry,
     validate_aoi_size,
 )
+from gnss_ephemerides import (
+    ANALYSIS_CENTER_LABELS,
+    ANALYSIS_CENTERS,
+    EPHEMERIS_PRODUCT_SPECS,
+    EPHEMERIS_PRODUCTS,
+    check_ephemeris_availability,
+    check_range_availability,
+    date_to_gnss_calendar,
+    download_gnss_ephemerides_batch,
+    get_active_nasa_earthdata_token,
+)
 from gnss_plan import (
     CONSTELLATIONS as GNSS_CONSTELLATIONS,
     CONSTELLATION_COLORS as GNSS_CONST_COLORS,
@@ -7003,6 +7014,238 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
             st.dataframe(pd.DataFrame(sat_rows), width="stretch", hide_index=True)
 
 
+@st.fragment
+def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None:
+    """Fragment za večdnevni prenos GNSS efemerid (RINEX v3 BRDC & SP3 ULT/RAP/FIN) + ANTEX in preverjanje razpoložljivosti."""
+    st.markdown(t("gnss_ephem_intro"))
+
+    # 1. Date Range Pickers + Instant GPS Week (WWWW) & DOY (DDD) Badge
+    dc1, dc2 = st.columns(2)
+    with dc1:
+        ep_start = st.date_input(
+            t("gnss_ephem_from"),
+            value=default_date,
+            min_value=date(2015, 1, 1),
+            max_value=date.today() + timedelta(days=2),
+            key="ws5_ephem_start_date",
+        )
+    with dc2:
+        ep_end = st.date_input(
+            t("gnss_ephem_to"),
+            value=default_date,
+            min_value=date(2015, 1, 1),
+            max_value=date.today() + timedelta(days=2),
+            key="ws5_ephem_end_date",
+        )
+    if ep_end < ep_start:
+        ep_start, ep_end = ep_end, ep_start
+    n_sel_days = (ep_end - ep_start).days + 1
+    if n_sel_days > 31:
+        st.warning(
+            f"Izbranih je {n_sel_days} dni — paketni prenos je omejen na največ 31 dni naenkrat (obdelanih bo prvih 31 dni)."
+            if lang == "sl"
+            else f"{n_sel_days} days selected — batch download is capped at 31 days per archive (first 31 days will be processed)."
+        )
+
+    cal_s = date_to_gnss_calendar(ep_start)
+    cal_e = date_to_gnss_calendar(ep_end)
+    cal_span_txt = (
+        f"GPS teden <b>{cal_s['gps_week_str']}</b> (dan {cal_s['gps_dow']}) · DOY <b>{cal_s['doy_str']}</b> · MJD {cal_s['mjd']}"
+        if ep_start == ep_end
+        else f"GPS teden <b>{cal_s['gps_week_str']}–{cal_e['gps_week_str']}</b> · DOY <b>{cal_s['doy_str']}–{cal_e['doy_str']}</b> ({min(n_sel_days, 31)} {'dni' if lang == 'sl' else 'days'})"
+    )
+    era_note = (
+        "IGS20 (dolga imena RINEX3/SP3)"
+        if cal_s["is_igs20_era"]
+        else ("Pred-2023 (klasična kratka imena)" if lang == "sl" else "Pre-2023 (legacy short names)")
+    )
+    st.markdown(
+        f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:7px 12px;'
+        f'margin:4px 0 10px 0;font-size:12.5px;color:#0F172A;">'
+        f'📅 <b>{"GNSS koledar" if lang == "sl" else "GNSS Calendar"}:</b> {cal_span_txt} · '
+        f'<b>{"Okvir" if lang == "sl" else "Frame"}:</b> {html.escape(era_note)}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # 2. Compact Latency & Live Availability Reference Table
+    ref_rows = []
+    for p_code in EPHEMERIS_PRODUCTS:
+        sp = EPHEMERIS_PRODUCT_SPECS[p_code]
+        av = check_ephemeris_availability(ep_end, p_code)
+        ref_rows.append(
+            {
+                ("Produkt" if lang == "sl" else "Product"): sp["name_en" if lang == "en" else "name_sl"],
+                ("Zamik objave" if lang == "sl" else "Latency"): sp["latency_label_en" if lang == "en" else "latency_label_sl"],
+                ("Natančnost" if lang == "sl" else "Accuracy"): sp["accuracy_en" if lang == "en" else "accuracy_sl"],
+                (f"Status ({ep_end.isoformat()})" if lang == "sl" else f"Status ({ep_end.isoformat()})"): (
+                    f"{av['emoji']} {av['status_label_en' if lang == 'en' else 'status_label_sl']}"
+                    + (f" ({av['expected_release_date']})" if av["status"] != "available" else "")
+                ),
+            }
+        )
+    st.dataframe(pd.DataFrame(ref_rows), hide_index=True, width="stretch")
+
+    # 3. Selection Controls (Pills for Types & Analysis Centers + Options)
+    _prod_lbls = {
+        "BRDC": "📡 S satelita oddane (BRDC RINEX v3)" if lang == "sl" else "📡 Broadcast (BRDC RINEX v3)",
+        "ULT": "⚡ Ultra-Rapid (ULT)" if lang == "sl" else "⚡ Ultra-Rapid (ULT)",
+        "RAP": "🚀 Rapid (RAP)" if lang == "sl" else "🚀 Rapid (RAP)",
+        "FIN": "🎯 Final (FIN)" if lang == "sl" else "🎯 Final (FIN)",
+    }
+    sel_prods_raw = st.pills(
+        t("gnss_ephem_types_lbl"),
+        options=list(EPHEMERIS_PRODUCTS),
+        default=["BRDC", "RAP"],
+        selection_mode="multi",
+        format_func=lambda k: _prod_lbls.get(k, k),
+        key="ws5_ephem_prod_pills",
+    )
+    sel_prods = list(sel_prods_raw) if sel_prods_raw else ["BRDC"]
+
+    sel_acs_raw = st.pills(
+        t("gnss_ephem_ac_lbl"),
+        options=list(ANALYSIS_CENTERS),
+        default=["CODE", "ESOC"],
+        selection_mode="multi",
+        format_func=lambda k: ANALYSIS_CENTER_LABELS.get(k, k),
+        key="ws5_ephem_ac_pills",
+    )
+    sel_acs = list(sel_acs_raw) if sel_acs_raw else ["CODE"]
+
+    oc1, oc2 = st.columns(2)
+    with oc1:
+        inc_antex = st.checkbox(t("gnss_ephem_antex_lbl"), value=True, key="ws5_ephem_inc_antex")
+    with oc2:
+        decomp_gz = st.checkbox(t("gnss_ephem_ungz_lbl"), value=True, key="ws5_ephem_decomp_gz")
+
+    # 4. Live Pre-Download Availability Banner
+    rng_av = check_range_availability(ep_start, ep_end, sel_prods)
+    avail_parts: list[str] = []
+    unavail_parts: list[str] = []
+    for item in rng_av:
+        pt = item["product_type"]
+        if item["n_unavailable"] == 0 and item["n_pending"] == 0:
+            avail_parts.append(f"🟢 <b>{pt}</b> ({item['n_available']}/{item['n_days']})")
+        elif item["n_unavailable"] > 0:
+            unavail_parts.append(
+                f"🔴 <b>{pt}</b>: {item['n_unavailable']}/{item['n_days']} "
+                + (
+                    f"še ni objavljeno (predvidoma {item['latest_expected_release']})"
+                    if lang == "sl"
+                    else f"not yet published (expected {item['latest_expected_release']})"
+                )
+            )
+        else:
+            unavail_parts.append(
+                f"🟡 <b>{pt}</b>: {item['n_pending']}/{item['n_days']} "
+                + (
+                    f"v objavi (do {item['latest_expected_release']})"
+                    if lang == "sl"
+                    else f"pending release (by {item['latest_expected_release']})"
+                )
+            )
+    banner_bg = "#ECFDF5" if not unavail_parts else "#FFFBEB"
+    banner_bd = "#A7F3D0" if not unavail_parts else "#FDE68A"
+    banner_fg = "#065F46" if not unavail_parts else "#92400E"
+    lines_b = []
+    if avail_parts:
+        lines_b.append(("<b>Že na voljo:</b> " if lang == "sl" else "<b>Available now:</b> ") + " · ".join(avail_parts))
+    if unavail_parts:
+        lines_b.append(("<b>Opozorilo objave:</b> " if lang == "sl" else "<b>Release notice:</b> ") + " · ".join(unavail_parts))
+    st.markdown(
+        f'<div style="background:{banner_bg};border:1px solid {banner_bd};border-radius:10px;'
+        f'padding:8px 12px;margin:6px 0 10px 0;font-size:12.5px;color:{banner_fg};line-height:1.5;">'
+        + "<br>".join(lines_b)
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+
+    # 5. Batch Download Action & Result Summary Table
+    nasa_tok, nasa_src = get_active_nasa_earthdata_token(st.session_state.get("sidebar_nasa_earthdata_token"))
+    if nasa_tok:
+        st.caption(f"🛰️ NASA CDDIS Bearer token active ({nasa_src}).")
+
+    if st.button(
+        t("gnss_ephem_btn_dl"),
+        type="primary",
+        width="stretch",
+        key="ws5_ephem_btn_download",
+    ):
+        ep_prog = st.progress(0.0)
+        ep_stat = st.empty()
+
+        def _on_ep_prog(frac: float, msg: str) -> None:
+            ep_prog.progress(min(max(float(frac), 0.0), 1.0))
+            ep_stat.caption(msg)
+
+        try:
+            dl_res = download_gnss_ephemerides_batch(
+                start_date=ep_start,
+                end_date=ep_end,
+                product_types=sel_prods,
+                analysis_centers=sel_acs,
+                include_antex=bool(inc_antex),
+                decompress_gz=bool(decomp_gz),
+                nasa_token=nasa_tok,
+                lang=lang,
+                progress_cb=_on_ep_prog,
+            )
+            st.session_state["ws5_ephem_dl_result"] = dl_res
+            ep_prog.empty()
+            ep_stat.empty()
+        except Exception as exc:
+            ep_prog.empty()
+            ep_stat.empty()
+            st.error(f"Napaka pri prenosu efemerid: {exc}" if lang == "sl" else f"Ephemeris download error: {exc}")
+
+    dl_cached = st.session_state.get("ws5_ephem_dl_result")
+    if isinstance(dl_cached, dict) and dl_cached.get("records"):
+        st.success(
+            f"✅ {'Prenesenih datotek' if lang == 'sl' else 'Downloaded files'}: **{dl_cached['n_ok']} / {dl_cached['n_total']}**"
+            + (
+                f" · 🔴 {'Še ni na voljo' if lang == 'sl' else 'Unavailable'}: {dl_cached['n_unavailable']}"
+                if dl_cached.get("n_unavailable")
+                else ""
+            )
+            + (
+                f" · ⚠️ {'Neuspešno' if lang == 'sl' else 'Failed'}: {dl_cached['n_failed']}"
+                if dl_cached.get("n_failed")
+                else ""
+            )
+        )
+        res_df = pd.DataFrame(
+            [
+                {
+                    ("Datum" if lang == "sl" else "Date"): r["date"],
+                    "GPS W / DOY": f"{r['gps_week']} / {r['doy']:03d}" if r["gps_week"] else "IGS20",
+                    ("Produkt" if lang == "sl" else "Product"): r["product_type"],
+                    ("Center" if lang == "sl" else "Center"): r["analysis_center"],
+                    ("Datoteka" if lang == "sl" else "File"): r["filename"] or "—",
+                    ("Velikost" if lang == "sl" else "Size"): f"{r['size_kb']:.1f} KB" if r["size_kb"] else "—",
+                    ("Vir" if lang == "sl" else "Source"): r["source_mirror"] or "—",
+                    "Status": (
+                        "🟢 Preneseno" if r["status"] == "ok" else ("🔴 Še ni na voljo" if r["status"] == "unavailable" else "⚠️ Ni najdeno")
+                    )
+                    if lang == "sl"
+                    else (
+                        "🟢 Downloaded" if r["status"] == "ok" else ("🔴 Unavailable" if r["status"] == "unavailable" else "⚠️ Not found")
+                    ),
+                }
+                for r in dl_cached["records"]
+            ]
+        )
+        st.dataframe(res_df, hide_index=True, width="stretch")
+        st.download_button(
+            label=t("gnss_ephem_btn_save_zip"),
+            data=dl_cached["zip_bytes"],
+            file_name=dl_cached["zip_filename"],
+            mime="application/zip",
+            type="primary",
+            width="stretch",
+            key="ws5_ephem_dl_zip_btn",
+        )
+
+
 def _resolve_ai_target_carto_layer(target_layer: str, lang: str) -> dict[str, Any] | None:
     """Resolve the best available raster layer for AI chat-driven map generation.
 
@@ -10593,6 +10836,15 @@ def main() -> None:
                     f"</div>",
                     unsafe_allow_html=True,
                 )
+
+        with st.expander(t("sb_nasa_token_exp"), expanded=False):
+            st.caption(t("sb_nasa_token_help"))
+            st.text_input(
+                "NASA Earthdata Bearer Token",
+                type="password",
+                placeholder="eyJ0eXAiOiJKV1Qi...",
+                key="sidebar_nasa_earthdata_token",
+            )
 
     can_search = (bbox_4326 is not None) and aoi_valid and dates_valid and (aoi_error is None)
 
@@ -14620,8 +14872,9 @@ def main() -> None:
         )
 
         gnss_res: dict[str, Any] | None = st.session_state.get("tab7_gnss_result")
-        if isinstance(gnss_res, dict) and gnss_res.get("timeline_df") is not None:
-            st.divider()
+        has_gnss_sim = isinstance(gnss_res, dict) and gnss_res.get("timeline_df") is not None
+        st.divider()
+        if has_gnss_sim:
             _render_gnss_strategy_card(gnss_res, lang=lang)
             if st.button(
                 t("ws5_ask_ai_gnss_btn"),
@@ -14647,23 +14900,43 @@ def main() -> None:
                 st.session_state["active_ws"] = "ws_ai"
                 st.rerun()
 
+        gnss_tab_map, gnss_tab_sky, gnss_tab_dop, gnss_tab_ephem = st.tabs(
+            [
+                "🛰️ Satelitska karta odprtega neba in vidnosti"
+                if lang == "sl"
+                else "🛰️ Satellite Open-Sky & Visibility Map",
+                "🧭 Animirani Skyplot in gibanje satelitov"
+                if lang == "sl"
+                else "🧭 Animated Skyplot & Satellite Motion",
+                "📈 DOP grafi, optimalna okna in izvoz"
+                if lang == "sl"
+                else "📈 DOP Charts, Optimal Windows & Export",
+                t("gnss_tab_ephem"),
+            ]
+        )
+
+        # --- TAB 4: Multi-Day Ephemeris Downloader (RINEX v3 BRDC & SP3 ULT/RAP/FIN + ANTEX) ---
+        with gnss_tab_ephem:
+            _render_gnss_ephemerides_tab_fragment(default_date=gnss_date, lang=lang)
+
+        if not has_gnss_sim:
+            _no_sim_msg = (
+                "ℹ️ Kliknite **Izračunaj GNSS načrt izmere** zgoraj za satelitsko karto odprtega neba, animirani Skyplot in DOP grafe. "
+                "Zavihek **📥 Prenos efemerid (RINEX v3 & SP3)** deluje takoj tudi brez simulacije."
+                if lang == "sl"
+                else "ℹ️ Click **Run GNSS Mission Plan** above for the Open-Sky map, animated Skyplot, and DOP charts. "
+                "The **📥 Ephemeris Downloader (RINEX v3 & SP3)** tab works immediately."
+            )
+            with gnss_tab_map:
+                st.info(_no_sim_msg)
+            with gnss_tab_sky:
+                st.info(_no_sim_msg)
+            with gnss_tab_dop:
+                st.info(_no_sim_msg)
+        else:
             g_sum = gnss_res["summary"]
             tl_df: pd.DataFrame = gnss_res["timeline_df"]
             t_labels = tl_df["time_str"].tolist()
-
-            gnss_tab_map, gnss_tab_sky, gnss_tab_dop = st.tabs(
-                [
-                    "🛰️ Satelitska karta odprtega neba in vidnosti"
-                    if lang == "sl"
-                    else "🛰️ Satellite Open-Sky & Visibility Map",
-                    "🧭 Animirani Skyplot in gibanje satelitov"
-                    if lang == "sl"
-                    else "🧭 Animated Skyplot & Satellite Motion",
-                    "📈 DOP grafi, optimalna okna in izvoz"
-                    if lang == "sl"
-                    else "📈 DOP Charts, Optimal Windows & Export",
-                ]
-            )
 
             # --- TAB 1: Satellite-Background Open-Sky Map & Live Satellite Projection ---
             with gnss_tab_map:
