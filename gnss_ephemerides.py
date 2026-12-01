@@ -1,7 +1,7 @@
 """Geodetic Multi-Day GNSS Ephemeris Availability Checker & Batch Downloader.
 
 Supports:
-- Broadcast Multi-GNSS RINEX v3.xx navigation files (BRDC) from BKG, IGN, and NASA CDDIS
+- Broadcast Multi-GNSS RINEX v3.xx navigation files (BRDC) from BKG and NASA CDDIS
 - Precise SP3 orbits (Ultra-Rapid ULT, Rapid RAP, Final FIN) from CODE (AIUB), ESOC (ESA),
   IGS Combined, GFZ Potsdam, and NASA CDDIS
 - Satellite antenna phase-center calibration ANTEX (igs20.atx)
@@ -16,6 +16,7 @@ import gzip
 import io
 import os
 import re
+import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
@@ -23,6 +24,9 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urljoin
 
 import requests
+from requests.adapters import HTTPAdapter
+
+DEFAULT_HTTP_TIMEOUT: tuple[float, float] = (4.0, 12.0)
 
 # ---------------------------------------------------------------------------
 # Constants & Product Specifications
@@ -414,7 +418,6 @@ def build_ephemeris_sources(
     if p_code == "BRDC":
         dirs = [
             ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/BRDC/{yyyy}/{ddd}/", False),
-            ("IGN IGS", f"https://igs.ign.fr/pub/igs/data/{yyyy}/{ddd}/", False),
         ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/data/daily/{yyyy}/brdc/", True))
@@ -442,15 +445,24 @@ def build_ephemeris_sources(
             ("CODE AIUB (Recent)", "http://ftp.aiub.unibe.ch/CODE/", False),
             ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
         ]
-        direct_names = [
-            f"COD0OPS{tier}_{ydoy}0000_01D_05M_ORB.SP3.gz",
-            f"COD0MGX{tier}_{ydoy}0000_01D_05M_ORB.SP3.gz",
-            f"COD0OPS{tier}_{ydoy}0000_02D_05M_ORB.SP3.gz",
-            f"COD0OPS{tier}_{ydoy}1800_02D_05M_ORB.SP3.gz",
-            f"COD0OPS{tier}_{ydoy}1200_02D_05M_ORB.SP3.gz",
-            f"COD0OPS{tier}_{ydoy}0600_02D_05M_ORB.SP3.gz",
-            f"COD{wwww}{dow}.EPH.Z",
-        ]
+        if tier == "ULT":
+            direct_names = [
+                f"COD0OPSULT_{ydoy}0000_02D_05M_ORB.SP3.gz",
+                f"COD0OPSULT_{ydoy}1800_02D_05M_ORB.SP3.gz",
+                f"COD0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
+                f"COD0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
+            ]
+        elif tier == "RAP":
+            direct_names = [
+                f"COD0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"COD0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+            ]
+        else:
+            direct_names = [
+                f"COD0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"COD0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"COD{wwww}{dow}.EPH.Z",
+            ]
         patterns = [
             rf"^COD0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
             rf"^COD0MGX{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
@@ -461,40 +473,92 @@ def build_ephemeris_sources(
             ("ESOC ESA", f"https://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
             ("ESOC ESA (HTTP)", f"http://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
         ]
-        direct_names = [
-            f"ESA0OPS{tier}_{ydoy}0000_01D_05M_ORB.SP3.gz",
-            f"ESA0MGN{tier}_{ydoy}0000_01D_05M_ORB.SP3.gz",
-            f"ESA0OPS{tier}_{ydoy}0000_02D_05M_ORB.SP3.gz",
-            f"ESA0OPS{tier}_{ydoy}1800_02D_05M_ORB.SP3.gz",
-            f"ESA0OPS{tier}_{ydoy}1200_02D_05M_ORB.SP3.gz",
-            f"ESA0OPS{tier}_{ydoy}0600_02D_05M_ORB.SP3.gz",
-            f"esa{wwww}{dow}.sp3.Z",
-        ]
+        if tier == "ULT":
+            direct_names = [
+                f"ESA0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}0000_02D_05M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}1800_02D_15M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}1800_02D_05M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}1200_02D_15M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}0600_02D_15M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
+            ]
+        elif tier == "RAP":
+            direct_names = [
+                f"ESA0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"ESA0OPSRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
+            ]
+        else:
+            direct_names = [
+                f"ESA0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"ESA0MGNFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"esa{wwww}{dow}.sp3.Z",
+            ]
         patterns = [
             rf"^ESA0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
             rf"^ESA0MGN{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
             rf"^esa{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
-    else:
-        # IGS Combined, GFZ, GRG, JPL -> BKG, IGN, and optional NASA CDDIS
-        ac3 = ac[:3]
+    elif ac == "GFZ":
         dirs = [
             ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
-            ("IGN IGS", f"https://igs.ign.fr/pub/igs/products/{wwww}/", False),
         ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
 
-        direct_names = [
-            f"{ac3}0OPS{tier}_{ydoy}0000_01D_15M_ORB.SP3.gz",
-            f"{ac3}0OPS{tier}_{ydoy}0000_01D_05M_ORB.SP3.gz",
-            f"{ac3}0OPS{tier}_{ydoy}0000_02D_15M_ORB.SP3.gz",
-            f"{ac3}0OPS{tier}_{ydoy}1800_02D_15M_ORB.SP3.gz",
-            f"{ac3}0OPS{tier}_{ydoy}1200_02D_15M_ORB.SP3.gz",
-            f"{ac3}0OPS{tier}_{ydoy}0600_02D_15M_ORB.SP3.gz",
-            f"{ac3}0MGX{tier}_{ydoy}0000_01D_05M_ORB.SP3.gz",
-            f"{ac3.lower()}{wwww}{dow}.sp3.Z",
+        if tier == "ULT":
+            direct_names = [
+                f"GFZ0OPSULT_{ydoy}0000_02D_05M_ORB.SP3.gz",
+                f"GFZ0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
+                f"GFZ0OPSULT_{ydoy}1800_02D_05M_ORB.SP3.gz",
+                f"GFZ0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
+                f"GFZ0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
+            ]
+        elif tier == "RAP":
+            direct_names = [
+                f"GFZ0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+            ]
+        else:
+            direct_names = [
+                f"GFZ0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"gfz{wwww}{dow}.sp3.Z",
+            ]
+        patterns = [
+            rf"^GFZ0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
+            rf"^GFZ0MGX{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
+            rf"^gfz{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
+    else:
+        # IGS Combined (and other 3-letter ACs) -> BKG IGS and optional NASA CDDIS
+        ac3 = ac[:3]
+        dirs = [
+            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+        ]
+        if nasa_token:
+            dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
+
+        if tier == "ULT":
+            direct_names = [
+                f"{ac3}0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
+                f"{ac3}0OPSULT_{ydoy}1800_02D_15M_ORB.SP3.gz",
+                f"{ac3}0OPSULT_{ydoy}1200_02D_15M_ORB.SP3.gz",
+                f"{ac3}0OPSULT_{ydoy}0600_02D_15M_ORB.SP3.gz",
+            ]
+        elif tier == "RAP":
+            direct_names = [
+                f"{ac3}0OPSRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
+                f"{ac3}0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+            ]
+        else:
+            direct_names = [
+                f"{ac3}0OPSFIN_{ydoy}0000_01D_15M_ORB.SP3.gz",
+                f"{ac3}0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"{ac3}0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"{ac3.lower()}{wwww}{dow}.sp3.Z",
+            ]
         patterns = [
             rf"^{ac3}0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
             rf"^{ac3}0MGX{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
@@ -518,6 +582,42 @@ def _maybe_decompress_gz(filename: str, raw_bytes: bytes, decompress_gz: bool) -
     return filename, raw_bytes
 
 
+def _make_pooled_session() -> requests.Session:
+    """Create a thread-safe pooled ``requests.Session`` for parallel ephemeris downloads."""
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=8, pool_maxsize=12)
+    sess.mount("http://", adapter)
+    sess.mount("https://", adapter)
+    sess.headers.update(_HTTP_HEADERS)
+    return sess
+
+
+def fetch_directory_listing_cached(
+    dir_url: str,
+    *,
+    dir_cache: dict[str, str],
+    dir_lock: threading.Lock,
+    session: requests.Session | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: tuple[float, float] | float = DEFAULT_HTTP_TIMEOUT,
+    get_fn: Callable[..., Any] | None = None,
+) -> str:
+    """Fetch an HTML directory listing at most once per ``dir_url`` across concurrent workers."""
+    with dir_lock:
+        if dir_url in dir_cache:
+            return dir_cache[dir_url]
+        html_text = ""
+        try:
+            requester = get_fn or (session.get if session is not None else requests.get)
+            resp = requester(dir_url, headers=headers or {}, timeout=timeout, allow_redirects=True)
+            if getattr(resp, "status_code", 0) == 200 and getattr(resp, "text", ""):
+                html_text = str(resp.text)
+        except Exception:
+            html_text = ""
+        dir_cache[dir_url] = html_text
+        return html_text
+
+
 def _download_single_ephemeris_item(
     target_date: date,
     product_type: str,
@@ -525,9 +625,12 @@ def _download_single_ephemeris_item(
     *,
     nasa_token: str = "",
     decompress_gz: bool = True,
-    timeout_s: float = 15.0,
+    timeout: tuple[float, float] | float = DEFAULT_HTTP_TIMEOUT,
+    session: requests.Session | None = None,
+    dir_cache: dict[str, str] | None = None,
+    dir_lock: threading.Lock | None = None,
 ) -> dict[str, Any]:
-    """Fetch a single ephemeris file across candidate mirrors (direct URLs + HTML directory scraping)."""
+    """Fetch a single ephemeris file across candidate mirrors (direct URLs + cached HTML directory scraping)."""
     cal = date_to_gnss_calendar(target_date)
     avail = check_ephemeris_availability(target_date, product_type)
     src_cfg = build_ephemeris_sources(target_date, product_type, analysis_center, nasa_token=nasa_token)
@@ -553,81 +656,107 @@ def _download_single_ephemeris_item(
         base_rec["note"] = avail["message_sl"]
         return base_rec
 
-    session = requests.Session()
-    session.headers.update(_HTTP_HEADERS)
+    owns_session = session is None
+    active_session = session if session is not None else _make_pooled_session()
+    active_cache = dir_cache if dir_cache is not None else {}
+    active_lock = dir_lock if dir_lock is not None else threading.Lock()
 
     def _req_headers(needs_nasa: bool) -> dict[str, str]:
         if needs_nasa and nasa_token:
             return {"Authorization": f"Bearer {nasa_token}"}
         return {}
 
-    for mirror_name, dir_url, needs_nasa in src_cfg["dirs"]:
-        hdrs = _req_headers(needs_nasa)
-        # 1. Try fast direct candidate filenames first
-        for fname in src_cfg["direct_names"]:
-            cand_url = urljoin(dir_url, fname)
-            try:
-                resp = session.get(cand_url, headers=hdrs, timeout=timeout_s, allow_redirects=True)
-                if resp.status_code == 200 and len(resp.content) > 256:
-                    # Reject HTML error pages masquerading as 200
-                    head_snip = resp.content[:120].lstrip().lower()
-                    if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
-                        continue
-                    out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
-                    base_rec.update(
-                        {
-                            "filename": out_name,
-                            "source_mirror": mirror_name,
-                            "source_url": cand_url,
-                            "status": "ok",
-                            "size_kb": round(len(out_bytes) / 1024.0, 1),
-                            "note": "Preneseno",
-                            "payload_bytes": out_bytes,
-                        }
-                    )
-                    return base_rec
-            except Exception:
-                continue
-
-        # 2. Fallback: scrape HTML directory listing for exact IGS20 / legacy filename
-        try:
-            idx_resp = session.get(dir_url, headers=hdrs, timeout=timeout_s, allow_redirects=True)
-            if idx_resp.status_code == 200 and idx_resp.text:
-                matches = extract_matching_links_from_html(
-                    idx_resp.text, src_cfg["patterns"], base_url=dir_url
-                )
-                for match_url in matches[:2]:
-                    fname_m = match_url.rstrip("/").split("/")[-1]
-                    r_file = session.get(match_url, headers=hdrs, timeout=timeout_s, allow_redirects=True)
-                    if r_file.status_code == 200 and len(r_file.content) > 256:
-                        head_snip = r_file.content[:120].lstrip().lower()
+    try:
+        for mirror_name, dir_url, needs_nasa in src_cfg["dirs"]:
+            hdrs = _req_headers(needs_nasa)
+            mirror_unreachable = False
+            # 1. Try fast direct candidate filenames first (exact IGS20 02D/01D templates)
+            for fname in src_cfg["direct_names"]:
+                cand_url = urljoin(dir_url, fname)
+                try:
+                    resp = active_session.get(cand_url, headers=hdrs, timeout=timeout, allow_redirects=True)
+                    if resp.status_code == 200 and len(resp.content) > 256:
+                        # Reject HTML error pages masquerading as 200
+                        head_snip = resp.content[:120].lstrip().lower()
                         if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
                             continue
-                        out_name, out_bytes = _maybe_decompress_gz(fname_m, r_file.content, decompress_gz)
+                        out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
                         base_rec.update(
                             {
                                 "filename": out_name,
                                 "source_mirror": mirror_name,
-                                "source_url": match_url,
+                                "source_url": cand_url,
                                 "status": "ok",
                                 "size_kb": round(len(out_bytes) / 1024.0, 1),
-                                "note": "Preneseno (indeks)",
+                                "note": "Preneseno",
                                 "payload_bytes": out_bytes,
                             }
                         )
                         return base_rec
-        except Exception:
-            continue
+                except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):
+                    mirror_unreachable = True
+                    break
+                except Exception:
+                    continue
 
-    base_rec["note"] = (
-        f"Datoteka še ni najdena na strežnikih (predvidena objava: {avail['expected_release_date']})."
-        if avail["status"] == "pending"
-        else "Datoteka ni bila najdena na nobenem odprtem IGS/CODE/ESOC strežniku."
-    )
+            if mirror_unreachable:
+                continue
+
+            # 2. Fallback: cached HTML directory listing for exact IGS20 / legacy filename
+            try:
+                html_text = fetch_directory_listing_cached(
+                    dir_url,
+                    dir_cache=active_cache,
+                    dir_lock=active_lock,
+                    session=active_session,
+                    headers=hdrs,
+                    timeout=timeout,
+                )
+                if html_text:
+                    matches = extract_matching_links_from_html(
+                        html_text, src_cfg["patterns"], base_url=dir_url
+                    )
+                    for match_url in matches[:2]:
+                        fname_m = match_url.rstrip("/").split("/")[-1]
+                        r_file = active_session.get(match_url, headers=hdrs, timeout=timeout, allow_redirects=True)
+                        if r_file.status_code == 200 and len(r_file.content) > 256:
+                            head_snip = r_file.content[:120].lstrip().lower()
+                            if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
+                                continue
+                            out_name, out_bytes = _maybe_decompress_gz(fname_m, r_file.content, decompress_gz)
+                            base_rec.update(
+                                {
+                                    "filename": out_name,
+                                    "source_mirror": mirror_name,
+                                    "source_url": match_url,
+                                    "status": "ok",
+                                    "size_kb": round(len(out_bytes) / 1024.0, 1),
+                                    "note": "Preneseno (indeks)",
+                                    "payload_bytes": out_bytes,
+                                }
+                            )
+                            return base_rec
+            except Exception:
+                continue
+    finally:
+        if owns_session:
+            active_session.close()
+
+    if str(product_type).strip().upper() == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
+        base_rec["note"] = "ℹ️ Ultra-Rapid (ULT) za starejši datum ni več v arhivu zrcala — uporabite RAP ali FIN."
+    elif avail["status"] == "pending":
+        base_rec["note"] = (
+            f"Datoteka še ni najdena na strežnikih (predvidena objava: {avail['expected_release_date']})."
+        )
+    else:
+        base_rec["note"] = "Datoteka ni bila najdena na nobenem odprtem IGS/CODE/ESOC strežniku."
     return base_rec
 
 
-def _download_antex_igs20(timeout_s: float = 15.0) -> dict[str, Any]:
+def _download_antex_igs20(
+    timeout: tuple[float, float] | float = DEFAULT_HTTP_TIMEOUT,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
     """Download satellite antenna phase-center calibration file ``igs20.atx``."""
     rec: dict[str, Any] = {
         "date": "IGS20",
@@ -643,9 +772,10 @@ def _download_antex_igs20(timeout_s: float = 15.0) -> dict[str, Any]:
         "note": "Prenos igs20.atx ni uspel.",
         "payload_bytes": None,
     }
+    requester = session.get if session is not None else requests.get
     for url in _ANTEX_URLS:
         try:
-            r = requests.get(url, headers=_HTTP_HEADERS, timeout=timeout_s, allow_redirects=True)
+            r = requester(url, headers=_HTTP_HEADERS, timeout=timeout, allow_redirects=True)
             if r.status_code == 200 and len(r.content) > 5000 and b"ANTEX" in r.content[:512]:
                 rec.update(
                     {
@@ -751,50 +881,61 @@ def download_gnss_ephemerides_batch(
         if progress_cb is not None:
             progress_cb(min(0.98, done_cnt / max(1, total_jobs)), msg)
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {
-            pool.submit(
-                _download_single_ephemeris_item,
-                d,
-                p,
-                ac,
-                nasa_token=nasa_token,
-                decompress_gz=decompress_gz,
-            ): (d, p, ac)
-            for (d, p, ac) in tasks
-        }
-        for fut in as_completed(futs):
-            done_cnt += 1
-            try:
-                rec = fut.result()
-            except Exception as exc:
-                d_f, p_f, ac_f = futs[fut]
-                cal_f = date_to_gnss_calendar(d_f)
-                rec = {
-                    "date": d_f.isoformat(),
-                    "gps_week": cal_f["gps_week"],
-                    "doy": cal_f["doy"],
-                    "product_type": p_f,
-                    "analysis_center": ac_f,
-                    "filename": "",
-                    "source_mirror": "",
-                    "source_url": "",
-                    "status": "failed",
-                    "size_kb": 0.0,
-                    "note": str(exc),
-                    "payload_bytes": None,
-                }
-            records.append(rec)
-            _prog(
-                f"Prenos {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
-                if lang == "sl"
-                else f"Downloading {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
-            )
+    shared_session = _make_pooled_session()
+    dir_cache: dict[str, str] = {}
+    dir_lock = threading.Lock()
 
-    if include_antex:
-        done_cnt += 1
-        _prog("Prenašam ANTEX (igs20.atx)..." if lang == "sl" else "Downloading ANTEX (igs20.atx)...")
-        records.append(_download_antex_igs20())
+    try:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {
+                pool.submit(
+                    _download_single_ephemeris_item,
+                    d,
+                    p,
+                    ac,
+                    nasa_token=nasa_token,
+                    decompress_gz=decompress_gz,
+                    timeout=DEFAULT_HTTP_TIMEOUT,
+                    session=shared_session,
+                    dir_cache=dir_cache,
+                    dir_lock=dir_lock,
+                ): (d, p, ac)
+                for (d, p, ac) in tasks
+            }
+            for fut in as_completed(futs):
+                done_cnt += 1
+                try:
+                    rec = fut.result()
+                except Exception as exc:
+                    d_f, p_f, ac_f = futs[fut]
+                    cal_f = date_to_gnss_calendar(d_f)
+                    rec = {
+                        "date": d_f.isoformat(),
+                        "gps_week": cal_f["gps_week"],
+                        "doy": cal_f["doy"],
+                        "product_type": p_f,
+                        "analysis_center": ac_f,
+                        "filename": "",
+                        "source_mirror": "",
+                        "source_url": "",
+                        "status": "failed",
+                        "size_kb": 0.0,
+                        "note": str(exc),
+                        "payload_bytes": None,
+                    }
+                records.append(rec)
+                _prog(
+                    f"Prenos {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
+                    if lang == "sl"
+                    else f"Downloading {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
+                )
+
+        if include_antex:
+            done_cnt += 1
+            _prog("Prenašam ANTEX (igs20.atx)..." if lang == "sl" else "Downloading ANTEX (igs20.atx)...")
+            records.append(_download_antex_igs20(timeout=DEFAULT_HTTP_TIMEOUT, session=shared_session))
+    finally:
+        shared_session.close()
 
     records.sort(key=lambda r: (str(r.get("date", "")), str(r.get("product_type", "")), str(r.get("analysis_center", ""))))
     zip_bytes, zip_filename = build_ephemerides_zip(records, start_date=start_date, end_date=end_date, lang=lang)
