@@ -60,6 +60,17 @@ from geodezija_crs import (
     is_low_ram_cloud,
     convert_from_wgs84_all,
 )
+from gnss_ephemerides import (
+    ANALYSIS_CENTERS as EPHEM_ANALYSIS_CENTERS,
+    EPHEMERIS_PRODUCT_SPECS,
+    EPHEMERIS_PRODUCTS,
+    MAX_BATCH_DAYS as EPHEM_MAX_BATCH_DAYS,
+    check_ephemeris_availability,
+    check_range_availability,
+    date_to_gnss_calendar,
+    download_gnss_ephemerides_batch,
+    get_active_nasa_earthdata_token,
+)
 from gnss_plan import (
     CONSTELLATIONS as GNSS_CONSTELLATIONS,
     build_gnss_field_report_txt,
@@ -243,6 +254,7 @@ VALID_TASKS: tuple[str, ...] = (
     "disaster_forest",
     "terrain_dem",
     "gnss_plan",
+    "gnss_ephemeris_download",
 )
 VALID_INDICES: tuple[str, ...] = (
     "NDVI",
@@ -1979,6 +1991,44 @@ def build_technical_summary(
                     f"local mask ~{photo_obs.get('estimated_local_mask_deg')}°, "
                     f"multipath {photo_obs.get('multipath_risk')}. {photo_obs.get('affected_sector_note', '')}"
                 )
+    elif task == "gnss_ephemeris_download":
+        er = result.get("ephemeris_result") or {}
+        s_d = er.get("start_date", "")
+        e_d = er.get("end_date", "")
+        prods_s = ", ".join(er.get("product_types") or [])
+        acs_s = ", ".join(er.get("analysis_centers") or [])
+        if lang == "sl":
+            lines.append(f"Prenos / preverjanje GNSS efemerid: {s_d} .. {e_d} ({er.get('calendar_span', '')})")
+            lines.append(f"Zahtevani produkti: {prods_s} | Analizni centri: {acs_s} | ANTEX (igs20.atx): {'Da' if er.get('include_antex') else 'Ne'}")
+            lines.append(
+                f"Zakasnitve objave: BRDC 2–4 h | Ultra-Rapid (ULT) 3–9 h | Rapid (RAP) 17–41 h | Final (FIN) 12–18 dni"
+            )
+            lines.append(
+                f"Preneseno v ZIP: {er.get('n_ok', 0)} / {er.get('n_total', 0)} | Še ni objavljeno: {er.get('n_unavailable', 0)}"
+            )
+            if er.get("unavailable_notes_sl"):
+                lines.append("Nedostopni produkti: " + "; ".join(er["unavailable_notes_sl"][:4]))
+            if er.get("available_alternatives"):
+                lines.append("Že dostopne hitrejše alternative: " + ", ".join(er["available_alternatives"]))
+            lines.append(
+                "Geodetska opomba: BRDC efemeride se nanašajo na fazni center antene (APC), precizne .SP3 pa na težišče satelita (CoM) — za primerjavo je potrebna kalibracija ANTEX (igs20.atx)."
+            )
+        else:
+            lines.append(f"GNSS Ephemerides Check / Download: {s_d} .. {e_d} ({er.get('calendar_span', '')})")
+            lines.append(f"Products: {prods_s} | Analysis Centers: {acs_s} | ANTEX (igs20.atx): {'Yes' if er.get('include_antex') else 'No'}")
+            lines.append(
+                "Publication Latencies: BRDC 2–4 h | Ultra-Rapid (ULT) 3–9 h | Rapid (RAP) 17–41 h | Final (FIN) 12–18 days"
+            )
+            lines.append(
+                f"Downloaded in ZIP: {er.get('n_ok', 0)} / {er.get('n_total', 0)} | Unavailable: {er.get('n_unavailable', 0)}"
+            )
+            if er.get("unavailable_notes_en"):
+                lines.append("Unavailable items: " + "; ".join(er["unavailable_notes_en"][:4]))
+            if er.get("available_alternatives"):
+                lines.append("Already-available faster tiers: " + ", ".join(er["available_alternatives"]))
+            lines.append(
+                "Geodetic note: Broadcast (BRDC) orbits refer to the satellite Antenna Phase Center (APC), whereas precise (.SP3) orbits refer to the Center of Mass (CoM) — ANTEX (igs20.atx) is required when comparing them."
+            )
     else:
         if lang == "sl":
             lines.append(f"Datum posnetka: {result.get('date_str', '')} ({result.get('tile', '')})")
@@ -2172,6 +2222,30 @@ def build_analysis_context_dict(
                 "strategy": strat,
                 "photo_obstruction": compact_photo,
                 "gnss_summary": g_sum,
+            }
+        )
+    elif kind == "gnss_ephemeris_download":
+        er = result.get("ephemeris_result") or {}
+        ctx.update(
+            {
+                "ephemeris_summary": {
+                    "start_date": er.get("start_date", ""),
+                    "end_date": er.get("end_date", ""),
+                    "calendar_span": er.get("calendar_span", ""),
+                    "product_types": list(er.get("product_types") or []),
+                    "analysis_centers": list(er.get("analysis_centers") or []),
+                    "include_antex": bool(er.get("include_antex", False)),
+                    "check_only": bool(er.get("check_only", False)),
+                    "n_ok": int(er.get("n_ok", 0)),
+                    "n_total": int(er.get("n_total", 0)),
+                    "n_unavailable": int(er.get("n_unavailable", 0)),
+                    "unavailable_notes_sl": list(er.get("unavailable_notes_sl") or [])[:6],
+                    "unavailable_notes_en": list(er.get("unavailable_notes_en") or [])[:6],
+                    "available_alternatives": list(er.get("available_alternatives") or []),
+                    "mirrors_used": list(er.get("mirrors_used") or []),
+                    "apc_com_note_sl": "BRDC efemeride se nanašajo na fazni center antene (APC), precizne .SP3 pa na težišče satelita (CoM), zato je za njihovo primerjavo potrebna datoteka ANTEX (igs20.atx).",
+                    "apc_com_note_en": "Broadcast (BRDC) orbits refer to the satellite Antenna Phase Center (APC), whereas precise (.SP3) orbits refer to the Center of Mass (CoM), so ANTEX (igs20.atx) is required for orbit comparison.",
+                }
             }
         )
     elif kind in ("time_series", "time_series_and_comparison") and isinstance(result.get("ts_df"), pd.DataFrame):
@@ -2995,16 +3069,23 @@ def execute_ai_plan(
         if progress_cb is not None:
             progress_cb(pct, msg)
 
-    _prog(0.08, f"Geokodiram lokacijo: {plan['place_name']}..." if lang == "sl" else f"Geocoding location: {plan['place_name']}...")
-    lat, lon, resolved_label = resolve_plan_coordinates(plan, geocode_fn=geocode_fn, lang=lang)
-
-    # Always enforce exact local metric projection: EPSG:3794 in Slovenia, local auto-UTM globally!
-    target_epsg = resolve_ai_metric_crs(lat, lon)
-    bbox_4326, bbox_3794 = bbox_from_point_wgs84(lat, lon, float(plan["radius_m"]))
-    task = plan["task_type"]
-    sensor = plan["sensor"]
-    res_m = int(plan["resolution_m"])
-    epsg_num = str(target_epsg).split(":")[-1]
+    task = str(plan.get("task_type") or plan.get("action") or "spectral_index")
+    if task == "gnss_ephemeris_download":
+        lat, lon, resolved_label = 46.0569, 14.5058, "GNSS"
+        target_epsg = CRS_D96TM
+        bbox_4326, bbox_3794 = [14.5, 46.0, 14.51, 46.06], [460000.0, 100000.0, 461000.0, 101000.0]
+        sensor = "GNSS"
+        res_m = 10
+        epsg_num = "3794"
+    else:
+        _prog(0.08, f"Geokodiram lokacijo: {plan['place_name']}..." if lang == "sl" else f"Geocoding location: {plan['place_name']}...")
+        lat, lon, resolved_label = resolve_plan_coordinates(plan, geocode_fn=geocode_fn, lang=lang)
+        # Always enforce exact local metric projection: EPSG:3794 in Slovenia, local auto-UTM globally!
+        target_epsg = resolve_ai_metric_crs(lat, lon)
+        bbox_4326, bbox_3794 = bbox_from_point_wgs84(lat, lon, float(plan["radius_m"]))
+        sensor = plan["sensor"]
+        res_m = int(plan["resolution_m"])
+        epsg_num = str(target_epsg).split(":")[-1]
 
     base_out: dict[str, Any] = {
         "plan": {**plan, "lat": lat, "lon": lon, "target_epsg": target_epsg},
@@ -3145,6 +3226,157 @@ def execute_ai_plan(
                 "csv_filename": csv_fname,
                 "txt_bytes": txt_bytes,
                 "txt_filename": txt_fname,
+            }
+        )
+        base_out["technical_summary"] = build_technical_summary(plan, base_out, lang=lang)
+        base_out["analysis_context"] = build_analysis_context_dict(plan, base_out)
+        _prog(1.0, "Zaključeno." if lang == "sl" else "Complete.")
+        return base_out
+
+    # --- B2. Multi-Day GNSS Ephemerides Availability Checker & Batch Downloader ---
+    if task == "gnss_ephemeris_download":
+        raw_sd = str(plan.get("start_date") or "").strip()
+        raw_ed = str(plan.get("end_date") or raw_sd).strip()
+        try:
+            sd_dt = datetime.strptime(raw_sd, "%Y-%m-%d").date()
+        except Exception:
+            sd_dt = date.today() - timedelta(days=1)
+        try:
+            ed_dt = datetime.strptime(raw_ed, "%Y-%m-%d").date()
+        except Exception:
+            ed_dt = sd_dt
+        if ed_dt < sd_dt:
+            sd_dt, ed_dt = ed_dt, sd_dt
+        clamped_note = ""
+        if (ed_dt - sd_dt).days + 1 > EPHEM_MAX_BATCH_DAYS:
+            ed_dt = sd_dt + timedelta(days=EPHEM_MAX_BATCH_DAYS - 1)
+            clamped_note = (
+                f"Obdobje je bilo omejeno na prvih {EPHEM_MAX_BATCH_DAYS} dni ({sd_dt.isoformat()} .. {ed_dt.isoformat()})."
+                if lang == "sl"
+                else f"Date range was clamped to the first {EPHEM_MAX_BATCH_DAYS} days ({sd_dt.isoformat()} .. {ed_dt.isoformat()})."
+            )
+
+        sel_prods = [str(p).upper() for p in (plan.get("product_types") or ["BRDC", "RAP", "FIN"]) if str(p).upper() in EPHEMERIS_PRODUCTS] or ["BRDC", "RAP", "FIN"]
+        sel_acs = [str(a).upper() for a in (plan.get("analysis_centers") or ["CODE", "ESOC", "IGS"]) if str(a).upper() in EPHEM_ANALYSIS_CENTERS] or ["CODE", "ESOC", "IGS"]
+        inc_antex = bool(plan.get("include_antex", False))
+        decomp_gz = bool(plan.get("decompress_gz", True))
+        check_only = bool(plan.get("check_only", False))
+        nasa_tok, _ = get_active_nasa_earthdata_token(plan.get("nasa_token"))
+
+        _prog(0.15, "Preverjam GNSS koledar in roke objave efemerid..." if lang == "sl" else "Checking GNSS calendar and ephemeris publication latencies...")
+        n_days = (ed_dt - sd_dt).days + 1
+        dates_list = [sd_dt + timedelta(days=i) for i in range(n_days)]
+        cal_s = date_to_gnss_calendar(sd_dt)
+        cal_e = date_to_gnss_calendar(ed_dt)
+        cal_span = (
+            f"GPS W{cal_s['gps_week_str']} / DOY {cal_s['doy_str']}"
+            if sd_dt == ed_dt
+            else f"GPS W{cal_s['gps_week_str']}–W{cal_e['gps_week_str']} / DOY {cal_s['doy_str']}–{cal_e['doy_str']}"
+        )
+
+        # Always check availability first for every (date, product_type)
+        avail_rows: list[dict[str, Any]] = []
+        available_prods_set: set[str] = set()
+        unavailable_notes_sl: list[str] = []
+        unavailable_notes_en: list[str] = []
+        avail_dates_for_dl: list[date] = []
+
+        for d_cur in dates_list:
+            cal_c = date_to_gnss_calendar(d_cur)
+            for pt in sel_prods:
+                av = check_ephemeris_availability(d_cur, pt)
+                sp = EPHEMERIS_PRODUCT_SPECS[pt]
+                avail_rows.append(
+                    {
+                        "date": d_cur.isoformat(),
+                        "gps_week": cal_c["gps_week"],
+                        "doy": cal_c["doy"],
+                        "product_type": pt,
+                        "latency_sl": sp["latency_label_sl"],
+                        "latency_en": sp["latency_label_en"],
+                        "status": av["status"],
+                        "emoji": av["emoji"],
+                        "status_label_sl": av["status_label_sl"],
+                        "status_label_en": av["status_label_en"],
+                        "expected_release_date": av["expected_release_date"],
+                        "days_remaining": av["days_remaining"],
+                        "message_sl": av["message_sl"],
+                        "message_en": av["message_en"],
+                    }
+                )
+                if av["status"] in ("available", "pending"):
+                    available_prods_set.add(pt)
+                    if d_cur not in avail_dates_for_dl:
+                        avail_dates_for_dl.append(d_cur)
+                else:
+                    unavailable_notes_sl.append(av["message_sl"])
+                    unavailable_notes_en.append(av["message_en"])
+
+        # Recommend already-available faster tiers if any requested product is unavailable
+        available_alternatives: list[str] = []
+        if unavailable_notes_sl:
+            for alt_pt in ("BRDC", "ULT", "RAP"):
+                if any(check_ephemeris_availability(d_c, alt_pt)["status"] == "available" for d_c in dates_list):
+                    available_alternatives.append(alt_pt)
+
+        dl_records: list[dict[str, Any]] = []
+        zip_bytes: bytes | None = None
+        zip_filename: str = ""
+        n_ok = 0
+        n_total = len(avail_rows)
+        n_unavail = sum(1 for r in avail_rows if r["status"] == "unavailable")
+        mirrors_used: list[str] = []
+
+        if (not check_only) and (available_prods_set or inc_antex):
+            dl_prods = [p for p in sel_prods if p in available_prods_set]
+            if dl_prods or inc_antex:
+                dl_sd = min(avail_dates_for_dl) if avail_dates_for_dl else sd_dt
+                dl_ed = max(avail_dates_for_dl) if avail_dates_for_dl else ed_dt
+                dl_out = download_gnss_ephemerides_batch(
+                    start_date=dl_sd,
+                    end_date=dl_ed,
+                    product_types=dl_prods or ["BRDC"],
+                    analysis_centers=sel_acs,
+                    include_antex=inc_antex,
+                    decompress_gz=decomp_gz,
+                    nasa_token=nasa_tok,
+                    lang=lang,
+                    progress_cb=lambda f, m: _prog(0.25 + 0.70 * f, m),
+                )
+                dl_records = list(dl_out.get("records") or [])
+                zip_bytes = dl_out.get("zip_bytes")
+                zip_filename = str(dl_out.get("zip_filename") or "")
+                n_ok = int(dl_out.get("n_ok", 0))
+                n_total = int(dl_out.get("n_total", len(dl_records)))
+                mirrors_used = sorted({str(r.get("source_mirror")) for r in dl_records if r.get("source_mirror")})
+
+        ephem_res = {
+            "start_date": sd_dt.isoformat(),
+            "end_date": ed_dt.isoformat(),
+            "calendar_span": cal_span,
+            "product_types": sel_prods,
+            "analysis_centers": sel_acs,
+            "include_antex": inc_antex,
+            "decompress_gz": decomp_gz,
+            "check_only": check_only,
+            "clamped_note": clamped_note,
+            "availability_rows": avail_rows,
+            "downloaded_rows": dl_records,
+            "zip_bytes": zip_bytes,
+            "zip_filename": zip_filename,
+            "n_ok": n_ok,
+            "n_total": n_total,
+            "n_unavailable": n_unavail,
+            "unavailable_notes_sl": unavailable_notes_sl,
+            "unavailable_notes_en": unavailable_notes_en,
+            "available_alternatives": available_alternatives,
+            "mirrors_used": mirrors_used,
+        }
+        base_out.update(
+            {
+                "kind": "gnss_ephemeris_download",
+                "ephemeris_result": ephem_res,
+                "engine": "igs_ephem",
             }
         )
         base_out["technical_summary"] = build_technical_summary(plan, base_out, lang=lang)
@@ -4738,8 +4970,28 @@ def _route_user_message_local(
     lang: str = "sl",
     has_photo: bool = False,
 ) -> dict[str, Any]:
-    """Deterministic offline intent router separating 'gnss_planning', 'generate_map', 'run_analysis', 'ask_clarification', and 'chat_qa'."""
+    """Deterministic offline intent router separating 'gnss_ephemeris_download', 'gnss_planning', 'generate_map', 'run_analysis', 'ask_clarification', and 'chat_qa'."""
     raw_msg = str(message or "").strip()
+    if _is_gnss_ephemeris_query(raw_msg):
+        ep_plan = extract_gnss_ephemeris_params(raw_msg)
+        ep_plan["user_query"] = raw_msg
+        return {
+            "action": "gnss_ephemeris_download",
+            "intent": "gnss_ephemeris_download",
+            "plan": ep_plan,
+            "fusion_mode": FUSION_SINGLE,
+            "sensors": list(ep_plan["product_types"]),
+            "fusion_rationale": "",
+            "layout_overrides": None,
+            "target_layer": "latest_ai",
+            "reset_layout": False,
+            "clarification_question": None,
+            "engine": "local",
+            "gemini_model": None,
+            "fallback_note_sl": "",
+            "fallback_note_en": "",
+        }
+
     raw_norm = _normalize_ascii(raw_msg)
     raw_is_pure_qa = (
         (any(p in raw_norm for p in _QA_PATTERNS) or raw_norm.endswith("?"))
@@ -4975,6 +5227,198 @@ def _route_user_message_local(
         "gemini_model": None,
         "fallback_note_sl": "",
         "fallback_note_en": "",
+    }
+
+
+_GNSS_EPHEM_STRONG_CUES: tuple[str, ...] = (
+    "efemerid",
+    "ephemeri",
+    "sp3",
+    "rinex",
+    "brdc",
+    "broadcast",
+    "ultra-rapid",
+    "ultrarapid",
+    "finalne",
+    "finaln",
+    "precizn",
+    "cddis",
+    "esoc",
+    "antex",
+    "igs20",
+    ".atx",
+    "pgsat",
+)
+
+_SL_MONTH_MAP: dict[str, int] = {
+    "januar": 1, "jan": 1, "februar": 2, "feb": 2, "marec": 3, "marc": 3, "mar": 3,
+    "april": 4, "apr": 4, "maj": 5, "may": 5, "junij": 6, "jun": 6,
+    "julij": 7, "jul": 7, "avgust": 8, "avg": 8, "aug": 8,
+    "september": 9, "septembr": 9, "sep": 9, "oktober": 10, "oktobr": 10, "okt": 10, "oct": 10,
+    "november": 11, "novembr": 11, "nov": 11, "december": 12, "decembr": 12, "dec": 12,
+}
+
+
+def _is_gnss_ephemeris_query(message: str) -> bool:
+    """Detect Slovenian/English GNSS ephemeris download or publication latency/availability queries."""
+    norm = _normalize_ascii(message)
+    has_ephem_cue = any(c in norm for c in _GNSS_EPHEM_STRONG_CUES)
+    if not has_ephem_cue:
+        return False
+    # Exclude pure skyplot/DOP/RTK survey mission planning unless user explicitly asks to download/check ephemerides
+    is_dl_or_avail = any(
+        k in norm
+        for k in (
+            "prenesi", "prenos", "pridobi", "download", "fetch", "get ",
+            "na voljo", "objav", "zakasnit", "latency", "available", "razpolozljiv",
+            "preveri", "check ", "sp3", "rinex", "brdc", "antex", "cddis", "esoc", "code",
+            "finaln", "rapid", "ultra",
+        )
+    )
+    if is_dl_or_avail:
+        return True
+    return False
+
+
+def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
+    """Parse start_date, end_date, product_types, analysis_centers, include_antex, decompress_gz, and check_only."""
+    norm = _normalize_ascii(message)
+    today = date.today()
+    start_d: date | None = None
+    end_d: date | None = None
+
+    # 1. Explicit ISO dates: YYYY-MM-DD
+    iso_hits = re.findall(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", message)
+    parsed_dates: list[date] = []
+    for y_s, m_s, d_s in iso_hits:
+        try:
+            parsed_dates.append(date(int(y_s), int(m_s), int(d_s)))
+        except ValueError:
+            pass
+
+    # 2. Explicit EU dotted dates: DD. MM. YYYY or DD.MM.YYYY
+    if not parsed_dates:
+        eu_hits = re.findall(r"\b(\d{1,2})\.\s*(\d{1,2})\.\s*(20\d{2})\b", message)
+        for d_s, m_s, y_s in eu_hits:
+            try:
+                parsed_dates.append(date(int(y_s), int(m_s), int(d_s)))
+            except ValueError:
+                pass
+
+    # 3. Slovenian / English month-name range: "od 10. do 14. novembra 2026"
+    if not parsed_dates:
+        m_rng = re.search(
+            r"(?:od|from)?\s*(\d{1,2})\.?\s*(?:do|to|-|–)\s*(\d{1,2})\.?\s+([a-z]+)\s+(20\d{2})",
+            norm,
+        )
+        if m_rng:
+            mon = next((v for k, v in _SL_MONTH_MAP.items() if m_rng.group(3).startswith(k)), None)
+            if mon:
+                try:
+                    parsed_dates.append(date(int(m_rng.group(4)), mon, int(m_rng.group(1))))
+                    parsed_dates.append(date(int(m_rng.group(4)), mon, int(m_rng.group(2))))
+                except ValueError:
+                    pass
+    if not parsed_dates:
+        m_sgl = re.search(r"\b(\d{1,2})\.?\s+([a-z]+)\s+(20\d{2})\b", norm)
+        if m_sgl:
+            mon = next((v for k, v in _SL_MONTH_MAP.items() if m_sgl.group(2).startswith(k)), None)
+            if mon:
+                try:
+                    parsed_dates.append(date(int(m_sgl.group(3)), mon, int(m_sgl.group(1))))
+                except ValueError:
+                    pass
+
+    if len(parsed_dates) >= 2:
+        start_d, end_d = min(parsed_dates), max(parsed_dates)
+    elif len(parsed_dates) == 1:
+        start_d = end_d = parsed_dates[0]
+    else:
+        # 4. Relative dates: včeraj, pred N dnevi, zadnjih N dni, pred enim mesecem
+        m_last = re.search(r"(?:zadnjih|last)\s+(\d{1,2})\s+(?:dni|days)", norm)
+        m_ago = re.search(r"(?:pred|ago)\s+(\d{1,2})\s+(?:dnevi|dni|days)", norm)
+        if m_last:
+            n_d = max(1, min(31, int(m_last.group(1))))
+            end_d = today - timedelta(days=1)
+            start_d = end_d - timedelta(days=n_d - 1)
+        elif m_ago:
+            n_d = max(1, min(365, int(m_ago.group(1))))
+            start_d = end_d = today - timedelta(days=n_d)
+        elif "vceraj" in norm or "yesterday" in norm:
+            start_d = end_d = today - timedelta(days=1)
+        elif "pred enim mesecem" in norm or "pred mesecem" in norm or "month ago" in norm:
+            start_d = end_d = today - timedelta(days=30)
+        elif "danes" in norm or "today" in norm:
+            start_d = end_d = today
+        else:
+            start_d = end_d = today - timedelta(days=2)
+
+    if (end_d - start_d).days + 1 > EPHEM_MAX_BATCH_DAYS:
+        end_d = start_d + timedelta(days=EPHEM_MAX_BATCH_DAYS - 1)
+
+    # Product types
+    prods: list[str] = []
+    if "vse vrste precizn" in norm or "all precise" in norm:
+        prods.extend(["ULT", "RAP", "FIN"])
+    elif any(k in norm for k in ("vse vrste", "vse efemerid", "all ephemer", "all types")):
+        prods.extend(["BRDC", "ULT", "RAP", "FIN"])
+
+    if any(k in norm for k in ("brdc", "broadcast", "rinex", "s satelita", "oddane")):
+        if "BRDC" not in prods:
+            prods.append("BRDC")
+    if any(k in norm for k in ("ultra-rapid", "ultrarapid", "ultra rapid", " ult")):
+        if "ULT" not in prods:
+            prods.append("ULT")
+    if any(k in norm for k in ("rapid", " rap")) and not (
+        "ultra-rapid" in norm and " rapid" not in norm.replace("ultra-rapid", "")
+    ):
+        if "RAP" not in prods:
+            prods.append("RAP")
+    if any(k in norm for k in ("finaln", "final", " fin")):
+        if "FIN" not in prods:
+            prods.append("FIN")
+
+    if not prods:
+        prods = ["BRDC", "RAP", "FIN"]
+    # Keep canonical order
+    prods = [p for p in EPHEMERIS_PRODUCTS if p in prods]
+
+    # Analysis Centers
+    acs: list[str] = []
+    if "code" in norm or "aiub" in norm:
+        acs.append("CODE")
+    if "esoc" in norm or "esa" in norm:
+        acs.append("ESOC")
+    if "igs" in norm or "cddis" in norm:
+        acs.append("IGS")
+    if "gfz" in norm:
+        acs.append("GFZ")
+    if not acs or any(k in norm for k in ("tri centr", "3 centr", "3 igs", "three center")):
+        for d_ac in ("CODE", "ESOC", "IGS"):
+            if d_ac not in acs:
+                acs.append(d_ac)
+
+    include_antex = any(k in norm for k in ("antex", "igs20.atx", ".atx", "kalibracij", "vaja 5"))
+    has_dl_verb = any(k in norm for k in ("prenesi", "prenos", "pridobi", "download", "fetch", "pripravi zip", "paket"))
+    has_check_cue = any(k in norm for k in ("ali so", "ze na voljo", "po koliko dneh", "kdaj bodo", "objavijo", "available yet", "latency", "preveri"))
+    check_only = bool(has_check_cue and not has_dl_verb)
+
+    return {
+        "task_type": "gnss_ephemeris_download",
+        "action": "gnss_ephemeris_download",
+        "place_name": "GNSS",
+        "sensor": "GNSS (IGS / CODE / ESOC)",
+        "resolution_m": 10,
+        "radius_m": 1000,
+        "index_name": "GNSS",
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+        "event_date": start_d.isoformat(),
+        "product_types": prods,
+        "analysis_centers": acs,
+        "include_antex": include_antex,
+        "decompress_gz": True,
+        "check_only": check_only,
     }
 
 
@@ -5268,7 +5712,15 @@ def route_user_message(
     lang: str = "sl",
     has_photo: bool = False,
 ) -> dict[str, Any]:
-    """Route a user chat message into ``'gnss_planning'``, ``'run_analysis'``, ``'generate_map'``, ``'ask_clarification'``, or ``'chat_qa'``."""
+    """Route a user chat message into ``'gnss_ephemeris_download'``, ``'gnss_planning'``, ``'run_analysis'``, ``'generate_map'``, ``'ask_clarification'``, or ``'chat_qa'``."""
+    if _is_gnss_ephemeris_query(message):
+        return _route_user_message_local(
+            message,
+            chat_history=chat_history,
+            last_context=last_context,
+            lang=lang,
+            has_photo=has_photo,
+        )
     gee_active = is_gee_ready()
     cont_msg_hit = _detect_continental_polar_region(message)
     is_gnss_direct = _is_gnss_planning_query(message, has_photo=has_photo)
@@ -5569,6 +6021,51 @@ def _generate_local_conversational_reply(
                 f"### Terrain Analysis (Copernicus DEM 30 m) — **{place}**\n\n"
                 f"- **Elevation:** min `{ds.get('min_h', 0):.1f} m`, mean `{ds.get('mean_h', 0):.1f} m`, max `{ds.get('max_h', 0):.1f} m` (relief `{ds.get('relief_diff_m', 0):.1f} m`).\n"
                 f"- **Slope:** mean `{ds.get('mean_slope_deg', 0):.2f}°`, max `{ds.get('max_slope_deg', 0):.2f}°` | Steep >20°: **{ds.get('steep_20_ha', 0):,.2f} ha** ({ds.get('steep_20_pct', 0):.1f}%)."
+            )
+
+        if kind == "gnss_ephemeris_download":
+            es = analysis_context.get("ephemeris_summary") or {}
+            s_d = es.get("start_date", "")
+            e_d = es.get("end_date", "")
+            span = es.get("calendar_span", "")
+            prods_s = ", ".join(es.get("product_types") or [])
+            acs_s = ", ".join(es.get("analysis_centers") or [])
+            unav_sl = es.get("unavailable_notes_sl") or []
+            unav_en = es.get("unavailable_notes_en") or []
+            alts = ", ".join(es.get("available_alternatives") or [])
+            if lang == "sl":
+                unav_block = ("\n- **Še ni objavljeno:** " + " ".join(unav_sl[:3])) if unav_sl else ""
+                alt_block = (f"\n- **Že na voljo (hitrejše alternative):** **{alts}**") if alts else ""
+                dl_line = (
+                    f"- **Preverjanje razpoložljivosti:** izbrani produkti **{prods_s}** ({acs_s}) za obdobje `{s_d}` – `{e_d}` (`{span}`)."
+                    if es.get("check_only")
+                    else f"- **Preneseno v ZIP paket spodaj:** **{es.get('n_ok', 0)} / {es.get('n_total', 0)}** datotek ({prods_s}; centri: {acs_s}; ANTEX: {'da' if es.get('include_antex') else 'ne'})."
+                )
+                return (
+                    f"### 📥 GNSS Efemeride — `{s_d}` .. `{e_d}` (`{span}`)\n\n"
+                    f"**Standardni roki objave GNSS efemerid (IGS / CODE / ESOC):**\n"
+                    f"- **BRDC (RINEX v3.xx):** 2–4 ure po koncu dneva (~1,0–1,5 m)\n"
+                    f"- **Ultra-Rapid (ULT .sp3):** 3–9 ur (48-urni lok, ~3–5 cm opazovano)\n"
+                    f"- **Rapid (RAP .sp3):** 17–41 ur (~2,5 cm)\n"
+                    f"- **Final (FIN .sp3):** 12–18 dni po izmeri (~1,5–2,0 cm — najvišja geodetska kakovost)\n\n"
+                    f"**Povzetek za izbrano obdobje:**\n"
+                    f"{dl_line}{unav_block}{alt_block}\n\n"
+                    f"ℹ️ *Geodetska opomba:* S satelita oddane efemeride (**BRDC**) se nanašajo na **fazni center antene satelita (APC)**, "
+                    f"precizne efemeride (**.SP3**) pa na **težišče satelita (CoM)** — za primerjavo med njimi je potrebna datoteka **ANTEX (`igs20.atx`)**."
+                )
+            unav_block_e = ("\n- **Not yet published:** " + " ".join(unav_en[:3])) if unav_en else ""
+            alt_block_e = (f"\n- **Already available faster tiers:** **{alts}**") if alts else ""
+            dl_line_e = (
+                f"- **Availability check:** products **{prods_s}** ({acs_s}) for `{s_d}` – `{e_d}` (`{span}`)."
+                if es.get("check_only")
+                else f"- **Downloaded in ZIP below:** **{es.get('n_ok', 0)} / {es.get('n_total', 0)}** files ({prods_s}; centers: {acs_s}; ANTEX: {'yes' if es.get('include_antex') else 'no'})."
+            )
+            return (
+                f"### 📥 GNSS Ephemerides — `{s_d}` .. `{e_d}` (`{span}`)\n\n"
+                f"**Standard Publication Latencies (IGS / CODE / ESOC):**\n"
+                f"- **BRDC (RINEX v3.xx):** 2–4 h (~1.0–1.5 m) | **ULT:** 3–9 h (~3–5 cm) | **RAP:** 17–41 h (~2.5 cm) | **FIN:** 12–18 days (~1.5–2.0 cm)\n\n"
+                f"{dl_line_e}{unav_block_e}{alt_block_e}\n\n"
+                f"ℹ️ *Geodetic note:* Broadcast (**BRDC**) orbits refer to the satellite **Antenna Phase Center (APC)**, while precise (**.SP3**) orbits refer to the **Center of Mass (CoM)** — **ANTEX (`igs20.atx`)** is required when comparing them."
             )
 
         if kind == "gnss_plan":
@@ -6119,6 +6616,21 @@ def build_replay_spec(
     resolved_season = str(plan.get("target_season") or _resolve_ai_target_season(plan))
 
     task_raw = str(plan.get("task_type") or ai_out.get("kind") or "spectral_index").strip().lower()
+    if task_raw == "gnss_ephemeris_download":
+        er = ai_out.get("ephemeris_result") or {}
+        return {
+            "version": 1,
+            "action": "gnss_ephemeris_download",
+            "start_date": str(er.get("start_date") or plan.get("start_date") or ""),
+            "end_date": str(er.get("end_date") or plan.get("end_date") or ""),
+            "product_types": list(er.get("product_types") or plan.get("product_types") or ["BRDC", "RAP", "FIN"]),
+            "analysis_centers": list(er.get("analysis_centers") or plan.get("analysis_centers") or ["CODE", "ESOC", "IGS"]),
+            "include_antex": bool(er.get("include_antex", plan.get("include_antex", False))),
+            "decompress_gz": bool(er.get("decompress_gz", plan.get("decompress_gz", True))),
+            "check_only": False,
+            "engine": "igs_ephem",
+            "user_prompt": str(user_prompt or plan.get("user_query") or ""),
+        }
     if task_raw in ("gnss_plan", "gnss_planning"):
         g_res = ai_out.get("gnss_result") or {}
         p_obs = g_res.get("photo_obstruction") or plan.get("photo_obstruction")
@@ -6225,6 +6737,29 @@ def reconstruct_plan_without_llm(
     """
     # --- Priority 1: Exact saved replay_spec ---
     spec = assistant_msg.get("replay_spec")
+    if isinstance(spec, dict) and str(spec.get("action") or "").strip().lower() == "gnss_ephemeris_download":
+        sd_s = str(spec.get("start_date") or (date.today() - timedelta(days=2)).isoformat())
+        ed_s = str(spec.get("end_date") or sd_s)
+        return {
+            "task_type": "gnss_ephemeris_download",
+            "action": "gnss_ephemeris_download",
+            "place_name": "GNSS",
+            "sensor": "GNSS (IGS / CODE / ESOC)",
+            "resolution_m": 10,
+            "radius_m": 1000,
+            "index_name": "GNSS",
+            "start_date": sd_s,
+            "end_date": ed_s,
+            "event_date": sd_s,
+            "product_types": list(spec.get("product_types") or ["BRDC", "RAP", "FIN"]),
+            "analysis_centers": list(spec.get("analysis_centers") or ["CODE", "ESOC", "IGS"]),
+            "include_antex": bool(spec.get("include_antex", False)),
+            "decompress_gz": bool(spec.get("decompress_gz", True)),
+            "check_only": False,
+            "engine": "igs_ephem",
+            "user_query": str(user_prompt or spec.get("user_prompt") or ""),
+            "user_prompt": str(user_prompt or spec.get("user_prompt") or ""),
+        }
     if isinstance(spec, dict) and spec.get("lat") is not None and spec.get("lon") is not None:
         lat_v = float(spec["lat"])
         lon_v = float(spec["lon"])

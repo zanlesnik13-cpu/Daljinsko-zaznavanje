@@ -7741,8 +7741,12 @@ def _render_ai_chat_turn(
                         with rc_txt:
                             st.caption(t("ai_replay_saved_note", lang=lang))
                         with rc_btn:
+                            _is_ephem_replay = (
+                                str(asst_msg.get("action") or "") == "gnss_ephemeris_download"
+                                or str((asst_msg.get("replay_spec") or {}).get("action") or "") == "gnss_ephemeris_download"
+                            )
                             replay_clicked = st.button(
-                                t("ai_replay_btn", lang=lang),
+                                t("ai_ephem_replay_btn", lang=lang) if _is_ephem_replay else t("ai_replay_btn", lang=lang),
                                 type="primary",
                                 width="stretch",
                                 key=f"ai_replay_no_llm_{thread_id}_{t_idx}",
@@ -8920,6 +8924,126 @@ def _render_ai_chat_analysis_fragment(
                     width="stretch",
                     key=f"ai_gnss_dl_txt_{result_id}",
                 )
+
+    elif ai_kind_show == "gnss_ephemeris_download":
+        er = ai_res_show.get("ephemeris_result") or {}
+        s_d = str(er.get("start_date") or "")
+        e_d = str(er.get("end_date") or s_d)
+        cal_span = str(er.get("calendar_span") or "")
+        n_ok = int(er.get("n_ok", 0))
+        n_tot = int(er.get("n_total", 0))
+        n_unav = int(er.get("n_unavailable", 0))
+        acs_lbl = " · ".join(er.get("analysis_centers") or []) or "—"
+        antex_lbl = ("✅ Vključen" if lang == "sl" else "✅ Included") if er.get("include_antex") else "—"
+        if n_unav == 0:
+            av_badge = "🟢 Na voljo" if lang == "sl" else "🟢 Available"
+        elif n_ok > 0 or n_unav < len(er.get("availability_rows") or []):
+            av_badge = "🟡 Delno" if lang == "sl" else "🟡 Partial"
+        else:
+            av_badge = "🔴 Še ni objavljeno" if lang == "sl" else "🔴 Not published"
+
+        period_txt = s_d if s_d == e_d else f"{s_d} .. {e_d}"
+        st.markdown(
+            f'<div class="dz-kpi-grid" style="margin:6px 0 10px 0;">'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Obdobje" if lang == "sl" else "Period"}</div>'
+            f'<div class="dz-kpi-val" style="font-size:13.5px;">{html.escape(period_txt)}</div>'
+            f'<div style="font-size:10.5px;color:#475569;">{html.escape(cal_span)}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Prenesene datoteke" if lang == "sl" else "Downloaded Files"}</div>'
+            f'<div class="dz-kpi-val">{n_ok} / {n_tot}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Razpoložljivost" if lang == "sl" else "Availability"}</div>'
+            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(av_badge)}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Analizni centri" if lang == "sl" else "Analysis Centers"}</div>'
+            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(acs_lbl)}</div></div>'
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">ANTEX (igs20.atx)</div>'
+            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(antex_lbl)}</div></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        # Build unified Availability & Download Summary Table
+        dl_rows = list(er.get("downloaded_rows") or [])
+        av_rows = list(er.get("availability_rows") or [])
+        tbl_rows: list[dict[str, Any]] = []
+        if dl_rows:
+            av_lookup = {(r["date"], r["product_type"]): r for r in av_rows}
+            for r in dl_rows:
+                av_m = av_lookup.get((r["date"], r["product_type"])) or {}
+                lat_txt = (
+                    av_m.get("latency_en" if lang == "en" else "latency_sl")
+                    or EPHEMERIS_PRODUCT_SPECS.get(r["product_type"], {}).get("latency_label_en" if lang == "en" else "latency_label_sl", "—")
+                )
+                tbl_rows.append(
+                    {
+                        ("Datum" if lang == "sl" else "Date"): r["date"],
+                        "GPS W / DOY": f"{r['gps_week']} / {r['doy']:03d}" if r.get("gps_week") else "IGS20",
+                        ("Produkt" if lang == "sl" else "Product"): r["product_type"],
+                        ("Center" if lang == "sl" else "Center"): r["analysis_center"],
+                        ("Zakasnitev" if lang == "sl" else "Latency"): lat_txt,
+                        ("Razpoložljivost" if lang == "sl" else "Status"): (
+                            "🟢 Preneseno" if r["status"] == "ok" else ("🔴 Še ni objavljeno" if r["status"] == "unavailable" else "⚠️ Ni najdeno")
+                        )
+                        if lang == "sl"
+                        else (
+                            "🟢 Downloaded" if r["status"] == "ok" else ("🔴 Unavailable" if r["status"] == "unavailable" else "⚠️ Not found")
+                        ),
+                        ("Datoteka / Predvidena objava" if lang == "sl" else "File / Expected Release"): r.get("filename") or av_m.get("expected_release_date") or "—",
+                        ("Vir" if lang == "sl" else "Source"): r.get("source_mirror") or "—",
+                    }
+                )
+        for av_r in av_rows:
+            if (not dl_rows) or av_r["status"] == "unavailable":
+                tbl_rows.append(
+                    {
+                        ("Datum" if lang == "sl" else "Date"): av_r["date"],
+                        "GPS W / DOY": f"{av_r['gps_week']} / {av_r['doy']:03d}",
+                        ("Produkt" if lang == "sl" else "Product"): av_r["product_type"],
+                        ("Center" if lang == "sl" else "Center"): "IGS/BKG" if av_r["product_type"] == "BRDC" else acs_lbl,
+                        ("Zakasnitev" if lang == "sl" else "Latency"): av_r["latency_en" if lang == "en" else "latency_sl"],
+                        ("Razpoložljivost" if lang == "sl" else "Status"): f"{av_r['emoji']} {av_r['status_label_en' if lang == 'en' else 'status_label_sl']}",
+                        ("Datoteka / Predvidena objava" if lang == "sl" else "File / Expected Release"): av_r.get("expected_release_date") or "—",
+                        ("Vir" if lang == "sl" else "Source"): "—",
+                    }
+                )
+        if tbl_rows:
+            st.dataframe(pd.DataFrame(tbl_rows), hide_index=True, width="stretch")
+
+        ep_c1, ep_c2 = st.columns(2)
+        with ep_c1:
+            zip_b = er.get("zip_bytes")
+            if isinstance(zip_b, (bytes, bytearray)) and len(zip_b) > 0:
+                st.download_button(
+                    label=(
+                        f"💾 Prenesi ZIP paket efemerid ({n_ok} datotek)"
+                        if lang == "sl"
+                        else f"💾 Download Ephemerides ZIP ({n_ok} files)"
+                    ),
+                    data=bytes(zip_b),
+                    file_name=str(er.get("zip_filename") or f"GNSS_Efemeride_{s_d}.zip"),
+                    mime="application/zip",
+                    type="primary",
+                    width="stretch",
+                    key=f"ai_ephem_dl_zip_{result_id}",
+                )
+        with ep_c2:
+            if st.button(
+                t("ai_ephem_open_ws5_btn"),
+                type="secondary",
+                width="stretch",
+                key=f"ai_ephem_open_ws5_{result_id}",
+            ):
+                pw_ep = dict(st.session_state.get("_pending_widget_state") or {})
+                try:
+                    pw_ep["ws5_ephem_start_date"] = datetime.strptime(s_d, "%Y-%m-%d").date()
+                    pw_ep["ws5_ephem_end_date"] = datetime.strptime(e_d, "%Y-%m-%d").date()
+                except Exception:
+                    pass
+                pw_ep["ws5_ephem_prod_pills"] = list(er.get("product_types") or ["BRDC", "RAP"])
+                pw_ep["ws5_ephem_ac_pills"] = list(er.get("analysis_centers") or ["CODE", "ESOC"])
+                pw_ep["ws5_ephem_inc_antex"] = bool(er.get("include_antex", False))
+                pw_ep["sidebar_active_ws_radio"] = "ws_gnss"
+                st.session_state["_pending_widget_state"] = pw_ep
+                st.session_state["active_ws"] = "ws_gnss"
+                st.rerun()
 
     elif ai_kind_show in ("time_series", "time_series_and_comparison"):
         ts_ai: pd.DataFrame = ai_res_show["ts_df"]
@@ -14198,9 +14322,12 @@ def main() -> None:
                                     "fallback_note": fb_map_str,
                                 }
                             )
-                    elif action_now in ("run_analysis", "gnss_planning") and isinstance(route_res.get("plan"), dict):
+                    elif action_now in ("run_analysis", "gnss_planning", "gnss_ephemeris_download") and isinstance(route_res.get("plan"), dict):
                         parsed_plan = dict(route_res["plan"])
+                        is_ephem_exec = action_now == "gnss_ephemeris_download" or str(parsed_plan.get("task_type") or "") == "gnss_ephemeris_download"
                         is_gnss_exec = action_now == "gnss_planning" or str(parsed_plan.get("task_type") or "") in ("gnss_plan", "gnss_planning")
+                        if is_ephem_exec:
+                            parsed_plan["nasa_token"] = st.session_state.get("sidebar_nasa_earthdata_token") or ""
                         if is_gnss_exec and attached_photo_bytes:
                             _on_ai_prog(
                                 0.07,
@@ -14250,25 +14377,26 @@ def main() -> None:
                         st.session_state["tab6_ai_result"] = ai_out
                         st.session_state["tab6_sent_to_carto"] = False
 
-                        # Sinhroniziraj geokodiran AOI & lokalni auto-UTM CRS (brez pisanja v že ustvarjene widget ključe!)
-                        st.session_state["map_lat"] = round(float(ai_out["lat"]), 6)
-                        st.session_state["map_lon"] = round(float(ai_out["lon"]), 6)
-                        st.session_state["map_radius_m"] = int(parsed_plan["radius_m"])
-                        st.session_state["active_location_label"] = str(
-                            ai_out.get("resolved_place") or parsed_plan.get("place_name") or ""
-                        )
-                        st.session_state["active_epsg"] = str(ai_out.get("crs") or "")
-                        st.session_state["active_crs_label"] = format_crs_label(
-                            str(ai_out.get("crs") or CRS_D96TM), short=True
-                        )
-                        pending_w = dict(st.session_state.get("_pending_widget_state") or {})
-                        pending_w["ws1_map_radius_slider"] = int(parsed_plan["radius_m"])
-                        if (
-                            not is_in_slovenia(float(ai_out["lat"]), float(ai_out["lon"]))
-                            and str(st.session_state.get("sidebar_crs_mode", "auto")) != "auto"
-                        ):
-                            pending_w["sidebar_crs_mode"] = "auto"
-                        st.session_state["_pending_widget_state"] = pending_w
+                        # Sinhroniziraj geokodiran AOI & lokalni auto-UTM CRS (preskoči pri prenosu GNSS efemerid)
+                        if (not is_ephem_exec) and ai_out.get("lat") is not None and ai_out.get("lon") is not None:
+                            st.session_state["map_lat"] = round(float(ai_out["lat"]), 6)
+                            st.session_state["map_lon"] = round(float(ai_out["lon"]), 6)
+                            st.session_state["map_radius_m"] = int(parsed_plan.get("radius_m", 2500))
+                            st.session_state["active_location_label"] = str(
+                                ai_out.get("resolved_place") or parsed_plan.get("place_name") or ""
+                            )
+                            st.session_state["active_epsg"] = str(ai_out.get("crs") or "")
+                            st.session_state["active_crs_label"] = format_crs_label(
+                                str(ai_out.get("crs") or CRS_D96TM), short=True
+                            )
+                            pending_w = dict(st.session_state.get("_pending_widget_state") or {})
+                            pending_w["ws1_map_radius_slider"] = int(parsed_plan.get("radius_m", 2500))
+                            if (
+                                not is_in_slovenia(float(ai_out["lat"]), float(ai_out["lon"]))
+                                and str(st.session_state.get("sidebar_crs_mode", "auto")) != "auto"
+                            ):
+                                pending_w["sidebar_crs_mode"] = "auto"
+                            st.session_state["_pending_widget_state"] = pending_w
 
                         fb_note_str = (
                             reply_res.get("fallback_note_en" if lang == "en" else "fallback_note_sl")

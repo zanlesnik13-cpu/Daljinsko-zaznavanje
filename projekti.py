@@ -123,6 +123,11 @@ _REPLAY_PLAN_KEYS: tuple[str, ...] = (
     "constellations",
     "method_hint",
     "photo_obstruction_summary",
+    "product_types",
+    "analysis_centers",
+    "include_antex",
+    "decompress_gz",
+    "check_only",
     "target_season",
     "interval",
     "index",
@@ -222,7 +227,7 @@ def sanitize_chat_messages(messages: Any) -> list[dict[str, Any]]:
             if compact_meta:
                 entry["result_meta"] = compact_meta
         elif (
-            entry.get("action") in ("run_analysis", "gnss_planning")
+            entry.get("action") in ("run_analysis", "gnss_planning", "gnss_ephemeris_download")
             or bool(entry.get("replay_spec"))
             or bool(compact_plan.get("task_type") or compact_plan.get("action"))
         ):

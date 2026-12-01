@@ -726,6 +726,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gnss_ephem_btn_save_zip": "💾 Shrani ZIP paket efemerid",
         "sb_nasa_token_exp": "🛰️ NASA CDDIS žeton (Opcijsko)",
         "sb_nasa_token_help": "CODE, ESOC in IGS zrcala (BKG/IGN) že delujejo brez prijave. Brezplačen NASA Earthdata Bearer žeton omogoči še neposreden prenos iz arhiva NASA CDDIS.",
+        "ai_ephem_open_ws5_btn": "📥 Odpri v 5. GNSS Planiranje (Prenos efemerid)",
+        "ai_ephem_replay_btn": "📥 Ponovno prenesi ZIP paket efemerid (brez AI)",
         # Quality & UX fixes: AOI cloud fallback, keyboard-free scene picker, 2-3 date comparator
         "aoi_clear_thr_label": "Prag jasnih pikslov v AOI [%]:",
         "aoi_clear_thr_help": (
@@ -1797,6 +1799,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gnss_ephem_btn_save_zip": "💾 Save Ephemerides ZIP Package",
         "sb_nasa_token_exp": "🛰️ NASA CDDIS Token (Optional)",
         "sb_nasa_token_help": "CODE, ESOC, and open IGS mirrors (BKG/IGN) already work without login. A free NASA Earthdata Bearer token additionally enables direct NASA CDDIS archive downloads.",
+        "ai_ephem_open_ws5_btn": "📥 Open in 5. GNSS Planning (Ephemeris Downloader)",
+        "ai_ephem_replay_btn": "📥 Re-download Ephemerides ZIP Package (no AI)",
         # Quality & UX fixes: AOI cloud fallback, keyboard-free scene picker, 2-3 date comparator
         "aoi_clear_thr_label": "AOI Clear Pixel Threshold [%]:",
         "aoi_clear_thr_help": (
