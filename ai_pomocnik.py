@@ -3365,14 +3365,25 @@ def execute_ai_plan(
                 else f"Date range was clamped to the first {EPHEM_MAX_BATCH_DAYS} days ({sd_dt.isoformat()} .. {ed_dt.isoformat()})."
             )
 
-        sel_prods = [str(p).upper() for p in (plan.get("product_types") or ["BRDC", "RAP", "FIN"]) if str(p).upper() in EPHEMERIS_PRODUCTS] or ["BRDC", "RAP", "FIN"]
-        sel_acs = [str(a).upper() for a in (plan.get("analysis_centers") or ["CODE", "ESOC", "IGS"]) if str(a).upper() in EPHEM_ANALYSIS_CENTERS] or ["CODE", "ESOC", "IGS"]
         inc_antex = bool(plan.get("include_antex", False))
+        inc_quasigeoid_slo = bool(plan.get("include_quasigeoid_slo", False))
+        inc_gpt3 = bool(plan.get("include_gpt3", False))
+        inc_ngs_antcal = bool(plan.get("include_ngs_antcal", False))
+        has_static = bool(inc_antex or inc_quasigeoid_slo or inc_gpt3 or inc_ngs_antcal)
+
+        raw_pts = plan.get("product_types")
+        if raw_pts is None:
+            sel_prods = [] if has_static else ["BRDC", "RAP", "FIN"]
+        else:
+            sel_prods = [str(p).upper() for p in raw_pts if str(p).upper() in EPHEMERIS_PRODUCTS]
+            if not sel_prods and not has_static:
+                sel_prods = ["BRDC", "RAP", "FIN"]
+        sel_acs = [str(a).upper() for a in (plan.get("analysis_centers") or ["CODE", "ESOC", "IGS"]) if str(a).upper() in EPHEM_ANALYSIS_CENTERS] or ["CODE", "ESOC", "IGS"]
         decomp_gz = bool(plan.get("decompress_gz", True))
         check_only = bool(plan.get("check_only", False))
         nasa_tok, _ = get_active_nasa_earthdata_token(plan.get("nasa_token"))
 
-        _prog(0.15, "Preverjam GNSS koledar in roke objave efemerid..." if lang == "sl" else "Checking GNSS calendar and ephemeris publication latencies...")
+        _prog(0.15, "Preverjam GNSS koledar in roke objave produktov..." if lang == "sl" else "Checking GNSS calendar and product publication latencies...")
         n_days = (ed_dt - sd_dt).days + 1
         dates_list = [sd_dt + timedelta(days=i) for i in range(n_days)]
         cal_s = date_to_gnss_calendar(sd_dt)
@@ -3436,17 +3447,20 @@ def execute_ai_plan(
         n_unavail = sum(1 for r in avail_rows if r["status"] == "unavailable")
         mirrors_used: list[str] = []
 
-        if (not check_only) and (available_prods_set or inc_antex):
+        if (not check_only) and (available_prods_set or has_static):
             dl_prods = [p for p in sel_prods if p in available_prods_set]
-            if dl_prods or inc_antex:
+            if dl_prods or has_static:
                 dl_sd = min(avail_dates_for_dl) if avail_dates_for_dl else sd_dt
                 dl_ed = max(avail_dates_for_dl) if avail_dates_for_dl else ed_dt
                 dl_out = download_gnss_ephemerides_batch(
                     start_date=dl_sd,
                     end_date=dl_ed,
-                    product_types=dl_prods or ["BRDC"],
+                    product_types=dl_prods,
                     analysis_centers=sel_acs,
                     include_antex=inc_antex,
+                    include_quasigeoid_slo=inc_quasigeoid_slo,
+                    include_gpt3=inc_gpt3,
+                    include_ngs_antcal=inc_ngs_antcal,
                     decompress_gz=decomp_gz,
                     nasa_token=nasa_tok,
                     lang=lang,
@@ -3466,6 +3480,9 @@ def execute_ai_plan(
             "product_types": sel_prods,
             "analysis_centers": sel_acs,
             "include_antex": inc_antex,
+            "include_quasigeoid_slo": inc_quasigeoid_slo,
+            "include_gpt3": inc_gpt3,
+            "include_ngs_antcal": inc_ngs_antcal,
             "decompress_gz": decomp_gz,
             "check_only": check_only,
             "clamped_note": clamped_note,
@@ -5413,6 +5430,30 @@ _GNSS_EPHEM_STRONG_CUES: tuple[str, ...] = (
     "igs20",
     ".atx",
     "pgsat",
+    "clk",
+    "ure satelit",
+    "erp",
+    "orientacij",
+    "dcb",
+    "osb",
+    "bia",
+    "kodni zamik",
+    "pristranskost",
+    "ionex",
+    "ionosfer",
+    "gpt3",
+    "troposfer",
+    "antcal",
+    "ngs20",
+    "kvazigeoid",
+    "quasigeoid",
+    "slo_vrp2016",
+    "vrp2016",
+    "svs2010",
+    "ppp produkt",
+    "vse za ppp",
+    "vse za staticn",
+    "vse za navigacij",
 )
 
 _SL_MONTH_MAP: dict[str, int] = {
@@ -5425,19 +5466,20 @@ _SL_MONTH_MAP: dict[str, int] = {
 
 
 def _is_gnss_ephemeris_query(message: str) -> bool:
-    """Detect Slovenian/English GNSS ephemeris download or publication latency/availability queries."""
+    """Detect Slovenian/English GNSS products/ephemerides/quasigeoid download or latency queries."""
     norm = _normalize_ascii(message)
     has_ephem_cue = any(c in norm for c in _GNSS_EPHEM_STRONG_CUES)
     if not has_ephem_cue:
         return False
-    # Exclude pure skyplot/DOP/RTK survey mission planning unless user explicitly asks to download/check ephemerides
+    # Exclude pure skyplot/DOP/RTK survey mission planning unless user explicitly asks to download/check products
     is_dl_or_avail = any(
         k in norm
         for k in (
             "prenesi", "prenos", "pridobi", "download", "fetch", "get ",
             "na voljo", "objav", "zakasnit", "latency", "available", "razpolozljiv",
             "preveri", "check ", "sp3", "rinex", "brdc", "antex", "cddis", "esoc", "code",
-            "finaln", "rapid", "ultra",
+            "finaln", "rapid", "ultra", "clk", "erp", "dcb", "osb", "bia", "ionex",
+            "gpt3", "antcal", "kvazigeoid", "quasigeoid", "vrp2016", "svs2010", "ppp",
         )
     )
     if is_dl_or_avail:
@@ -5446,7 +5488,7 @@ def _is_gnss_ephemeris_query(message: str) -> bool:
 
 
 def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
-    """Parse start_date, end_date, product_types, analysis_centers, include_antex, decompress_gz, and check_only."""
+    """Parse dates, daily GNSS products (BRDC/v2/SP3/CLK/ERP/BIA/IONEX), analysis centers, and static models."""
     norm = _normalize_ascii(message)
     today = date.today()
     start_d: date | None = None
@@ -5470,7 +5512,7 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
             except ValueError:
                 pass
 
-    # 3. Slovenian / English month-name range: "od 10. do 14. novembra 2026"
+    # 3. Slovenian / English month-name range: "od 23. do 26. februar 2026" / "23. do 26. februarja 2026"
     if not parsed_dates:
         m_rng = re.search(
             r"(?:od|from)?\s*(\d{1,2})\.?\s*(?:do|to|-|–)\s*(\d{1,2})\.?\s+([a-z]+)\s+(20\d{2})",
@@ -5521,29 +5563,100 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
     if (end_d - start_d).days + 1 > EPHEM_MAX_BATCH_DAYS:
         end_d = start_d + timedelta(days=EPHEM_MAX_BATCH_DAYS - 1)
 
-    # Product types
+    # Product types & workflow presets
     prods: list[str] = []
-    if "vse vrste precizn" in norm or "all precise" in norm:
-        prods.extend(["ULT", "RAP", "FIN"])
-    elif any(k in norm for k in ("vse vrste", "vse efemerid", "all ephemer", "all types")):
-        prods.extend(["BRDC", "ULT", "RAP", "FIN"])
 
-    if any(k in norm for k in ("brdc", "broadcast", "rinex", "s satelita", "oddane")):
-        if "BRDC" not in prods:
-            prods.append("BRDC")
-    if any(k in norm for k in ("ultra-rapid", "ultrarapid", "ultra rapid", " ult")):
-        if "ULT" not in prods:
-            prods.append("ULT")
-    if any(k in norm for k in ("rapid", " rap")) and not (
+    def _add_p(code: str) -> None:
+        if code not in prods:
+            prods.append(code)
+
+    # Geodetic workflow preset cues
+    is_ppp_preset = any(k in norm for k in ("vse za ppp", "ppp produkt", "ppp obdelav", "vaja 2"))
+    is_static_preset = any(k in norm for k in ("vse za staticn", "staticna izmera", "vaja 1"))
+    is_nav_preset = any(k in norm for k in ("vse za navigacij", "navigacijsk", "vaja 4"))
+
+    if is_ppp_preset:
+        for c in ("FIN", "CLK", "ERP"):
+            _add_p(c)
+    if is_static_preset:
+        _add_p("FIN")
+    if is_nav_preset:
+        for c in ("BRDC_V2", "FIN", "CLK", "BIA"):
+            _add_p(c)
+
+    if "vse vrste precizn" in norm or "all precise" in norm:
+        for c in ("ULT", "RAP", "FIN"):
+            _add_p(c)
+    elif any(k in norm for k in ("vse vrste", "vse efemerid", "all ephemer", "all types")):
+        for c in ("BRDC", "ULT", "RAP", "FIN"):
+            _add_p(c)
+
+    # RINEX v2 broadcast (.YYn / .YYg)
+    include_brdc_v2 = bool(
+        is_nav_preset
+        or any(k in norm for k in ("rinex v2", "rinex 2", "brdc v2", "brdc_v2", ".26n", ".26g", ".yyn", ".yyg"))
+        or re.search(r"\.\d{2}[ng]\b", norm)
+    )
+    if include_brdc_v2:
+        _add_p("BRDC_V2")
+
+    # RINEX v3 broadcast
+    if any(k in norm for k in ("brdc", "broadcast", "rinex", "s satelita", "oddane")) and not (
+        include_brdc_v2 and "v3" not in norm and "rinex 3" not in norm
+    ):
+        _add_p("BRDC")
+
+    if any(k in norm for k in ("ultra-rapid", "ultrarapid", "ultra rapid")) or re.search(r"\bult\b", norm):
+        _add_p("ULT")
+    if (any(k in norm for k in ("rapid",)) or re.search(r"\brap\b", norm)) and not (
         "ultra-rapid" in norm and " rapid" not in norm.replace("ultra-rapid", "")
     ):
-        if "RAP" not in prods:
-            prods.append("RAP")
-    if any(k in norm for k in ("finaln", "final", " fin")):
-        if "FIN" not in prods:
-            prods.append("FIN")
+        _add_p("RAP")
+    if any(k in norm for k in ("finaln", "final")) or re.search(r"\bfin\b", norm) or (
+        "sp3" in norm and not any(x in prods for x in ("ULT", "RAP", "FIN"))
+    ):
+        _add_p("FIN")
 
-    if not prods:
+    include_clk = bool(is_ppp_preset or is_nav_preset or re.search(r"\bclk\b", norm) or "ure satelit" in norm or "clock" in norm)
+    if include_clk:
+        _add_p("CLK")
+
+    include_erp = bool(is_ppp_preset or re.search(r"\berp\b", norm) or "orientacij" in norm or "earth rotation" in norm)
+    if include_erp:
+        _add_p("ERP")
+
+    include_bia = bool(
+        is_nav_preset
+        or re.search(r"\b(bia|dcb|osb)\b", norm)
+        or "kodni zamik" in norm
+        or "pristranskost" in norm
+    )
+    if include_bia:
+        _add_p("BIA")
+
+    include_ionex = bool(re.search(r"\b(ionex|inx)\b", norm) or "ionosfer" in norm or "ionospher" in norm)
+    if include_ionex:
+        _add_p("IONEX")
+
+    # Static / Auxiliary Geodetic Reference Products
+    include_antex = bool(
+        is_ppp_preset
+        or is_static_preset
+        or any(k in norm for k in ("antex", "igs20.atx", ".atx", "kalibracij", "vaja 5"))
+    )
+    include_quasigeoid_slo = bool(
+        is_static_preset
+        or any(k in norm for k in ("kvazigeoid", "quasigeoid", "slo_vrp2016", "vrp2016", "svs2010"))
+    )
+    include_gpt3 = bool(
+        is_ppp_preset
+        or is_nav_preset
+        or any(k in norm for k in ("gpt3", "troposfer", "tropospher", "tu wien"))
+    )
+    include_ngs_antcal = bool(any(k in norm for k in ("antcal", "ngs20", "ngs ant")))
+
+    has_any_static = bool(include_antex or include_quasigeoid_slo or include_gpt3 or include_ngs_antcal)
+    if not prods and not has_any_static:
         prods = ["BRDC", "RAP", "FIN"]
     # Keep canonical order
     prods = [p for p in EPHEMERIS_PRODUCTS if p in prods]
@@ -5563,7 +5676,6 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
             if d_ac not in acs:
                 acs.append(d_ac)
 
-    include_antex = any(k in norm for k in ("antex", "igs20.atx", ".atx", "kalibracij", "vaja 5"))
     has_dl_verb = any(k in norm for k in ("prenesi", "prenos", "pridobi", "download", "fetch", "pripravi zip", "paket"))
     has_check_cue = any(k in norm for k in ("ali so", "ze na voljo", "po koliko dneh", "kdaj bodo", "objavijo", "available yet", "latency", "preveri"))
     check_only = bool(has_check_cue and not has_dl_verb)
@@ -5572,7 +5684,7 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
         "task_type": "gnss_ephemeris_download",
         "action": "gnss_ephemeris_download",
         "place_name": "GNSS",
-        "sensor": "GNSS (IGS / CODE / ESOC)",
+        "sensor": "GNSS (IGS / CODE / ESOC / SOPAC)",
         "resolution_m": 10,
         "radius_m": 1000,
         "index_name": "GNSS",
@@ -5581,7 +5693,15 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
         "event_date": start_d.isoformat(),
         "product_types": prods,
         "analysis_centers": acs,
+        "include_clk": include_clk,
+        "include_erp": include_erp,
+        "include_bia": include_bia,
+        "include_ionex": include_ionex,
+        "include_brdc_v2": include_brdc_v2,
         "include_antex": include_antex,
+        "include_quasigeoid_slo": include_quasigeoid_slo,
+        "include_gpt3": include_gpt3,
+        "include_ngs_antcal": include_ngs_antcal,
         "decompress_gz": True,
         "check_only": check_only,
     }
@@ -6796,9 +6916,12 @@ def build_replay_spec(
             "action": "gnss_ephemeris_download",
             "start_date": str(er.get("start_date") or plan.get("start_date") or ""),
             "end_date": str(er.get("end_date") or plan.get("end_date") or ""),
-            "product_types": list(er.get("product_types") or plan.get("product_types") or ["BRDC", "RAP", "FIN"]),
+            "product_types": list(er.get("product_types") if er.get("product_types") is not None else (plan.get("product_types") or [])),
             "analysis_centers": list(er.get("analysis_centers") or plan.get("analysis_centers") or ["CODE", "ESOC", "IGS"]),
             "include_antex": bool(er.get("include_antex", plan.get("include_antex", False))),
+            "include_quasigeoid_slo": bool(er.get("include_quasigeoid_slo", plan.get("include_quasigeoid_slo", False))),
+            "include_gpt3": bool(er.get("include_gpt3", plan.get("include_gpt3", False))),
+            "include_ngs_antcal": bool(er.get("include_ngs_antcal", plan.get("include_ngs_antcal", False))),
             "decompress_gz": bool(er.get("decompress_gz", plan.get("decompress_gz", True))),
             "check_only": False,
             "engine": "igs_ephem",
@@ -6924,9 +7047,12 @@ def reconstruct_plan_without_llm(
             "start_date": sd_s,
             "end_date": ed_s,
             "event_date": sd_s,
-            "product_types": list(spec.get("product_types") or ["BRDC", "RAP", "FIN"]),
+            "product_types": list(spec.get("product_types") if spec.get("product_types") is not None else ["BRDC", "RAP", "FIN"]),
             "analysis_centers": list(spec.get("analysis_centers") or ["CODE", "ESOC", "IGS"]),
             "include_antex": bool(spec.get("include_antex", False)),
+            "include_quasigeoid_slo": bool(spec.get("include_quasigeoid_slo", False)),
+            "include_gpt3": bool(spec.get("include_gpt3", False)),
+            "include_ngs_antcal": bool(spec.get("include_ngs_antcal", False)),
             "decompress_gz": bool(spec.get("decompress_gz", True)),
             "check_only": False,
             "engine": "igs_ephem",

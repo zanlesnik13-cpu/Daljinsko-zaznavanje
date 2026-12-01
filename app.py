@@ -7068,83 +7068,182 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         unsafe_allow_html=True,
     )
 
-    # 2. Compact Latency & Live Availability Reference Table
-    ref_rows = []
-    for p_code in EPHEMERIS_PRODUCTS:
-        sp = EPHEMERIS_PRODUCT_SPECS[p_code]
-        av = check_ephemeris_availability(ep_end, p_code)
-        ref_rows.append(
-            {
-                ("Produkt" if lang == "sl" else "Product"): sp["name_en" if lang == "en" else "name_sl"],
-                ("Zamik objave" if lang == "sl" else "Latency"): sp["latency_label_en" if lang == "en" else "latency_label_sl"],
-                ("Natančnost" if lang == "sl" else "Accuracy"): sp["accuracy_en" if lang == "en" else "accuracy_sl"],
-                (f"Status ({ep_end.isoformat()})" if lang == "sl" else f"Status ({ep_end.isoformat()})"): (
-                    f"{av['emoji']} {av['status_label_en' if lang == 'en' else 'status_label_sl']}"
-                    + (f" ({av['expected_release_date']})" if av["status"] != "available" else "")
-                ),
-            }
-        )
-    st.dataframe(pd.DataFrame(ref_rows), hide_index=True, width="stretch")
+    # 2. 1-Click Geodetic Workflow Presets (versioned widget keys avoid StreamlitAPIException)
+    _ep_ver = int(st.session_state.get("ws5_ephem_preset_ver", 0))
+    _ep_presets = [
+        (
+            "vaja1_static",
+            "📐 Statična izmera (Vaja 1)" if lang == "sl" else "📐 Static Survey (Ex. 1)",
+            ["FIN"],
+            ["CODE", "ESOC"],
+            ["ANTEX", "SLO_VRP2016"],
+        ),
+        (
+            "vaja2_ppp",
+            "🎯 PPP obdelava (Vaja 2)" if lang == "sl" else "🎯 PPP Processing (Ex. 2)",
+            ["FIN", "CLK", "ERP"],
+            ["CODE", "ESOC"],
+            ["ANTEX", "GPT3"],
+        ),
+        (
+            "vaja4_nav",
+            "🧭 Navigacijska rešitev (Vaja 4)" if lang == "sl" else "🧭 Navigation Solution (Ex. 4)",
+            ["BRDC_V2", "FIN", "CLK", "BIA"],
+            ["CODE", "GFZ"],
+            ["GPT3"],
+        ),
+        (
+            "vaja5_ephem",
+            "🛰️ Analiza efemerid (Vaja 5)" if lang == "sl" else "🛰️ Ephemeris Analysis (Ex. 5)",
+            ["BRDC", "ULT", "RAP", "FIN"],
+            ["CODE", "ESOC", "IGS"],
+            ["ANTEX"],
+        ),
+    ]
+    st.caption("⚡ **Hitri geodetski kompleti (1-klik):**" if lang == "sl" else "⚡ **Quick Geodetic Workflow Presets (1-click):**")
+    _pcols = st.columns(4)
+    for _pi, (_pkey, _plbl, _p_daily, _p_acs, _p_static) in enumerate(_ep_presets):
+        with _pcols[_pi]:
+            if st.button(_plbl, key=f"ws5_ephem_preset_{_pkey}", width="stretch"):
+                _next_v = _ep_ver + 1
+                st.session_state["ws5_ephem_preset_ver"] = _next_v
+                st.session_state["ws5_ephem_def_daily"] = list(_p_daily)
+                st.session_state["ws5_ephem_def_acs"] = list(_p_acs)
+                st.session_state["ws5_ephem_def_static"] = list(_p_static)
+                st.rerun()
 
-    # 3. Selection Controls (Pills for Types & Analysis Centers + Options)
+    # 3. Compact Latency & Live Availability Reference Table
+    with st.expander(
+        "📋 Referenčna tabela zamikov objave in natančnosti (GNSS produkti)"
+        if lang == "sl"
+        else "📋 GNSS Product Latency & Accuracy Reference Table",
+        expanded=False,
+    ):
+        ref_rows = []
+        for p_code in EPHEMERIS_PRODUCTS:
+            sp = EPHEMERIS_PRODUCT_SPECS[p_code]
+            av = check_ephemeris_availability(ep_end, p_code)
+            ref_rows.append(
+                {
+                    ("Produkt" if lang == "sl" else "Product"): sp["name_en" if lang == "en" else "name_sl"],
+                    ("Zamik objave" if lang == "sl" else "Latency"): sp["latency_label_en" if lang == "en" else "latency_label_sl"],
+                    ("Natančnost" if lang == "sl" else "Accuracy"): sp["accuracy_en" if lang == "en" else "accuracy_sl"],
+                    (f"Status ({ep_end.isoformat()})" if lang == "sl" else f"Status ({ep_end.isoformat()})"): (
+                        f"{av['emoji']} {av['status_label_en' if lang == 'en' else 'status_label_sl']}"
+                        + (f" ({av['expected_release_date']})" if av["status"] != "available" else "")
+                    ),
+                }
+            )
+        st.dataframe(pd.DataFrame(ref_rows), hide_index=True, width="stretch")
+
+    # 4. Grouped Selection Controls (Daily Products, Analysis Centers, Static Reference Models)
     _prod_lbls = {
-        "BRDC": "📡 S satelita oddane (BRDC RINEX v3)" if lang == "sl" else "📡 Broadcast (BRDC RINEX v3)",
-        "ULT": "⚡ Ultra-Rapid (ULT)" if lang == "sl" else "⚡ Ultra-Rapid (ULT)",
-        "RAP": "🚀 Rapid (RAP)" if lang == "sl" else "🚀 Rapid (RAP)",
-        "FIN": "🎯 Final (FIN)" if lang == "sl" else "🎯 Final (FIN)",
+        "BRDC": "📡 BRDC v3 (Multi-GNSS .rnx)" if lang == "sl" else "📡 BRDC v3 (Multi-GNSS .rnx)",
+        "BRDC_V2": "📻 BRDC v2 (GPS .YYn + GLO .YYg)" if lang == "sl" else "📻 BRDC v2 (GPS .YYn + GLO .YYg)",
+        "ULT": "⚡ SP3 Ultra-Rapid (ULT)",
+        "RAP": "🚀 SP3 Rapid (RAP)",
+        "FIN": "🎯 SP3 Final (FIN)",
+        "CLK": "⏱️ Ure satelitov (CLK)" if lang == "sl" else "⏱️ Satellite Clocks (CLK)",
+        "ERP": "🌍 Orientacija Zemlje (ERP)" if lang == "sl" else "🌍 Earth Rotation (ERP)",
+        "BIA": "📐 Kodni zamiki DCB/OSB (BIA)" if lang == "sl" else "📐 Code/Phase Biases (BIA)",
+        "IONEX": "🌐 Ionosfera (IONEX)" if lang == "sl" else "🌐 Ionosphere (IONEX)",
     }
+    _def_daily = st.session_state.get("ws5_ephem_def_daily", ["BRDC", "RAP"])
+    _def_acs = st.session_state.get("ws5_ephem_def_acs", ["CODE", "ESOC"])
+    _def_static = st.session_state.get("ws5_ephem_def_static", ["ANTEX"])
+
     sel_prods_raw = st.pills(
-        t("gnss_ephem_types_lbl"),
+        "Dnevni efemeridni in GNSS produkti (za izbrani datumski razpon)"
+        if lang == "sl"
+        else "Daily Ephemeris & GNSS Products (for selected date range)",
         options=list(EPHEMERIS_PRODUCTS),
-        default=["BRDC", "RAP"],
+        default=_def_daily,
         selection_mode="multi",
         format_func=lambda k: _prod_lbls.get(k, k),
-        key="ws5_ephem_prod_pills",
+        key=f"ws5_ephem_prod_pills_v{_ep_ver}",
     )
-    sel_prods = list(sel_prods_raw) if sel_prods_raw else ["BRDC"]
+    sel_prods = list(sel_prods_raw) if sel_prods_raw else []
 
     sel_acs_raw = st.pills(
         t("gnss_ephem_ac_lbl"),
         options=list(ANALYSIS_CENTERS),
-        default=["CODE", "ESOC"],
+        default=_def_acs,
         selection_mode="multi",
         format_func=lambda k: ANALYSIS_CENTER_LABELS.get(k, k),
-        key="ws5_ephem_ac_pills",
+        key=f"ws5_ephem_ac_pills_v{_ep_ver}",
     )
     sel_acs = list(sel_acs_raw) if sel_acs_raw else ["CODE"]
 
-    oc1, oc2 = st.columns(2)
-    with oc1:
-        inc_antex = st.checkbox(t("gnss_ephem_antex_lbl"), value=True, key="ws5_ephem_inc_antex")
-    with oc2:
-        decomp_gz = st.checkbox(t("gnss_ephem_ungz_lbl"), value=True, key="ws5_ephem_decomp_gz")
+    _static_lbls = {
+        "ANTEX": "📐 ANTEX (igs20.atx)",
+        "SLO_VRP2016": "🇸🇮 Kvazigeoid SLO_VRP2016/Koper (GRD/GRI, XYZ, GEM)"
+        if lang == "sl"
+        else "🇸🇮 Quasigeoid SLO_VRP2016/Koper (GRD/GRI, XYZ, GEM)",
+        "GPT3": "☁️ Troposfera GPT3 (TU Wien)" if lang == "sl" else "☁️ Troposphere GPT3 (TU Wien)",
+        "NGS_ANTCAL": "📡 NGS ANTCAL (ngs20.atx)",
+    }
+    sel_static_raw = st.pills(
+        "Referenčni geodetski modeli (neodvisni od datuma)"
+        if lang == "sl"
+        else "Reference Geodetic Models (date-independent)",
+        options=["ANTEX", "SLO_VRP2016", "GPT3", "NGS_ANTCAL"],
+        default=_def_static,
+        selection_mode="multi",
+        format_func=lambda k: _static_lbls.get(k, k),
+        key=f"ws5_ephem_static_pills_v{_ep_ver}",
+    )
+    sel_static = set(sel_static_raw or [])
+    inc_antex = "ANTEX" in sel_static
+    inc_quasigeoid = "SLO_VRP2016" in sel_static
+    inc_gpt3 = "GPT3" in sel_static
+    inc_ngs_antcal = "NGS_ANTCAL" in sel_static
 
-    # 4. Live Pre-Download Availability Banner
-    rng_av = check_range_availability(ep_start, ep_end, sel_prods)
+    sel_qg_fmts = ["GRD/GRI", "XYZ", "GEM"]
+    if inc_quasigeoid:
+        _qg_raw = st.pills(
+            "Formati kvazigeoida SLO_VRP2016/Koper (SVS2010)"
+            if lang == "sl"
+            else "SLO_VRP2016/Koper Quasigeoid Formats (SVS2010)",
+            options=["GRD/GRI", "XYZ", "GEM"],
+            default=["GRD/GRI", "XYZ", "GEM"],
+            selection_mode="multi",
+            key="ws5_ephem_qg_fmts",
+        )
+        sel_qg_fmts = list(_qg_raw) if _qg_raw else ["GEM"]
+
+    decomp_gz = st.checkbox(t("gnss_ephem_ungz_lbl"), value=True, key="ws5_ephem_decomp_gz")
+
+    # 5. Live Pre-Download Availability Banner
     avail_parts: list[str] = []
     unavail_parts: list[str] = []
-    for item in rng_av:
-        pt = item["product_type"]
-        if item["n_unavailable"] == 0 and item["n_pending"] == 0:
-            avail_parts.append(f"🟢 <b>{pt}</b> ({item['n_available']}/{item['n_days']})")
-        elif item["n_unavailable"] > 0:
-            unavail_parts.append(
-                f"🔴 <b>{pt}</b>: {item['n_unavailable']}/{item['n_days']} "
-                + (
-                    f"še ni objavljeno (predvidoma {item['latest_expected_release']})"
-                    if lang == "sl"
-                    else f"not yet published (expected {item['latest_expected_release']})"
+    if sel_prods:
+        rng_av = check_range_availability(ep_start, ep_end, sel_prods)
+        for item in rng_av:
+            pt = item["product_type"]
+            if item["n_unavailable"] == 0 and item["n_pending"] == 0:
+                avail_parts.append(f"🟢 <b>{pt}</b> ({item['n_available']}/{item['n_days']})")
+            elif item["n_unavailable"] > 0:
+                unavail_parts.append(
+                    f"🔴 <b>{pt}</b>: {item['n_unavailable']}/{item['n_days']} "
+                    + (
+                        f"še ni objavljeno (predvidoma {item['latest_expected_release']})"
+                        if lang == "sl"
+                        else f"not yet published (expected {item['latest_expected_release']})"
+                    )
                 )
-            )
-        else:
-            unavail_parts.append(
-                f"🟡 <b>{pt}</b>: {item['n_pending']}/{item['n_days']} "
-                + (
-                    f"v objavi (do {item['latest_expected_release']})"
-                    if lang == "sl"
-                    else f"pending release (by {item['latest_expected_release']})"
+            else:
+                unavail_parts.append(
+                    f"🟡 <b>{pt}</b>: {item['n_pending']}/{item['n_days']} "
+                    + (
+                        f"v objavi (do {item['latest_expected_release']})"
+                        if lang == "sl"
+                        else f"pending release (by {item['latest_expected_release']})"
+                    )
                 )
-            )
+    for _st_code in ("ANTEX", "SLO_VRP2016", "GPT3", "NGS_ANTCAL"):
+        if _st_code in sel_static:
+            avail_parts.append(f"🟢 <b>{_st_code}</b>")
+
     banner_bg = "#ECFDF5" if not unavail_parts else "#FFFBEB"
     banner_bd = "#A7F3D0" if not unavail_parts else "#FDE68A"
     banner_fg = "#065F46" if not unavail_parts else "#92400E"
@@ -7153,23 +7252,26 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         lines_b.append(("<b>Že na voljo:</b> " if lang == "sl" else "<b>Available now:</b> ") + " · ".join(avail_parts))
     if unavail_parts:
         lines_b.append(("<b>Opozorilo objave:</b> " if lang == "sl" else "<b>Release notice:</b> ") + " · ".join(unavail_parts))
-    st.markdown(
-        f'<div style="background:{banner_bg};border:1px solid {banner_bd};border-radius:10px;'
-        f'padding:8px 12px;margin:6px 0 10px 0;font-size:12.5px;color:{banner_fg};line-height:1.5;">'
-        + "<br>".join(lines_b)
-        + "</div>",
-        unsafe_allow_html=True,
-    )
+    if lines_b:
+        st.markdown(
+            f'<div style="background:{banner_bg};border:1px solid {banner_bd};border-radius:10px;'
+            f'padding:8px 12px;margin:6px 0 10px 0;font-size:12.5px;color:{banner_fg};line-height:1.5;">'
+            + "<br>".join(lines_b)
+            + "</div>",
+            unsafe_allow_html=True,
+        )
 
-    # 5. Batch Download Action & Result Summary Table
+    # 6. Batch Download Action & Result Summary Table
     nasa_tok, nasa_src = get_active_nasa_earthdata_token(st.session_state.get("sidebar_nasa_earthdata_token"))
     if nasa_tok:
         st.caption(f"🛰️ NASA CDDIS Bearer token active ({nasa_src}).")
 
+    _can_dl = bool(sel_prods or sel_static)
     if st.button(
         t("gnss_ephem_btn_dl"),
         type="primary",
         width="stretch",
+        disabled=not _can_dl,
         key="ws5_ephem_btn_download",
     ):
         ep_prog = st.progress(0.0)
@@ -7186,6 +7288,10 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
                 product_types=sel_prods,
                 analysis_centers=sel_acs,
                 include_antex=bool(inc_antex),
+                include_quasigeoid_slo=bool(inc_quasigeoid),
+                quasigeoid_formats=sel_qg_fmts,
+                include_gpt3=bool(inc_gpt3),
+                include_ngs_antcal=bool(inc_ngs_antcal),
                 decompress_gz=bool(decomp_gz),
                 nasa_token=nasa_tok,
                 lang=lang,
@@ -7197,7 +7303,7 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         except Exception as exc:
             ep_prog.empty()
             ep_stat.empty()
-            st.error(f"Napaka pri prenosu efemerid: {exc}" if lang == "sl" else f"Ephemeris download error: {exc}")
+            st.error(f"Napaka pri prenosu GNSS produktov: {exc}" if lang == "sl" else f"GNSS download error: {exc}")
 
     dl_cached = st.session_state.get("ws5_ephem_dl_result")
     if isinstance(dl_cached, dict) and dl_cached.get("records"):
@@ -7206,6 +7312,11 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
             + (
                 f" · 🔴 {'Še ni na voljo' if lang == 'sl' else 'Unavailable'}: {dl_cached['n_unavailable']}"
                 if dl_cached.get("n_unavailable")
+                else ""
+            )
+            + (
+                f" · 🔗 {'Ročna povezava' if lang == 'sl' else 'Manual link'}: {dl_cached['n_manual']}"
+                if dl_cached.get("n_manual")
                 else ""
             )
             + (
@@ -7218,24 +7329,40 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
             [
                 {
                     ("Datum" if lang == "sl" else "Date"): r["date"],
-                    "GPS W / DOY": f"{r['gps_week']} / {r['doy']:03d}" if r["gps_week"] else "IGS20",
+                    "GPS W / DOY": f"{r['gps_week']} / {r['doy']:03d}" if r["gps_week"] else r["date"],
                     ("Produkt" if lang == "sl" else "Product"): r["product_type"],
                     ("Center" if lang == "sl" else "Center"): r["analysis_center"],
                     ("Datoteka" if lang == "sl" else "File"): r["filename"] or "—",
                     ("Velikost" if lang == "sl" else "Size"): f"{r['size_kb']:.1f} KB" if r["size_kb"] else "—",
                     ("Vir" if lang == "sl" else "Source"): r["source_mirror"] or "—",
                     "Status": (
-                        "🟢 Preneseno" if r["status"] == "ok" else ("🔴 Še ni na voljo" if r["status"] == "unavailable" else "⚠️ Ni najdeno")
+                        "🟢 Preneseno"
+                        if r["status"] == "ok"
+                        else (
+                            "🔴 Še ni na voljo"
+                            if r["status"] == "unavailable"
+                            else ("🔗 Ročni prenos" if r["status"] == "manual_link" else "⚠️ Ni najdeno")
+                        )
                     )
                     if lang == "sl"
                     else (
-                        "🟢 Downloaded" if r["status"] == "ok" else ("🔴 Unavailable" if r["status"] == "unavailable" else "⚠️ Not found")
+                        "🟢 Downloaded"
+                        if r["status"] == "ok"
+                        else (
+                            "🔴 Unavailable"
+                            if r["status"] == "unavailable"
+                            else ("🔗 Manual link" if r["status"] == "manual_link" else "⚠️ Not found")
+                        )
                     ),
+                    ("Opomba" if lang == "sl" else "Note"): r.get("note") or "",
                 }
                 for r in dl_cached["records"]
             ]
         )
         st.dataframe(res_df, hide_index=True, width="stretch")
+        for _mr in dl_cached["records"]:
+            if _mr.get("status") == "manual_link" and _mr.get("source_url"):
+                st.info(f"🔗 **{_mr.get('filename')}**: {_mr.get('source_url')}")
         st.download_button(
             label=t("gnss_ephem_btn_save_zip"),
             data=dl_cached["zip_bytes"],

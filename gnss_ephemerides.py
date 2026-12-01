@@ -35,7 +35,18 @@ GPS_EPOCH = date(1980, 1, 6)
 MJD_EPOCH = date(1858, 11, 17)
 MAX_BATCH_DAYS = 31
 
-EPHEMERIS_PRODUCTS: tuple[str, ...] = ("BRDC", "ULT", "RAP", "FIN")
+EPHEMERIS_PRODUCTS: tuple[str, ...] = (
+    "BRDC",
+    "BRDC_V2",
+    "ULT",
+    "RAP",
+    "FIN",
+    "CLK",
+    "ERP",
+    "BIA",
+    "IONEX",
+)
+STATIC_GEODETIC_PRODUCTS: tuple[str, ...] = ("ANTEX", "SLO_VRP2016", "GPT3", "NGS_ANTCAL")
 ANALYSIS_CENTERS: tuple[str, ...] = ("CODE", "ESOC", "IGS", "GFZ")
 
 ANALYSIS_CENTER_LABELS: dict[str, str] = {
@@ -58,6 +69,20 @@ EPHEMERIS_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
         "latency_label_en": "2–4 hours after end of day (UTC)",
         "accuracy_sl": "~1,0–1,5 m (tirnica) / ~5 ns (ura)",
         "accuracy_en": "~1.0–1.5 m (orbit) / ~5 ns (clock)",
+        "needs_ac": False,
+    },
+    "BRDC_V2": {
+        "code": "BRDC_V2",
+        "name_sl": "S satelita oddane — RINEX v2.x (GPS .YYn + GLO .YYg)",
+        "name_en": "Broadcast RINEX v2.x (GPS .YYn + GLO .YYg)",
+        "ext": ".n/.g",
+        "latency_min_days": 0.15,
+        "latency_nom_days": 0.20,
+        "latency_max_days": 0.50,
+        "latency_label_sl": "2–4 ure po koncu dneva (UTC)",
+        "latency_label_en": "2–4 hours after end of day (UTC)",
+        "accuracy_sl": "~1,0–1,5 m (GPS + GLONASS nav)",
+        "accuracy_en": "~1.0–1.5 m (GPS + GLONASS nav)",
         "needs_ac": False,
     },
     "ULT": {
@@ -102,6 +127,62 @@ EPHEMERIS_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
         "accuracy_en": "~1.5–2.0 cm (orbit) / ~20–75 ps (clock)",
         "needs_ac": True,
     },
+    "CLK": {
+        "code": "CLK",
+        "name_sl": "Precizni popravki ur satelitov (CLK .clk)",
+        "name_en": "Precise Satellite Clocks (CLK .clk)",
+        "ext": ".clk",
+        "latency_min_days": 0.75,
+        "latency_nom_days": 1.75,
+        "latency_max_days": 18.0,
+        "latency_label_sl": "17–41 ur (RAP) / 12–18 dni (FIN)",
+        "latency_label_en": "17–41 h (RAP) / 12–18 days (FIN)",
+        "accuracy_sl": "~20–75 ps (30 s / 5 s vzorčenje, PPP)",
+        "accuracy_en": "~20–75 ps (30 s / 5 s sampling, PPP)",
+        "needs_ac": True,
+    },
+    "ERP": {
+        "code": "ERP",
+        "name_sl": "Parametri orientacije Zemlje (ERP .erp)",
+        "name_en": "Earth Rotation Parameters (ERP .erp)",
+        "ext": ".erp",
+        "latency_min_days": 0.75,
+        "latency_nom_days": 1.75,
+        "latency_max_days": 18.0,
+        "latency_label_sl": "17–41 ur (RAP) / 12–18 dni (FIN)",
+        "latency_label_en": "17–41 h (RAP) / 12–18 days (FIN)",
+        "accuracy_sl": "Položaj pola (x, y) + UT1-UTC / LOD",
+        "accuracy_en": "Polar motion (x, y) + UT1-UTC / LOD",
+        "needs_ac": True,
+    },
+    "BIA": {
+        "code": "BIA",
+        "name_sl": "Kodne in fazne pristranskosti DCB/OSB (BIA .bia)",
+        "name_en": "Code & Phase Biases DCB/OSB (BIA .bia)",
+        "ext": ".bia",
+        "latency_min_days": 1.0,
+        "latency_nom_days": 2.5,
+        "latency_max_days": 14.0,
+        "latency_label_sl": "2–5 dni (RAP/MGX) / 12–18 dni (FIN)",
+        "latency_label_en": "2–5 days (RAP/MGX) / 12–18 days (FIN)",
+        "accuracy_sl": "SINEX BIAS v1.00 (OSB/DCB za PPP/NAV)",
+        "accuracy_en": "SINEX BIAS v1.00 (OSB/DCB for PPP/NAV)",
+        "needs_ac": True,
+    },
+    "IONEX": {
+        "code": "IONEX",
+        "name_sl": "Globalni ionosferski modeli (IONEX .inx)",
+        "name_en": "Global Ionosphere Maps (IONEX .inx)",
+        "ext": ".inx",
+        "latency_min_days": 0.75,
+        "latency_nom_days": 2.0,
+        "latency_max_days": 14.0,
+        "latency_label_sl": "1–2 dni (RAP) / 12–18 dni (FIN)",
+        "latency_label_en": "1–2 days (RAP) / 12–18 days (FIN)",
+        "accuracy_sl": "2–8 TECU (1 h / 2 h globalna mreža VTEC)",
+        "accuracy_en": "2–8 TECU (1 h / 2 h global VTEC grid)",
+        "needs_ac": True,
+    },
     "ANTEX": {
         "code": "ANTEX",
         "name_sl": "ANTEX kalibracija anten (igs20.atx)",
@@ -112,8 +193,50 @@ EPHEMERIS_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
         "latency_max_days": 0.0,
         "latency_label_sl": "Vedno na voljo",
         "latency_label_en": "Always available",
-        "accuracy_sl": "Fazni centri anten (IGS20)",
-        "accuracy_en": "Antenna phase centers (IGS20)",
+        "accuracy_sl": "Fazni centri anten satelitov in sprejemnikov (IGS20)",
+        "accuracy_en": "Satellite & receiver antenna phase centers (IGS20)",
+        "needs_ac": False,
+    },
+    "SLO_VRP2016": {
+        "code": "SLO_VRP2016",
+        "name_sl": "Državni model kvazigeoida Slovenije (SLO_VRP2016/Koper)",
+        "name_en": "Slovenian National Quasigeoid (SLO_VRP2016/Koper)",
+        "ext": ".zip/.gem/.grd",
+        "latency_min_days": 0.0,
+        "latency_nom_days": 0.0,
+        "latency_max_days": 0.0,
+        "latency_label_sl": "Vedno na voljo (statični model)",
+        "latency_label_en": "Always available (static model)",
+        "accuracy_sl": "Pretvorba elipsoidnih višin v SVS2010 (Koper)",
+        "accuracy_en": "Ellipsoidal to SVS2010 (Koper) height conversion",
+        "needs_ac": False,
+    },
+    "GPT3": {
+        "code": "GPT3",
+        "name_sl": "Globalni troposferski model GPT3 (TU Wien)",
+        "name_en": "Global Pressure & Temperature GPT3 (TU Wien)",
+        "ext": ".grd",
+        "latency_min_days": 0.0,
+        "latency_nom_days": 0.0,
+        "latency_max_days": 0.0,
+        "latency_label_sl": "Vedno na voljo (statična mreža)",
+        "latency_label_en": "Always available (static grid)",
+        "accuracy_sl": "1°×1° / 5°×5° empirični troposferski model (PPP/NAV)",
+        "accuracy_en": "1°×1° / 5°×5° empirical troposphere grid (PPP/NAV)",
+        "needs_ac": False,
+    },
+    "NGS_ANTCAL": {
+        "code": "NGS_ANTCAL",
+        "name_sl": "NGS ANTCAL kalibracija anten (ngs20.atx)",
+        "name_en": "NGS ANTCAL Antenna Calibration (ngs20.atx)",
+        "ext": ".atx",
+        "latency_min_days": 0.0,
+        "latency_nom_days": 0.0,
+        "latency_max_days": 0.0,
+        "latency_label_sl": "Vedno na voljo (NOAA/NGS)",
+        "latency_label_en": "Always available (NOAA/NGS)",
+        "accuracy_sl": "Absolutne kalibracije sprejemniških anten (IGS20)",
+        "accuracy_en": "Absolute receiver antenna calibrations (IGS20)",
         "needs_ac": False,
     },
 }
@@ -121,8 +244,21 @@ EPHEMERIS_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
 _ANTEX_URLS: tuple[str, ...] = (
     "https://files.igs.org/pub/station/general/igs20.atx",
     "https://navigation-office.esa.int/products/gnss-products/igs20.atx",
-    "http://ftp.aiub.unibe.ch/BSWUSER54/GEN/igs20.atx",
 )
+
+_GPT3_URLS: tuple[tuple[str, str], ...] = (
+    ("gpt3_1.grd", "https://vmf.geo.tuwien.ac.at/codes/gpt3_1.grd"),
+    ("gpt3_5.grd", "https://vmf.geo.tuwien.ac.at/codes/gpt3_5.grd"),
+)
+
+_NGS_ANTCAL_ATX_URL = "https://geodesy.noaa.gov/ANTCAL/LoadFile?file=ngs20.atx"
+_NGS_ANTCAL_PORTAL_URL = "https://geodesy.noaa.gov/ANTCAL/"
+
+_EPROSTOR_QUASIGEOID_PAGE = (
+    "https://www.e-prostor.gov.si/podrocja/drzavni-koordinatni-sistem/vertikalna-sestavina/"
+)
+_GEOSERVIS_QUASIGEOID_PAGE = "https://www.geoservis.si/podpora/uporabno-in-zanimivo"
+_GEOSERVIS_FALLBACK_GEM_ZIP = "https://geoservis.si/wp-content/uploads/2026/02/D96-TM_SVRP2016-KP.zip"
 
 _HTTP_HEADERS = {
     "User-Agent": "DaljinskoZaznavanje-GNSS/1.0 (+https://github.com/zanlesnik13-cpu/Daljinsko-zaznavanje)",
@@ -190,7 +326,11 @@ def check_ephemeris_availability(
     if isinstance(target_date, datetime):
         target_date = target_date.date()
     p_code = str(product_type or "FIN").strip().upper()
-    spec = EPHEMERIS_PRODUCT_SPECS.get(p_code, EPHEMERIS_PRODUCT_SPECS["FIN"])
+    if p_code in ("BRDC_V2_GPS", "BRDC_V2_GLO"):
+        spec_key = "BRDC_V2"
+    else:
+        spec_key = p_code
+    spec = EPHEMERIS_PRODUCT_SPECS.get(spec_key, EPHEMERIS_PRODUCT_SPECS["FIN"])
 
     now_utc = ref_now_utc or datetime.now(timezone.utc)
     if now_utc.tzinfo is None:
@@ -200,9 +340,9 @@ def check_ephemeris_availability(
     end_of_obs_utc = datetime(target_date.year, target_date.month, target_date.day, tzinfo=timezone.utc) + timedelta(days=1)
     days_since_obs = (now_utc - end_of_obs_utc).total_seconds() / 86400.0
 
-    if p_code == "ANTEX":
+    if spec_key in STATIC_GEODETIC_PRODUCTS:
         return {
-            "product_type": "ANTEX",
+            "product_type": spec_key,
             "target_date": target_date.isoformat(),
             "status": "available",
             "emoji": "🟢",
@@ -213,8 +353,8 @@ def check_ephemeris_availability(
             "latency_label_en": spec["latency_label_en"],
             "expected_release_date": now_utc.date().isoformat(),
             "days_remaining": 0,
-            "message_sl": "Datoteka ANTEX (igs20.atx) je vedno na voljo.",
-            "message_en": "ANTEX calibration file (igs20.atx) is always available.",
+            "message_sl": f"{spec['name_sl']} je vedno na voljo.",
+            "message_en": f"{spec['name_en']} is always available.",
         }
 
     # Future observation dates (beyond Ultra-Rapid 24h predicted arc)
@@ -463,6 +603,148 @@ def build_ephemeris_sources(
         ]
         return {"dirs": dirs, "direct_names": direct_names, "patterns": patterns, "calendar": cal}
 
+    yy = str(yyyy)[2:]
+    if p_code in ("BRDC_V2", "BRDC_V2_GPS", "BRDC_V2_GLO"):
+        is_glo = p_code == "BRDC_V2_GLO"
+        ext_ch = "g" if is_glo else "n"
+        dirs = [
+            ("BKG IGS (OBS)", f"https://igs.bkg.bund.de/root_ftp/IGS/obs/{yyyy}/{ddd}/", False),
+            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/BRDC/{yyyy}/{ddd}/", False),
+        ]
+        if not is_glo:
+            dirs.append(("SOPAC NAV", f"https://garner.ucsd.edu/pub/nav/{yyyy}/{ddd}/", False))
+        if nasa_token:
+            dirs.append(
+                (
+                    "NASA CDDIS",
+                    f"https://cddis.nasa.gov/archive/gnss/data/daily/{yyyy}/{ddd}/{yy}{ext_ch}/",
+                    True,
+                )
+            )
+        direct_names = [
+            f"brdc{ddd}0.{yy}{ext_ch}.gz",
+            f"brdc{ddd}0.{yy}{ext_ch}.Z",
+            f"zim2{ddd}0.{yy}{ext_ch}.gz",
+            f"roth{ddd}0.{yy}{ext_ch}.gz",
+            f"wtzr{ddd}0.{yy}{ext_ch}.gz",
+            f"pots{ddd}0.{yy}{ext_ch}.gz",
+        ]
+        patterns = [
+            rf"^brdc{ddd}0\.{yy}{ext_ch}(\.gz|\.Z)?$",
+            rf"^(zim2|wtzr|pots|graz|roth|auto)[a-z0-9]*{ddd}0\.{yy}{ext_ch}(\.gz|\.Z)?$",
+            rf"^[a-z0-9]{{4}}{ddd}0\.{yy}{ext_ch}(\.gz|\.Z)?$",
+        ]
+        return {"dirs": dirs, "direct_names": direct_names, "patterns": patterns, "calendar": cal}
+
+    if p_code in ("CLK", "ERP", "BIA", "IONEX"):
+        ac3 = "COD" if ac == "CODE" else ("ESA" if ac == "ESOC" else ac[:3])
+        if ac == "CODE":
+            dirs = [
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+            ]
+        elif ac == "ESOC":
+            dirs = [
+                ("ESOC ESA", f"https://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+            ]
+        else:
+            dirs = [
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+            ]
+        if nasa_token:
+            dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
+
+        if p_code == "CLK":
+            direct_names = [
+                f"{ac3}0OPSFIN_{ydoy}0000_01D_30S_CLK.CLK.gz",
+                f"{ac3}0OPSFIN_{ydoy}0000_01D_05S_CLK.CLK.gz",
+                f"{ac3}0OPSFIN_{ydoy}0000_01D_05M_CLK.CLK.gz",
+                f"{ac3}0OPSRAP_{ydoy}0000_01D_30S_CLK.CLK.gz",
+                f"{ac3}0OPSRAP_{ydoy}0000_01D_05M_CLK.CLK.gz",
+                f"{ac3}0MGXRAP_{ydoy}0000_01D_30S_CLK.CLK.gz",
+                f"{ac3}0MGXFIN_{ydoy}0000_01D_30S_CLK.CLK.gz",
+            ]
+            patterns = [
+                rf"^{ac3}0(OPS|MGX|MGN)(FIN|RAP)_{ydoy}\d{{4}}_01D_(30S|05S|05M)_CLK\.CLK(\.gz|\.Z)?$",
+            ]
+        elif p_code == "ERP":
+            week_start = target_date - timedelta(days=dow)
+            ws_cal = date_to_gnss_calendar(week_start)
+            ws_ydoy = f"{ws_cal['year']}{ws_cal['doy_str']}"
+            direct_names = [
+                f"{ac3}0OPSFIN_{ydoy}0000_01D_01D_ERP.ERP.gz",
+                f"{ac3}0OPSRAP_{ydoy}0000_01D_01D_ERP.ERP.gz",
+                f"{ac3}0MGXRAP_{ydoy}0000_01D_01D_ERP.ERP.gz",
+                f"{ac3}0OPSFIN_{ws_ydoy}0000_07D_01D_ERP.ERP.gz",
+                f"{ac3}0OPSULT_{ydoy}0000_02D_01D_ERP.ERP.gz",
+            ]
+            patterns = [
+                rf"^{ac3}0(OPS|MGX|MGN)(FIN|RAP|ULT)_{ydoy}\d{{4}}_(01D|02D)_01D_ERP\.ERP(\.gz|\.Z)?$",
+                rf"^{ac3}0(OPS|MGX|MGN)FIN_{ws_ydoy}\d{{4}}_07D_01D_ERP\.ERP(\.gz|\.Z)?$",
+            ]
+        elif p_code == "BIA":
+            if ac == "CODE":
+                direct_names = [
+                    f"COD0OPSFIN_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                    f"COD0OPSRAP_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                    f"COD0MGXFIN_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                ]
+                patterns = [
+                    rf"^COD0(OPS|MGX)(FIN|RAP)_{ydoy}\d{{4}}_01D_01D_(OSB|DCB)\.(BIA|BSX)(\.gz|\.Z)?$",
+                ]
+            elif ac == "GFZ":
+                direct_names = [
+                    f"GFZ0MGXRAP_{ydoy}0000_01D_01D_DCB.BIA.gz",
+                    f"GFZ0MGXRAP_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                    f"GFZ0OPSFIN_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                ]
+                patterns = [
+                    rf"^(GFZ|GBM)0(OPS|MGX)(FIN|RAP)_{ydoy}\d{{4}}_01D_01D_(OSB|DCB)\.(BIA|BSX)(\.gz|\.Z)?$",
+                ]
+            else:
+                direct_names = [
+                    f"{ac3}0OPSFIN_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                    f"{ac3}0OPSRAP_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                    f"CAS0MGXRAP_{ydoy}0000_01D_01D_DCB.BIA.gz",
+                    f"COD0OPSRAP_{ydoy}0000_01D_01D_OSB.BIA.gz",
+                    f"GFZ0MGXRAP_{ydoy}0000_01D_01D_DCB.BIA.gz",
+                ]
+                patterns = [
+                    rf"^{ac3}0(OPS|MGX)(FIN|RAP)_{ydoy}\d{{4}}_01D_01D_(OSB|DCB)\.(BIA|BSX)(\.gz|\.Z)?$",
+                    rf"^(CAS|COD|GFZ)0(OPS|MGX)(FIN|RAP)_{ydoy}\d{{4}}_01D_01D_(OSB|DCB)\.(BIA|BSX)(\.gz|\.Z)?$",
+                ]
+        else:
+            # IONEX (Global Ionosphere Maps)
+            if ac == "CODE":
+                direct_names = [
+                    f"COD0OPSFIN_{ydoy}0000_01D_01H_GIM.INX.gz",
+                    f"COD0OPSRAP_{ydoy}0000_01D_01H_GIM.INX.gz",
+                    f"codg{ddd}0.{yy}i.Z",
+                ]
+            elif ac == "ESOC":
+                direct_names = [
+                    f"ESA0OPSFIN_{ydoy}0000_01D_02H_GIM.INX.gz",
+                    f"ESA0OPSRAP_{ydoy}0000_01D_01H_GIM.INX.gz",
+                    f"ESA0OPSRAP_{ydoy}0000_01D_02H_GIM.INX.gz",
+                ]
+            else:
+                direct_names = [
+                    f"{ac3}0OPSFIN_{ydoy}0000_01D_02H_GIM.INX.gz",
+                    f"{ac3}0OPSRAP_{ydoy}0000_01D_02H_GIM.INX.gz",
+                    f"COD0OPSFIN_{ydoy}0000_01D_01H_GIM.INX.gz",
+                    f"igsg{ddd}0.{yy}i.Z",
+                ]
+            patterns = [
+                rf"^{ac3}0(OPS|MGX)(FIN|RAP)_{ydoy}\d{{4}}_01D_(01H|02H)_(GIM|ION)\.INX(\.gz|\.Z)?$",
+                rf"^(COD|ESA|IGS)0OPS(FIN|RAP)_{ydoy}\d{{4}}_01D_(01H|02H)_(GIM|ION)\.INX(\.gz|\.Z)?$",
+                rf"^(codg|igsg|esag){ddd}0\.{yy}i(\.gz|\.Z)?$",
+            ]
+        return {"dirs": dirs, "direct_names": direct_names, "patterns": patterns, "calendar": cal}
+
     # Precise SP3 orbits (ULT / RAP / FIN)
     tier = p_code if p_code in ("ULT", "RAP", "FIN") else "FIN"
     if ac == "CODE":
@@ -689,7 +971,7 @@ def _download_single_ephemeris_item(
         "gps_week": cal["gps_week"],
         "doy": cal["doy"],
         "product_type": product_type,
-        "analysis_center": "IGS/BKG" if product_type == "BRDC" else analysis_center,
+        "analysis_center": "IGS/BKG" if product_type in ("BRDC", "BRDC_V2", "BRDC_V2_GPS", "BRDC_V2_GLO") else analysis_center,
         "filename": "",
         "source_mirror": "",
         "source_url": "",
@@ -863,6 +1145,261 @@ def _download_antex_igs20(
     return rec
 
 
+def _download_gpt3_grid(
+    timeout: tuple[float, float] | float = (5.0, 30.0),
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Download TU Wien empirical troposphere grid ``gpt3_1.grd`` (fallback ``gpt3_5.grd``)."""
+    rec: dict[str, Any] = {
+        "date": "STATIC",
+        "gps_week": 0,
+        "doy": 0,
+        "product_type": "GPT3",
+        "analysis_center": "TU Wien",
+        "filename": "gpt3_1.grd",
+        "source_mirror": "TU Wien VMF",
+        "source_url": _GPT3_URLS[0][1],
+        "status": "failed",
+        "size_kb": 0.0,
+        "note": f"Prenos GPT3 ni uspel — ročni prenos: {_GPT3_URLS[0][1]}",
+        "payload_bytes": None,
+    }
+    requester = session.get if session is not None else requests.get
+    for fname, url in _GPT3_URLS:
+        try:
+            r = requester(url, headers=_HTTP_HEADERS, timeout=timeout, allow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 100_000:
+                head_snip = r.content[:120].lstrip().lower()
+                if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
+                    continue
+                rec.update(
+                    {
+                        "filename": fname,
+                        "source_url": url,
+                        "status": "ok",
+                        "size_kb": round(len(r.content) / 1024.0, 1),
+                        "note": "Preneseno (1°×1° mreža)" if "gpt3_1" in fname else "Preneseno (5°×5° mreža)",
+                        "payload_bytes": r.content,
+                    }
+                )
+                return rec
+        except Exception:
+            continue
+    return rec
+
+
+def _download_ngs_antcal(
+    timeout: tuple[float, float] | float = (5.0, 20.0),
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Download NOAA/NGS official receiver antenna calibration file ``ngs20.atx``."""
+    rec: dict[str, Any] = {
+        "date": "IGS20",
+        "gps_week": 0,
+        "doy": 0,
+        "product_type": "NGS_ANTCAL",
+        "analysis_center": "NOAA/NGS",
+        "filename": "ngs20.atx",
+        "source_mirror": "NOAA NGS ANTCAL",
+        "source_url": _NGS_ANTCAL_PORTAL_URL,
+        "status": "failed",
+        "size_kb": 0.0,
+        "note": f"Prenos ngs20.atx ni uspel — iskalnik anten: {_NGS_ANTCAL_PORTAL_URL}",
+        "payload_bytes": None,
+    }
+    requester = session.get if session is not None else requests.get
+    try:
+        r = requester(_NGS_ANTCAL_ATX_URL, headers=_HTTP_HEADERS, timeout=timeout, allow_redirects=True)
+        if r.status_code == 200 and len(r.content) > 5000 and b"ANTEX" in r.content[:512]:
+            rec.update(
+                {
+                    "source_url": _NGS_ANTCAL_ATX_URL,
+                    "status": "ok",
+                    "size_kb": round(len(r.content) / 1024.0, 1),
+                    "note": f"Preneseno (iskalnik: {_NGS_ANTCAL_PORTAL_URL})",
+                    "payload_bytes": r.content,
+                }
+            )
+    except Exception:
+        pass
+    return rec
+
+
+def _download_slo_quasigeoid(
+    formats: Sequence[str] = ("GRD/GRI", "XYZ", "GEM"),
+    timeout: tuple[float, float] | float = (5.0, 20.0),
+    session: requests.Session | None = None,
+) -> list[dict[str, Any]]:
+    """Discover and download Slovenian national quasigeoid ``SLO_VRP2016/Koper`` archives (GEM, GRD/GRI, XYZ)."""
+    sel_fmts = {str(f).strip().upper() for f in formats} or {"GRD/GRI", "XYZ", "GEM"}
+    requester = session.get if session is not None else requests.get
+    browser_hdrs = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    out_recs: list[dict[str, Any]] = []
+
+    # 1. GEM format for Leica Infinity (Geoservis.si)
+    if "GEM" in sel_fmts:
+        gem_url = _GEOSERVIS_FALLBACK_GEM_ZIP
+        try:
+            r_page = requester(_GEOSERVIS_QUASIGEOID_PAGE, headers=browser_hdrs, timeout=timeout, allow_redirects=True)
+            if r_page.status_code == 200 and r_page.text:
+                for href in _HREF_RE.findall(r_page.text):
+                    low = href.lower()
+                    if ("vrp2016" in low or "svrp2016" in low) and low.endswith((".zip", ".gem")):
+                        gem_url = urljoin(_GEOSERVIS_QUASIGEOID_PAGE, href)
+                        break
+        except Exception:
+            pass
+
+        gem_rec: dict[str, Any] = {
+            "date": "SVS2010",
+            "gps_week": 0,
+            "doy": 0,
+            "product_type": "SLO_VRP2016",
+            "analysis_center": "GURS/Geoservis",
+            "filename": gem_url.rstrip("/").split("/")[-1] or "D96-TM_SVRP2016-KP.zip",
+            "source_mirror": "Geoservis.si (GEM)",
+            "source_url": gem_url,
+            "status": "failed",
+            "size_kb": 0.0,
+            "note": f"Ročni prenos GEM (Leica Infinity): {_GEOSERVIS_QUASIGEOID_PAGE}",
+            "payload_bytes": None,
+        }
+        try:
+            r_zip = requester(gem_url, headers=browser_hdrs, timeout=timeout, allow_redirects=True)
+            if r_zip.status_code == 200 and len(r_zip.content) > 1000:
+                head_snip = r_zip.content[:120].lstrip().lower()
+                if not (head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html")):
+                    gem_rec.update(
+                        {
+                            "status": "ok",
+                            "size_kb": round(len(r_zip.content) / 1024.0, 1),
+                            "note": "Preneseno (SLO_VRP2016/Koper GEM za Leica Infinity)",
+                            "payload_bytes": r_zip.content,
+                        }
+                    )
+        except Exception:
+            pass
+        out_recs.append(gem_rec)
+
+    # 2. Official GRD/GRI & XYZ formats from GURS e-Prostor
+    want_gurs = ("GRD/GRI" in sel_fmts) or ("XYZ" in sel_fmts)
+    if want_gurs:
+        gurs_found = False
+        try:
+            r_ep = requester(_EPROSTOR_QUASIGEOID_PAGE, headers=browser_hdrs, timeout=timeout, allow_redirects=True)
+            if r_ep.status_code == 200 and r_ep.text:
+                cand_links: list[str] = []
+                for href in _HREF_RE.findall(r_ep.text):
+                    low = href.lower()
+                    if any(k in low for k in ("vrp2016", "koper", "kvazigeoid", "geoid")) and low.endswith(
+                        (".zip", ".grd", ".gri", ".xyz", ".txt")
+                    ):
+                        full_u = urljoin(_EPROSTOR_QUASIGEOID_PAGE, href)
+                        if full_u not in cand_links:
+                            cand_links.append(full_u)
+                for c_url in cand_links[:4]:
+                    try:
+                        r_f = requester(c_url, headers=browser_hdrs, timeout=timeout, allow_redirects=True)
+                        if r_f.status_code == 200 and len(r_f.content) > 512:
+                            head_snip = r_f.content[:120].lstrip().lower()
+                            if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
+                                continue
+                            gurs_found = True
+                            out_recs.append(
+                                {
+                                    "date": "SVS2010",
+                                    "gps_week": 0,
+                                    "doy": 0,
+                                    "product_type": "SLO_VRP2016",
+                                    "analysis_center": "GURS e-Prostor",
+                                    "filename": c_url.rstrip("/").split("/")[-1],
+                                    "source_mirror": "e-Prostor (GURS)",
+                                    "source_url": c_url,
+                                    "status": "ok",
+                                    "size_kb": round(len(r_f.content) / 1024.0, 1),
+                                    "note": "Preneseno (SLO_VRP2016/Koper GRD/GRI/XYZ)",
+                                    "payload_bytes": r_f.content,
+                                }
+                            )
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+        if not gurs_found:
+            out_recs.append(
+                {
+                    "date": "SVS2010",
+                    "gps_week": 0,
+                    "doy": 0,
+                    "product_type": "SLO_VRP2016",
+                    "analysis_center": "GURS e-Prostor",
+                    "filename": "SLO_VRP2016_Koper (GRD/GRI, XYZ)",
+                    "source_mirror": "e-Prostor (GURS)",
+                    "source_url": _EPROSTOR_QUASIGEOID_PAGE,
+                    "status": "manual_link",
+                    "size_kb": 0.0,
+                    "note": (
+                        f"ℹ️ Portal e-Prostor zahteva neposreden prenos v brskalniku za GRD/GRI in XYZ: "
+                        f"{_EPROSTOR_QUASIGEOID_PAGE}"
+                    ),
+                    "payload_bytes": None,
+                }
+            )
+
+    return out_recs
+
+
+def download_geodetic_reference_products(
+    *,
+    include_antex: bool = False,
+    include_quasigeoid_slo: bool = False,
+    quasigeoid_formats: Sequence[str] = ("GRD/GRI", "XYZ", "GEM"),
+    include_gpt3: bool = False,
+    include_ngs_antcal: bool = False,
+    session: requests.Session | None = None,
+) -> list[dict[str, Any]]:
+    """Download selected date-independent geodetic reference models (ANTEX, SLO_VRP2016, GPT3, NGS ANTCAL)."""
+    owns_session = session is None
+    active_session = session if session is not None else _make_pooled_session()
+    recs: list[dict[str, Any]] = []
+    try:
+        if include_antex:
+            recs.append(_download_antex_igs20(timeout=DEFAULT_HTTP_TIMEOUT, session=active_session))
+        if include_quasigeoid_slo:
+            recs.extend(_download_slo_quasigeoid(formats=quasigeoid_formats, session=active_session))
+        if include_gpt3:
+            recs.append(_download_gpt3_grid(session=active_session))
+        if include_ngs_antcal:
+            recs.append(_download_ngs_antcal(session=active_session))
+    finally:
+        if owns_session:
+            active_session.close()
+    return recs
+
+
+_ZIP_SUBFOLDER_MAP: dict[str, str] = {
+    "ULT": "efemeride_SP3",
+    "RAP": "efemeride_SP3",
+    "FIN": "efemeride_SP3",
+    "BRDC": "broadcast_RINEX",
+    "BRDC_V2": "broadcast_RINEX",
+    "BRDC_V2_GPS": "broadcast_RINEX",
+    "BRDC_V2_GLO": "broadcast_RINEX",
+    "CLK": "ure_CLK",
+    "ERP": "orientacija_ERP",
+    "BIA": "pristranskosti_BIA",
+    "IONEX": "ionosfera_IONEX",
+    "ANTEX": "antene_ANTEX",
+    "NGS_ANTCAL": "antene_ANTEX",
+    "GPT3": "troposfera_GPT3",
+    "SLO_VRP2016": "kvazigeoid_SLO_VRP2016",
+}
+
+
 def build_ephemerides_zip(
     records: Sequence[dict[str, Any]],
     *,
@@ -870,45 +1407,47 @@ def build_ephemerides_zip(
     end_date: date,
     lang: str = "sl",
 ) -> tuple[bytes, str]:
-    """Bundle downloaded ephemerides and a structured ``MANIFEST_EFEMERIDE.txt`` into a ZIP archive."""
+    """Bundle downloaded GNSS/geodetic products and ``MANIFEST_GNSS_PRODUKTI.txt`` into an organized ZIP archive."""
     buf = io.BytesIO()
     manifest_lines: list[str] = [
         "====================================================================",
-        "GEODETSKI PAKET GNSS EFEMERID (DALJINSKO ZAZNAVANJE)"
+        "GEODETSKI PAKET GNSS PRODUKTOV IN KVAZIGEOIDA (DALJINSKO ZAZNAVANJE)"
         if lang == "sl"
-        else "GEODETIC GNSS EPHEMERIDES PACKAGE",
+        else "GEODETIC GNSS PRODUCTS & QUASIGEOID PACKAGE",
         "====================================================================",
         f"Period: {start_date.isoformat()} .. {end_date.isoformat()}",
         f"Generated (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         "",
-        "Date       | WWWW | DOY | Prod | Center  | Status      | Filename | Source",
-        "-----------+------+-----+------+---------+-------------+----------+-------",
+        "Date       | WWWW | DOY | Prod        | Center         | Status      | Filename | Source",
+        "-----------+------+-----+-------------+----------------+-------------+----------+-------",
     ]
     written_names: set[str] = set()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for r in records:
             st_str = str(r.get("status") or "")
             fname = str(r.get("filename") or "")
+            p_type = str(r.get("product_type") or "OTHER").upper()
             payload = r.get("payload_bytes")
             manifest_lines.append(
                 f"{str(r.get('date', '')):10s} | {int(r.get('gps_week', 0)):4d} | {int(r.get('doy', 0)):3d} | "
-                f"{str(r.get('product_type', '')):4s} | {str(r.get('analysis_center', '')):7s} | "
+                f"{p_type:11s} | {str(r.get('analysis_center', '')):14s} | "
                 f"{st_str:11s} | {fname or '—'} | {r.get('source_url') or r.get('note') or ''}"
             )
             if st_str == "ok" and isinstance(payload, (bytes, bytearray)) and fname:
-                arc_dir = str(r.get("product_type") or "OTHER").upper()
+                arc_dir = _ZIP_SUBFOLDER_MAP.get(p_type, p_type)
                 arc_path = f"{arc_dir}/{fname}"
                 if arc_path in written_names:
-                    arc_path = f"{arc_dir}/{r.get('analysis_center', 'AC')}_{fname}"
+                    ac_slug = re.sub(r"[^A-Za-z0-9_-]", "_", str(r.get("analysis_center", "AC")))
+                    arc_path = f"{arc_dir}/{ac_slug}_{fname}"
                 written_names.add(arc_path)
                 zf.writestr(arc_path, bytes(payload))
 
-        zf.writestr("MANIFEST_EFEMERIDE.txt", ("\n".join(manifest_lines) + "\n").encode("utf-8"))
+        zf.writestr("MANIFEST_GNSS_PRODUKTI.txt", ("\n".join(manifest_lines) + "\n").encode("utf-8"))
 
     zip_fname = (
-        f"GNSS_Efemeride_{start_date.isoformat()}_do_{end_date.isoformat()}.zip"
+        f"GNSS_Produkti_{start_date.isoformat()}_do_{end_date.isoformat()}.zip"
         if start_date != end_date
-        else f"GNSS_Efemeride_{start_date.isoformat()}.zip"
+        else f"GNSS_Produkti_{start_date.isoformat()}.zip"
     )
     return buf.getvalue(), zip_fname
 
@@ -920,18 +1459,25 @@ def download_gnss_ephemerides_batch(
     product_types: Sequence[str] = ("BRDC", "FIN"),
     analysis_centers: Sequence[str] = ("CODE", "IGS"),
     include_antex: bool = False,
+    include_quasigeoid_slo: bool = False,
+    quasigeoid_formats: Sequence[str] = ("GRD/GRI", "XYZ", "GEM"),
+    include_gpt3: bool = False,
+    include_ngs_antcal: bool = False,
     decompress_gz: bool = True,
     nasa_token: str = "",
     lang: str = "sl",
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Download multi-day GNSS ephemerides in parallel and bundle them into a ready-to-use ZIP archive."""
+    """Download multi-day GNSS products and static geodetic models in parallel into an organized ZIP archive."""
     if end_date < start_date:
         start_date, end_date = end_date, start_date
     n_days = min(MAX_BATCH_DAYS, (end_date - start_date).days + 1)
     dates = [start_date + timedelta(days=i) for i in range(n_days)]
 
-    sel_prods = [p.upper() for p in product_types if p.upper() in EPHEMERIS_PRODUCTS] or ["BRDC"]
+    has_static = bool(include_antex or include_quasigeoid_slo or include_gpt3 or include_ngs_antcal)
+    sel_prods = [p.upper() for p in product_types if p.upper() in EPHEMERIS_PRODUCTS]
+    if not sel_prods and not has_static:
+        sel_prods = ["BRDC"]
     sel_acs = [a.upper() for a in analysis_centers if a.upper() in ANALYSIS_CENTERS] or ["CODE"]
 
     tasks: list[tuple[date, str, str]] = []
@@ -939,11 +1485,22 @@ def download_gnss_ephemerides_batch(
         for p in sel_prods:
             if p == "BRDC":
                 tasks.append((d, "BRDC", "IGS"))
+            elif p == "BRDC_V2":
+                tasks.append((d, "BRDC_V2_GPS", "IGS"))
+                tasks.append((d, "BRDC_V2_GLO", "IGS"))
             else:
                 for ac in sel_acs:
                     tasks.append((d, p, ac))
 
-    total_jobs = len(tasks) + (1 if include_antex else 0)
+    n_static_jobs = sum(
+        [
+            1 if include_antex else 0,
+            1 if include_quasigeoid_slo else 0,
+            1 if include_gpt3 else 0,
+            1 if include_ngs_antcal else 0,
+        ]
+    )
+    total_jobs = max(1, len(tasks) + n_static_jobs)
     records: list[dict[str, Any]] = []
     done_cnt = 0
 
@@ -956,54 +1513,67 @@ def download_gnss_ephemerides_batch(
     dir_lock = threading.Lock()
 
     try:
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futs = {
-                pool.submit(
-                    _download_single_ephemeris_item,
-                    d,
-                    p,
-                    ac,
-                    nasa_token=nasa_token,
-                    decompress_gz=decompress_gz,
-                    timeout=DEFAULT_HTTP_TIMEOUT,
-                    session=shared_session,
-                    dir_cache=dir_cache,
-                    dir_lock=dir_lock,
-                ): (d, p, ac)
-                for (d, p, ac) in tasks
-            }
-            for fut in as_completed(futs):
-                done_cnt += 1
-                try:
-                    rec = fut.result()
-                except Exception as exc:
-                    d_f, p_f, ac_f = futs[fut]
-                    cal_f = date_to_gnss_calendar(d_f)
-                    rec = {
-                        "date": d_f.isoformat(),
-                        "gps_week": cal_f["gps_week"],
-                        "doy": cal_f["doy"],
-                        "product_type": p_f,
-                        "analysis_center": ac_f,
-                        "filename": "",
-                        "source_mirror": "",
-                        "source_url": "",
-                        "status": "failed",
-                        "size_kb": 0.0,
-                        "note": str(exc),
-                        "payload_bytes": None,
-                    }
-                records.append(rec)
-                _prog(
-                    f"Prenos {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
-                    if lang == "sl"
-                    else f"Downloading {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
-                )
+        if tasks:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                futs = {
+                    pool.submit(
+                        _download_single_ephemeris_item,
+                        d,
+                        p,
+                        ac,
+                        nasa_token=nasa_token,
+                        decompress_gz=decompress_gz,
+                        timeout=DEFAULT_HTTP_TIMEOUT,
+                        session=shared_session,
+                        dir_cache=dir_cache,
+                        dir_lock=dir_lock,
+                    ): (d, p, ac)
+                    for (d, p, ac) in tasks
+                }
+                for fut in as_completed(futs):
+                    done_cnt += 1
+                    try:
+                        rec = fut.result()
+                    except Exception as exc:
+                        d_f, p_f, ac_f = futs[fut]
+                        cal_f = date_to_gnss_calendar(d_f)
+                        rec = {
+                            "date": d_f.isoformat(),
+                            "gps_week": cal_f["gps_week"],
+                            "doy": cal_f["doy"],
+                            "product_type": p_f,
+                            "analysis_center": ac_f,
+                            "filename": "",
+                            "source_mirror": "",
+                            "source_url": "",
+                            "status": "failed",
+                            "size_kb": 0.0,
+                            "note": str(exc),
+                            "payload_bytes": None,
+                        }
+                    records.append(rec)
+                    _prog(
+                        f"Prenos {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
+                        if lang == "sl"
+                        else f"Downloading {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
+                    )
 
-        if include_antex:
-            done_cnt += 1
-            _prog("Prenašam ANTEX (igs20.atx)..." if lang == "sl" else "Downloading ANTEX (igs20.atx)...")
-            records.append(_download_antex_igs20(timeout=DEFAULT_HTTP_TIMEOUT, session=shared_session))
+        if has_static:
+            _prog(
+                "Prenašam referenčne geodetske modele (ANTEX / kvazigeoid / GPT3 / NGS)..."
+                if lang == "sl"
+                else "Downloading reference geodetic models (ANTEX / quasigeoid / GPT3 / NGS)..."
+            )
+            static_recs = download_geodetic_reference_products(
+                include_antex=include_antex,
+                include_quasigeoid_slo=include_quasigeoid_slo,
+                quasigeoid_formats=quasigeoid_formats,
+                include_gpt3=include_gpt3,
+                include_ngs_antcal=include_ngs_antcal,
+                session=shared_session,
+            )
+            records.extend(static_recs)
+            done_cnt += n_static_jobs
     finally:
         shared_session.close()
 
@@ -1011,11 +1581,12 @@ def download_gnss_ephemerides_batch(
     zip_bytes, zip_filename = build_ephemerides_zip(records, start_date=start_date, end_date=end_date, lang=lang)
 
     if progress_cb is not None:
-        progress_cb(1.0, "Paket efemerid pripravljen." if lang == "sl" else "Ephemeris package ready.")
+        progress_cb(1.0, "Paket GNSS produktov pripravljen." if lang == "sl" else "GNSS products package ready.")
 
     n_ok = sum(1 for r in records if r["status"] == "ok")
     n_unavail = sum(1 for r in records if r["status"] == "unavailable")
     n_fail = sum(1 for r in records if r["status"] == "failed")
+    n_manual = sum(1 for r in records if r["status"] == "manual_link")
 
     # Strip raw bytes from summary records returned for UI display (keep ZIP bytes cleanly)
     clean_summary_records = [{k: v for k, v in r.items() if k != "payload_bytes"} for r in records]
@@ -1026,5 +1597,6 @@ def download_gnss_ephemerides_batch(
         "n_ok": n_ok,
         "n_unavailable": n_unavail,
         "n_failed": n_fail,
+        "n_manual": n_manual,
         "n_total": len(records),
     }
