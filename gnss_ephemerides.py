@@ -368,12 +368,39 @@ def check_range_availability(
 _HREF_RE = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
 
 
+_EPOCH_RANK = {"0000": 0, "1800": 1, "1200": 2, "0600": 3, "0300": 4}
+_EPOCH_EXTRACT_RE = re.compile(r"_\d{7}(\d{4})_")
+
+
+def _rank_ephemeris_filename(fname: str) -> tuple[int, int, int, str]:
+    """Rank candidate ephemeris filenames: OPS > MGX/MGN, 0000 > 1800/1200/0600, .gz > .Z."""
+    up = fname.upper()
+    if "0OPS" in up:
+        stream_rank = 0
+    elif any(k in up for k in ("0MGX", "0MGN", "0R03", "0DEM")):
+        stream_rank = 1
+    else:
+        stream_rank = 2
+
+    m_ep = _EPOCH_EXTRACT_RE.search(up)
+    ep_rank = _EPOCH_RANK.get(m_ep.group(1), 5) if m_ep else 5
+
+    if up.endswith(".GZ"):
+        ext_rank = 0
+    elif up.endswith(".Z"):
+        ext_rank = 2
+    else:
+        ext_rank = 1
+
+    return (stream_rank, ep_rank, ext_rank, up)
+
+
 def extract_matching_links_from_html(
     html_text: str,
     regex_patterns: Sequence[str],
     base_url: str = "",
 ) -> list[str]:
-    """Parse an Apache/Nginx/IGS HTML directory index and return matching file URLs (newest/first priority)."""
+    """Parse an Apache/Nginx/IGS HTML directory index and return ranked matching file URLs."""
     if not html_text:
         return []
     raw_hrefs = _HREF_RE.findall(html_text)
@@ -384,17 +411,16 @@ def extract_matching_links_from_html(
     seen: set[str] = set()
     for pat in regex_patterns:
         rx = re.compile(pat, re.IGNORECASE)
-        hits: list[str] = []
+        hits: list[tuple[tuple[int, int, int, str], str]] = []
         for href in raw_hrefs:
             fname = href.rstrip("/").split("/")[-1]
             if rx.search(fname):
                 full_u = urljoin(base_url, href) if base_url else fname
                 if full_u not in seen:
                     seen.add(full_u)
-                    hits.append(full_u)
-        # Prefer latest epoch (e.g. 1800 over 0000 for Ultra-Rapid) by sorting descending
-        hits.sort(reverse=True)
-        matched.extend(hits)
+                    hits.append((_rank_ephemeris_filename(fname), full_u))
+        hits.sort(key=lambda item: item[0])
+        matched.extend(u for _, u in hits)
     return matched
 
 
@@ -430,9 +456,9 @@ def build_ephemeris_sources(
             f"brdm{ddd}0.{str(yyyy)[2:]}p.gz",
         ]
         patterns = [
-            rf"^BRDC00IGS_R_{ydoy}\d{{4}}_01D_MN\.rnx(\.gz)?$",
-            rf"^BRDC00WRD_R_{ydoy}\d{{4}}_01D_MN\.rnx(\.gz)?$",
-            rf"^BRD[M4]00DLR_S_{ydoy}\d{{4}}_01D_MN\.rnx(\.gz)?$",
+            rf"^BRDC00IGS_R_{ydoy}\d{{4}}_01D_MN\.rnx(\.gz|\.Z)?$",
+            rf"^BRDC00WRD_R_{ydoy}\d{{4}}_01D_MN\.rnx(\.gz|\.Z)?$",
+            rf"^BRD[M4]00DLR_S_{ydoy}\d{{4}}_01D_MN\.rnx(\.gz|\.Z)?$",
             rf"^brdm{ddd}0\.{str(yyyy)[2:]}p(\.gz|\.Z)?$",
         ]
         return {"dirs": dirs, "direct_names": direct_names, "patterns": patterns, "calendar": cal}
@@ -440,11 +466,16 @@ def build_ephemeris_sources(
     # Precise SP3 orbits (ULT / RAP / FIN)
     tier = p_code if p_code in ("ULT", "RAP", "FIN") else "FIN"
     if ac == "CODE":
+        # SOPAC archives COD0OPSFIN, COD0OPSRAP, and COD0OPSULT permanently over fast HTTPS;
+        # Switch S3 holds permanent COD0OPSFIN; BKG IGS acts as secondary open mirror.
         dirs = [
-            ("CODE AIUB", f"http://ftp.aiub.unibe.ch/CODE/{yyyy}/", False),
-            ("CODE AIUB (Recent)", "http://ftp.aiub.unibe.ch/CODE/", False),
+            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
             ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
+            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
         ]
+        if nasa_token:
+            dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
+
         if tier == "ULT":
             direct_names = [
                 f"COD0OPSULT_{ydoy}0000_02D_05M_ORB.SP3.gz",
@@ -461,27 +492,28 @@ def build_ephemeris_sources(
             direct_names = [
                 f"COD0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"COD0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"COD0R03FIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"COD{wwww}{dow}.EPH.Z",
             ]
         patterns = [
-            rf"^COD0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
-            rf"^COD0MGX{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
+            rf"^COD0(OPS|MGX|R03){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
             rf"^COD{wwww}{dow}\.(EPH|SP3)(\.gz|\.Z)?$",
         ]
     elif ac == "ESOC":
         dirs = [
             ("ESOC ESA", f"https://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
-            ("ESOC ESA (HTTP)", f"http://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
+            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
         ]
+        if nasa_token:
+            dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
+
         if tier == "ULT":
             direct_names = [
-                f"ESA0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
                 f"ESA0OPSULT_{ydoy}0000_02D_05M_ORB.SP3.gz",
-                f"ESA0OPSULT_{ydoy}1800_02D_15M_ORB.SP3.gz",
+                f"ESA0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
                 f"ESA0OPSULT_{ydoy}1800_02D_05M_ORB.SP3.gz",
-                f"ESA0OPSULT_{ydoy}1200_02D_15M_ORB.SP3.gz",
                 f"ESA0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
-                f"ESA0OPSULT_{ydoy}0600_02D_15M_ORB.SP3.gz",
                 f"ESA0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
             ]
         elif tier == "RAP":
@@ -493,15 +525,17 @@ def build_ephemeris_sources(
             direct_names = [
                 f"ESA0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"ESA0MGNFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"ESA0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"esa{wwww}{dow}.sp3.Z",
             ]
         patterns = [
-            rf"^ESA0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
-            rf"^ESA0MGN{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
+            rf"^ESA0(OPS|MGN|MGX){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
             rf"^esa{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
     elif ac == "GFZ":
+        # SOPAC permanently archives GFZ0OPSRAP, GFZ0MGXRAP, and GFZ0OPSULT over fast HTTPS.
         dirs = [
+            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
             ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
         ]
         if nasa_token:
@@ -510,7 +544,6 @@ def build_ephemeris_sources(
         if tier == "ULT":
             direct_names = [
                 f"GFZ0OPSULT_{ydoy}0000_02D_05M_ORB.SP3.gz",
-                f"GFZ0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
                 f"GFZ0OPSULT_{ydoy}1800_02D_05M_ORB.SP3.gz",
                 f"GFZ0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
                 f"GFZ0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
@@ -521,21 +554,27 @@ def build_ephemeris_sources(
                 f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
             ]
         else:
+            # GFZ discontinued operational FIN in open IGS archives and publishes GFZ0MGXRAP
+            # (Multi-GNSS Rapid, 5-min SP3) as its flagship orbit product.
             direct_names = [
                 f"GFZ0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GBM0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"gfz{wwww}{dow}.sp3.Z",
             ]
         patterns = [
-            rf"^GFZ0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
-            rf"^GFZ0MGX{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
+            rf"^(GFZ|GBM)0(OPS|MGX){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
+            rf"^GFZ0MGXRAP_{ydoy}\d{{4}}_01D_(05M|15M)_ORB\.SP3(\.gz|\.Z)?$" if tier == "FIN" else r"^$",
             rf"^gfz{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
+        patterns = [p for p in patterns if p != r"^$"]
     else:
-        # IGS Combined (and other 3-letter ACs) -> BKG IGS and optional NASA CDDIS
+        # IGS Combined (and other 3-letter ACs) -> BKG IGS, SOPAC IGS, and optional NASA CDDIS
         ac3 = ac[:3]
         dirs = [
             ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
         ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
@@ -559,10 +598,10 @@ def build_ephemeris_sources(
                 f"{ac3}0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"{ac3.lower()}{wwww}{dow}.sp3.Z",
             ]
+        legacy_pfx = "igu" if tier == "ULT" else ("igr" if tier == "RAP" else ac3.lower())
         patterns = [
-            rf"^{ac3}0OPS{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
-            rf"^{ac3}0MGX{tier}_{ydoy}\d{{4}}_\d{{2}}[DH]_\d{{2}}M_ORB\.SP3(\.gz)?$",
-            rf"^{ac3.lower()}{wwww}{dow}\.sp3(\.gz|\.Z)?$",
+            rf"^{ac3}0(OPS|MGX){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
+            rf"^{legacy_pfx}{wwww}{dow}(_\d{{2}})?\.sp3(\.gz|\.Z)?$",
         ]
 
     return {"dirs": dirs, "direct_names": direct_names, "patterns": patterns, "calendar": cal}
@@ -572,11 +611,21 @@ def build_ephemeris_sources(
 # 4. Single-Item & Parallel Batch Downloader + ZIP Bundler
 # ---------------------------------------------------------------------------
 def _maybe_decompress_gz(filename: str, raw_bytes: bytes, decompress_gz: bool) -> tuple[str, bytes]:
-    """Decompress ``.gz`` payload into plain ``.sp3`` / ``.rnx`` when requested."""
-    if decompress_gz and filename.lower().endswith(".gz"):
+    """Decompress ``.gz`` (or ``.Z`` if ``unlzw3`` is available) into plain ``.sp3`` / ``.rnx`` when requested."""
+    if not decompress_gz:
+        return filename, raw_bytes
+    if filename.lower().endswith(".gz"):
         try:
             plain = gzip.decompress(raw_bytes)
             return filename[:-3], plain
+        except Exception:
+            return filename, raw_bytes
+    if filename.endswith(".Z"):
+        try:
+            import unlzw3  # type: ignore[import-not-found]
+
+            plain = unlzw3.unlzw(raw_bytes)
+            return filename[:-2], plain
         except Exception:
             return filename, raw_bytes
     return filename, raw_bytes
@@ -681,6 +730,13 @@ def _download_single_ephemeris_item(
                         if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
                             continue
                         out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
+                        dl_note = (
+                            "Preneseno (GFZ MGEX Rapid)"
+                            if str(product_type).strip().upper() == "FIN"
+                            and str(analysis_center).strip().upper() == "GFZ"
+                            and "MGXRAP" in out_name.upper()
+                            else "Preneseno"
+                        )
                         base_rec.update(
                             {
                                 "filename": out_name,
@@ -688,7 +744,7 @@ def _download_single_ephemeris_item(
                                 "source_url": cand_url,
                                 "status": "ok",
                                 "size_kb": round(len(out_bytes) / 1024.0, 1),
-                                "note": "Preneseno",
+                                "note": dl_note,
                                 "payload_bytes": out_bytes,
                             }
                         )
@@ -724,6 +780,13 @@ def _download_single_ephemeris_item(
                             if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
                                 continue
                             out_name, out_bytes = _maybe_decompress_gz(fname_m, r_file.content, decompress_gz)
+                            dl_note = (
+                                "Preneseno (GFZ MGEX Rapid)"
+                                if str(product_type).strip().upper() == "FIN"
+                                and str(analysis_center).strip().upper() == "GFZ"
+                                and "MGXRAP" in out_name.upper()
+                                else "Preneseno (indeks)"
+                            )
                             base_rec.update(
                                 {
                                     "filename": out_name,
@@ -731,7 +794,7 @@ def _download_single_ephemeris_item(
                                     "source_url": match_url,
                                     "status": "ok",
                                     "size_kb": round(len(out_bytes) / 1024.0, 1),
-                                    "note": "Preneseno (indeks)",
+                                    "note": dl_note,
                                     "payload_bytes": out_bytes,
                                 }
                             )
@@ -742,14 +805,21 @@ def _download_single_ephemeris_item(
         if owns_session:
             active_session.close()
 
-    if str(product_type).strip().upper() == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
+    p_up = str(product_type).strip().upper()
+    ac_up = str(analysis_center).strip().upper()
+    if p_up == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
         base_rec["note"] = "ℹ️ Ultra-Rapid (ULT) za starejši datum ni več v arhivu zrcala — uporabite RAP ali FIN."
+    elif p_up == "FIN" and ac_up == "IGS":
+        base_rec["note"] = (
+            "ℹ️ IGS Combined Final (IGS0OPSFIN) še ni objavljen na odprtih strežnikih (BKG/SOPAC) "
+            "— uporabite CODE FIN, ESOC FIN ali IGS RAP."
+        )
     elif avail["status"] == "pending":
         base_rec["note"] = (
             f"Datoteka še ni najdena na strežnikih (predvidena objava: {avail['expected_release_date']})."
         )
     else:
-        base_rec["note"] = "Datoteka ni bila najdena na nobenem odprtem IGS/CODE/ESOC strežniku."
+        base_rec["note"] = "Datoteka ni bila najdena na nobenem odprtem IGS/SOPAC/CODE/ESOC strežniku."
     return base_rec
 
 
