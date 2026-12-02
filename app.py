@@ -220,9 +220,15 @@ from gnss_ephemerides import (
     download_gnss_ephemerides_batch,
     get_active_nasa_earthdata_token,
 )
+import gnss_plan as _gp_mod
+
+if not (hasattr(_gp_mod, "PLOTLY_TOUCH_SAFE_CONFIG") and hasattr(_gp_mod, "make_plotly_touch_safe")):
+    _gp_mod = importlib.reload(_gp_mod)
+
 from gnss_plan import (
     CONSTELLATIONS as GNSS_CONSTELLATIONS,
     CONSTELLATION_COLORS as GNSS_CONST_COLORS,
+    PLOTLY_TOUCH_SAFE_CONFIG,
     build_animated_skyplot_figure,
     build_gnss_dop_figure,
     build_gnss_field_report_txt,
@@ -230,6 +236,7 @@ from gnss_plan import (
     fetch_gnss_tle_catalog,
     fetch_noaa_kp_index,
     find_optimal_gnss_windows,
+    make_plotly_touch_safe,
     recommend_gnss_survey_strategy,
     run_gnss_mission_plan,
 )
@@ -618,12 +625,7 @@ NOMINATIM_SEARCH_URL: str = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_USER_AGENT: str = "DaljinskoZaznavanjeSLO/1.0 (https://github.com/zanlesnik13-cpu/Daljinsko-zaznavanje)"
 
 PLOTLY_VIEWER_HEIGHT: int = 580
-PLOTLY_VIEWER_CONFIG: dict[str, Any] = {
-    "scrollZoom": True,
-    "displayModeBar": True,
-    "displaylogo": False,
-    "modeBarButtonsToRemove": ["lasso2d", "select2d"],
-}
+PLOTLY_VIEWER_CONFIG: dict[str, Any] = dict(PLOTLY_TOUCH_SAFE_CONFIG)
 
 SLOVENIA_PRESETS: dict[str, dict[str, Any]] = {
     "Ljubljana (Barje/Center)": {
@@ -3551,13 +3553,13 @@ def render_interactive_raster_plotly(
             scaleratio=1,
             constrain="domain",
         ),
-        dragmode="zoom",
+        dragmode=False,
         plot_bgcolor="#F1F5F9",
         paper_bgcolor="#FFFFFF",
         margin=dict(l=65, r=25, t=52, b=50),
         height=height,
     )
-    return fig
+    return make_plotly_touch_safe(fig, hovermode="closest")
 
 
 def _build_optical_rgb_plotly(
@@ -5200,7 +5202,7 @@ def _render_relief_and_profile_section(
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
             margin=dict(l=55, r=55, t=55, b=45),
         )
-        st.plotly_chart(fig_prof, width="stretch", key=f"{key_prefix}_profile_plotly")
+        st.plotly_chart(make_plotly_touch_safe(fig_prof, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"{key_prefix}_profile_plotly")
 
         st.download_button(
             label=t("profile_btn_dl_csv"),
@@ -5371,9 +5373,9 @@ def _render_tab1_scene_viewer_fragment(
             )
 
         st.plotly_chart(
-            fig_scene,
+            make_plotly_touch_safe(fig_scene, hovermode="closest"),
             width="stretch",
-            config=PLOTLY_VIEWER_CONFIG,
+            config=PLOTLY_TOUCH_SAFE_CONFIG,
             key="tab1_plotly_raster_viewer",
         )
 
@@ -5571,9 +5573,9 @@ def _render_tab2_sar_viewer_fragment(
             resolution_m=float(sar_meta["resolution_m"]),
         )
         st.plotly_chart(
-            fig_water,
+            make_plotly_touch_safe(fig_water, hovermode="closest"),
             width="stretch",
-            config=PLOTLY_VIEWER_CONFIG,
+            config=PLOTLY_TOUCH_SAFE_CONFIG,
             key="tab2_sar_water_plotly_viewer",
         )
 
@@ -5582,7 +5584,7 @@ def _render_tab2_sar_viewer_fragment(
         threshold_db=float(sar_thr_db),
         date_str=sar_meta["date_str"],
     )
-    st.plotly_chart(hist_vv, width="stretch", key="tab2_sar_vv_hist")
+    st.plotly_chart(make_plotly_touch_safe(hist_vv, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_sar_vv_hist")
 
     water_tif_bytes = export_to_geotiff_bytes(mask_da, target_epsg=sar_meta["crs"])
     epsg_num = sar_meta["crs"].replace("EPSG:", "")
@@ -5849,9 +5851,9 @@ def _render_tab2_index_viewer_fragment(
             sensor_name=idx_meta["sensor_name"],
         )
         st.plotly_chart(
-            fig_idx,
+            make_plotly_touch_safe(fig_idx, hovermode="closest"),
             width="stretch",
-            config=PLOTLY_VIEWER_CONFIG,
+            config=PLOTLY_TOUCH_SAFE_CONFIG,
             key="tab2_index_plotly_viewer",
         )
 
@@ -5860,7 +5862,7 @@ def _render_tab2_index_viewer_fragment(
         index_key=idx_meta["index_key"],
         date_str=idx_meta["date_str"],
     )
-    st.plotly_chart(fig_hist, width="stretch", key="tab2_index_hist")
+    st.plotly_chart(make_plotly_touch_safe(fig_hist, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_index_hist")
 
     idx_tif_bytes = st.session_state.get("tab2_tif_bytes")
     if idx_tif_bytes:
@@ -6083,9 +6085,9 @@ def _render_comp3_swipe_fragment(
                 view_layer=view_layer,
             )
             st.plotly_chart(
-                fig_ch,
+                make_plotly_touch_safe(fig_ch, hovermode="closest"),
                 width="stretch",
-                config=PLOTLY_VIEWER_CONFIG,
+                config=PLOTLY_TOUCH_SAFE_CONFIG,
                 key="tab3_change_plotly_viewer",
             )
 
@@ -7130,7 +7132,7 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
         selected_ep_idx=int(chosen_ep_idx),
         lang=lang,
     )
-    st.plotly_chart(fig_sky, width="stretch", key=f"{key_prefix}_skyplot_plotly")
+    st.plotly_chart(make_plotly_touch_safe(fig_sky, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"{key_prefix}_skyplot_plotly")
 
     # Compact Table of Satellites at Selected Epoch
     ep_sats = gnss_res["epoch_sat_states"][int(chosen_ep_idx)]
@@ -9108,7 +9110,7 @@ def _render_ai_chat_analysis_fragment(
                 font=dict(color="#0F172A"),
                 margin=dict(l=48, r=20, t=42, b=42),
             )
-            st.plotly_chart(fig_prof, width="stretch", key=f"ai_chat_dem_prof_{result_id}")
+            st.plotly_chart(make_plotly_touch_safe(fig_prof, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"ai_chat_dem_prof_{result_id}")
 
     elif ai_kind_show == "gnss_plan":
         g_res = ai_res_show.get("gnss_result") or {}
@@ -9189,7 +9191,7 @@ def _render_ai_chat_analysis_fragment(
                     legend=dict(orientation="h", yanchor="bottom", y=-0.20, xanchor="center", x=0.5),
                     margin=dict(l=48, r=20, t=42, b=52),
                 )
-                st.plotly_chart(fig_g, width="stretch", key=f"ai_chat_gnss_plotly_{result_id}")
+                st.plotly_chart(make_plotly_touch_safe(fig_g, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"ai_chat_gnss_plotly_{result_id}")
 
         # Action buttons: Transfer directly to Workspace 5 & Download Field Plan (.txt)
         act_c1, act_c2 = st.columns(2)
@@ -9536,7 +9538,7 @@ def _render_ai_chat_analysis_fragment(
                 paper_bgcolor="#FFFFFF",
                 font=dict(color="#0F172A"),
             )
-            st.plotly_chart(fig_ai_ts, width="stretch", key=f"ai_chat_ts_plotly_{result_id}")
+            st.plotly_chart(make_plotly_touch_safe(fig_ai_ts, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"ai_chat_ts_plotly_{result_id}")
             tbl_cols = [c for c in ("date_str", "sensor_family", "platform", "mean", "median", "std", "valid_pct", "quality_note") if c in ts_ai.columns]
             if tbl_cols:
                 st.dataframe(ts_ai[tbl_cols], width="stretch", hide_index=True, height=min(240, 42 + 35 * len(ts_ai)))
@@ -12211,7 +12213,7 @@ def main() -> None:
                                 sensor_name=sig_meta["sensor_name"],
                                 date_str=sig_meta["date_str"],
                             )
-                            st.plotly_chart(sig_fig, width="stretch", key="tab2_sig_plotly_chart")
+                            st.plotly_chart(make_plotly_touch_safe(sig_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_sig_plotly_chart")
 
                 # 2) Hitro razvrščanje rabe tal in površine v hektarjih (Quick Land-Cover Breakdown)
                 with st.container(border=True):
@@ -12320,7 +12322,7 @@ def main() -> None:
                                 total_valid_ha=lc_meta["valid_area_ha"],
                                 lang=lang,
                             )
-                            st.plotly_chart(lc_bar, width="stretch", key="tab2_lc_bar_chart")
+                            st.plotly_chart(make_plotly_touch_safe(lc_bar, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_lc_bar_chart")
 
                             lc_tif_bytes = st.session_state["tab2_lc_tif_bytes"]
                             if lc_tif_bytes:
@@ -12585,9 +12587,9 @@ def main() -> None:
                                 target_crs=comp_meta_show["crs"],
                             )
                             st.plotly_chart(
-                                fig_comp,
+                                make_plotly_touch_safe(fig_comp, hovermode="closest"),
                                 width="stretch",
-                                config=PLOTLY_VIEWER_CONFIG,
+                                config=PLOTLY_TOUCH_SAFE_CONFIG,
                                 key="tab2_comp_rgb_plotly_viewer",
                             )
                     elif isinstance(comp_obj, xr.DataArray):
@@ -12677,9 +12679,9 @@ def main() -> None:
                                 target_crs=comp_meta_show["crs"],
                             )
                             st.plotly_chart(
-                                fig_comp,
+                                make_plotly_touch_safe(fig_comp, hovermode="closest"),
                                 width="stretch",
-                                config=PLOTLY_VIEWER_CONFIG,
+                                config=PLOTLY_TOUCH_SAFE_CONFIG,
                                 key="tab2_comp_idx_plotly_viewer",
                             )
 
@@ -13059,7 +13061,7 @@ def main() -> None:
                         exclude_archive=True,
                         lang=lang,
                     )
-                    st.plotly_chart(_g_fig, width="stretch", key="ws3_gee_ts_chart")
+                    st.plotly_chart(make_plotly_touch_safe(_g_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws3_gee_ts_chart")
                     if _g_cached.get("frames"):
                         render_interactive_timelapse_panel(
                             _g_cached["frames"],
@@ -13326,7 +13328,7 @@ def main() -> None:
                             exclude_archive=ts_exclude_arch,
                             lang=lang,
                         )
-                        st.plotly_chart(ts_fig, width="stretch", key="tab3_ts_plotly_chart")
+                        st.plotly_chart(make_plotly_touch_safe(ts_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab3_ts_plotly_chart")
 
                         csv_bytes = ts_df_show.to_csv(index=False).encode("utf-8")
                         st.download_button(
@@ -14070,7 +14072,7 @@ def main() -> None:
                         paper_bgcolor="#FFFFFF",
                         font=dict(color="#0F172A", size=11),
                     )
-                    st.plotly_chart(fig_bar, width="stretch", key="tab5_dis_breakdown_bar")
+                    st.plotly_chart(make_plotly_touch_safe(fig_bar, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab5_dis_breakdown_bar")
 
                 # 5. Export GeoTIFF + 1-Click Send to Cartography (Workspace 4)
                 act_c1, act_c2 = st.columns(2)
@@ -15470,7 +15472,7 @@ def main() -> None:
                     # Stacked Visible Satellites by Constellation + Multi-Line GDOP/PDOP/HDOP/VDOP
                     st.markdown(f"#### {t('gnss_dop_header')}")
                     fig_dop = build_gnss_dop_figure(gnss_res, lang=lang, height=540)
-                    st.plotly_chart(fig_dop, width="stretch", key="tab7_dop_plotly")
+                    st.plotly_chart(make_plotly_touch_safe(fig_dop, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab7_dop_plotly")
 
                     # Field Plan Export (.txt + .csv)
                     coords_exp = convert_from_wgs84_all(float(gnss_res["lat"]), float(gnss_res["lon"]))

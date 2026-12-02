@@ -1280,7 +1280,7 @@ def compute_dop_from_az_el(
     pdop = math.sqrt(q_ee + q_nn + q_uu)
     gdop = math.sqrt(q_ee + q_nn + q_uu + q_tt)
 
-    if pdop > 50.0:
+    if pdop > 500.0:
         return (float("nan"), float("nan"), float("nan"), float("nan"))
     return (round(hdop, 2), round(vdop, 2), round(pdop, 2), round(gdop, 2))
 
@@ -1319,7 +1319,7 @@ def compute_dop_full(
         return nan_d
 
     pdop = math.sqrt(q_ee + q_nn + q_uu)
-    if pdop > 50.0:
+    if pdop > 500.0:
         return nan_d
     return {
         "GDOP": round(math.sqrt(q_ee + q_nn + q_uu + q_tt), 2),
@@ -2541,6 +2541,60 @@ def recommend_gnss_survey_strategy(
     }
 
 
+PLOTLY_TOUCH_SAFE_CONFIG: dict[str, Any] = {
+    "scrollZoom": False,
+    "doubleClick": False,
+    "displayModeBar": "hover",
+    "displaylogo": False,
+    "modeBarButtonsToRemove": [
+        "zoom2d",
+        "pan2d",
+        "select2d",
+        "lasso2d",
+        "zoomIn2d",
+        "zoomOut2d",
+        "autoScale2d",
+        "resetScale2d",
+        "toggleSpikelines",
+        "hoverClosestCartesian",
+        "hoverCompareCartesian",
+    ],
+}
+
+
+def make_plotly_touch_safe(
+    fig: Any,
+    *,
+    allow_3d_orbit: bool = False,
+    hovermode: str | None = None,
+) -> Any:
+    """Lock 2D/polar Plotly charts against accidental box-zoom, pan, or double-click zoom on tablets/desktop."""
+    if fig is None:
+        return fig
+    has_3d = False
+    try:
+        for tr in getattr(fig, "data", ()) or ():
+            if str(getattr(tr, "type", "")).lower() in ("surface", "scatter3d", "mesh3d"):
+                has_3d = True
+                break
+    except Exception:
+        has_3d = False
+
+    if not (allow_3d_orbit and has_3d):
+        fig.update_layout(dragmode=False)
+
+    # Lock all 2D cartesian axes (safe no-op on pure polar figures)
+    try:
+        fig.update_xaxes(fixedrange=True)
+        fig.update_yaxes(fixedrange=True)
+    except Exception:
+        pass
+
+    if hovermode is not None:
+        fig.update_layout(hovermode=hovermode)
+    return fig
+
+
 def build_animated_skyplot_figure(
     gnss_res: dict[str, Any],
     *,
@@ -2754,7 +2808,7 @@ def build_animated_skyplot_figure(
         ),
         polar=dict(
             bgcolor="#FFFFFF",
-            domain=dict(x=[0.04, 0.96], y=[0.12, 0.90]),
+            domain=dict(x=[0.04, 0.96], y=[0.14, 0.90]),
             angularaxis=dict(
                 direction="clockwise",
                 rotation=90,
@@ -2775,10 +2829,11 @@ def build_animated_skyplot_figure(
                 "type": "buttons",
                 "showactive": False,
                 "x": 0.0,
-                "y": 1.18,
+                "y": -0.06,
                 "xanchor": "left",
                 "yanchor": "top",
                 "direction": "left",
+                "pad": {"r": 10, "t": 22},
                 "buttons": [
                     {
                         "label": "▶ Predvajaj" if lang == "sl" else "▶ Play",
@@ -2796,72 +2851,108 @@ def build_animated_skyplot_figure(
         sliders=[
             {
                 "active": active_frame_pos,
-                "y": -0.05,
+                "x": 0.22,
+                "len": 0.78,
+                "xanchor": "left",
+                "y": -0.04,
                 "yanchor": "top",
                 "currentvalue": {"prefix": ("⏱️ Čas: " if lang == "sl" else "⏱️ Time: ")},
-                "pad": {"t": 24, "b": 8},
+                "pad": {"t": 18, "b": 8},
                 "steps": slider_steps,
             }
         ],
         height=680,
-        margin=dict(t=120, b=120, l=45, r=45),
+        margin=dict(t=110, b=120, l=45, r=45),
         paper_bgcolor="#FFFFFF",
         font=dict(color="#0F172A"),
         legend=dict(
             orientation="h",
             yanchor="bottom",
-            y=1.05,
+            y=1.03,
             xanchor="center",
             x=0.5,
             font=dict(size=11),
         ),
     )
-    return fig
+    return make_plotly_touch_safe(fig, hovermode="closest")
 
 
 def compute_dop_yaxis_upper(timeline_df: pd.DataFrame) -> float:
-    """Compute a dynamic upper bound for the 24h DOP y-axis (``[8.5, 30.0]``) so obstructed-site DOP curves stay visible."""
+    """Compute a dynamic upper bound for the 24h DOP y-axis from finite PDOP/GDOP values."""
     if timeline_df is None or timeline_df.empty:
         return 8.5
-    vals: list[float] = []
-    for col in ("pdop_real", "vdop_real", "gdop_real"):
+    max_dop = 0.0
+    for col in ("pdop_real", "gdop_real", "vdop_real", "hdop_real"):
         if col in timeline_df.columns:
             arr = pd.to_numeric(timeline_df[col], errors="coerce").to_numpy(dtype=np.float64)
             fin = arr[np.isfinite(arr) & (arr > 0.0)]
             if fin.size:
-                vals.append(float(np.nanpercentile(fin, 90)))
-                if col == "pdop_real":
+                max_dop = max(max_dop, float(np.nanmax(fin)))
+                if col == "gdop_real" and max_dop > 0.0:
                     break
-    if not vals:
+    if max_dop <= 0.0:
         return 8.5
-    return round(max(8.5, min(30.0, vals[0] * 1.15)), 2)
+    if max_dop <= 10.0:
+        return round(max(8.5, max_dop * 1.18), 2)
+    return round(max(35.0, min(100.0, max_dop * 1.25)), 2)
 
 
 def build_gnss_dop_figure(
     gnss_res: dict[str, Any],
     *,
     lang: str = "sl",
-    height: int = 540,
+    height: int = 560,
 ) -> Any:
-    """Build stacked constellation visibility + dynamically scaled 24h DOP (GDOP/PDOP/HDOP/VDOP) Plotly figure."""
+    """Build stacked constellation visibility + auto-scaled (linear or log) 24h DOP Plotly figure with <4-sat shading."""
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
+    t_labels = [str(v) for v in tl_df["time_str"].tolist()]
+
+    # Determine max finite DOP across PDOP/GDOP (never drop >30 to NaN!)
+    max_dop = 0.0
+    for col in ("pdop_real", "gdop_real"):
+        if col in tl_df.columns:
+            arr = pd.to_numeric(tl_df[col], errors="coerce").to_numpy(dtype=np.float64)
+            fin = arr[np.isfinite(arr) & (arr > 0.0)]
+            if fin.size:
+                max_dop = max(max_dop, float(np.nanmax(fin)))
+    if max_dop <= 0.0:
+        for col in ("vdop_real", "hdop_real"):
+            if col in tl_df.columns:
+                arr = pd.to_numeric(tl_df[col], errors="coerce").to_numpy(dtype=np.float64)
+                fin = arr[np.isfinite(arr) & (arr > 0.0)]
+                if fin.size:
+                    max_dop = max(max_dop, float(np.nanmax(fin)))
+
+    use_log_scale = max_dop > 10.0
     y_upper = compute_dop_yaxis_upper(tl_df)
+
+    dop_sub_title = (
+        (
+            "Geometrija DOP (log lestvica · GDOP / PDOP / HDOP / VDOP — meji PDOP = 2,0 odlično, 4,0 sprejemljivo)"
+            if use_log_scale
+            else "Geometrija DOP (GDOP / PDOP / HDOP / VDOP — meji PDOP = 2,0 odlično, 4,0 sprejemljivo)"
+        )
+        if lang == "sl"
+        else (
+            "DOP Geometry (log scale · GDOP / PDOP / HDOP / VDOP — thresholds PDOP = 2.0 excellent, 4.0 acceptable)"
+            if use_log_scale
+            else "DOP Geometry (GDOP / PDOP / HDOP / VDOP — thresholds PDOP = 2.0 excellent, 4.0 acceptable)"
+        )
+    )
 
     fig_dop = make_subplots(
         rows=2,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.10,
+        vertical_spacing=0.14,
         subplot_titles=(
             "Vidni sateliti po konstelacijah (GPS · GLONASS · Galileo · BeiDou)"
             if lang == "sl"
             else "Visible Satellites by Constellation (GPS · GLONASS · Galileo · BeiDou)",
-            "Geometrija DOP (GDOP / PDOP / HDOP / VDOP — meji PDOP = 2,0 odlično, 4,0 sprejemljivo)"
-            if lang == "sl"
-            else "DOP Geometry (GDOP / PDOP / HDOP / VDOP — thresholds PDOP = 2.0 excellent, 4.0 acceptable)",
+            dop_sub_title,
         ),
     )
     for const in CONSTELLATIONS:
@@ -2869,7 +2960,7 @@ def build_gnss_dop_figure(
         if col_c in tl_df.columns and const in (gnss_res.get("constellations") or CONSTELLATIONS):
             fig_dop.add_trace(
                 go.Bar(
-                    x=tl_df["time_str"],
+                    x=t_labels,
                     y=tl_df[col_c],
                     name=const,
                     marker_color=CONSTELLATION_COLORS.get(const, "#2563EB"),
@@ -2878,11 +2969,23 @@ def build_gnss_dop_figure(
                 col=1,
             )
 
-    def _clip_series(col_name: str) -> tuple[pd.Series, list[str]]:
+    def _prepare_dop_series(col_name: str) -> tuple[list[float | None], list[str]]:
         raw = pd.to_numeric(tl_df[col_name], errors="coerce")
-        clipped = raw.clip(upper=30.0)
-        labels = [f"{v:.2f}" if pd.notna(v) else "N/A" for v in raw]
-        return clipped, labels
+        y_vals: list[float | None] = []
+        labels: list[str] = []
+        for v in raw:
+            if pd.isna(v) or not np.isfinite(float(v)) or float(v) <= 0.0:
+                y_vals.append(None)
+                labels.append("N/A (< 4 sat.)" if lang == "sl" else "N/A (< 4 sats)")
+            else:
+                fv = float(v)
+                if fv > 100.0:
+                    y_vals.append(100.0)
+                    labels.append("> 100")
+                else:
+                    y_vals.append(max(0.7, fv) if use_log_scale else fv)
+                    labels.append(f"{fv:.2f}")
+        return y_vals, labels
 
     for col_name, lbl_name, line_cfg in (
         ("gdop_real", "GDOP", dict(color="#64748B", width=1.6, dash="dot")),
@@ -2890,10 +2993,10 @@ def build_gnss_dop_figure(
         ("hdop_real", "HDOP", dict(color="#2563EB", width=1.8)),
         ("vdop_real", "VDOP", dict(color="#D97706", width=1.8)),
     ):
-        y_plot, true_lbls = _clip_series(col_name)
+        y_plot, true_lbls = _prepare_dop_series(col_name)
         fig_dop.add_trace(
             go.Scatter(
-                x=tl_df["time_str"],
+                x=t_labels,
                 y=y_plot,
                 customdata=true_lbls,
                 mode="lines",
@@ -2905,21 +3008,97 @@ def build_gnss_dop_figure(
             col=1,
         )
 
+    # Shade intervals where visible satellites < 4 (no 3D GNSS fix possible)
+    if "visible_real" in tl_df.columns:
+        vis_counts = pd.to_numeric(tl_df["visible_real"], errors="coerce").fillna(0).to_numpy(dtype=np.int64)
+    else:
+        vis_cols = [f"vis_{c}" for c in CONSTELLATIONS if f"vis_{c}" in tl_df.columns]
+        if vis_cols:
+            vis_counts = tl_df[vis_cols].fillna(0).sum(axis=1).to_numpy(dtype=np.int64)
+        else:
+            vis_counts = np.full(len(tl_df), 4, dtype=np.int64)
+
+    low_sat_runs: list[tuple[int, int]] = []
+    run_start: int | None = None
+    for idx_e, n_vis in enumerate(vis_counts):
+        if int(n_vis) < 4:
+            if run_start is None:
+                run_start = idx_e
+        else:
+            if run_start is not None:
+                low_sat_runs.append((run_start, idx_e - 1))
+                run_start = None
+    if run_start is not None:
+        low_sat_runs.append((run_start, len(vis_counts) - 1))
+
+    if low_sat_runs:
+        for s_i, e_i in low_sat_runs:
+            fig_dop.add_vrect(
+                x0=s_i - 0.5,
+                x1=e_i + 0.5,
+                fillcolor="rgba(148, 163, 184, 0.18)",
+                line_width=0,
+                layer="below",
+                row=2,
+                col=1,
+            )
+        fig_dop.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                marker=dict(
+                    symbol="square",
+                    size=11,
+                    color="rgba(148, 163, 184, 0.35)",
+                    line=dict(color="#94A3B8", width=1),
+                ),
+                name="< 4 sat. (ni rešitve)" if lang == "sl" else "< 4 sats (no fix)",
+                hoverinfo="skip",
+            ),
+            row=2,
+            col=1,
+        )
+
     fig_dop.add_hline(y=2.0, line_dash="dash", line_color="#16A34A", line_width=1.2, row=2, col=1)
     fig_dop.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
     fig_dop.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
-    fig_dop.update_yaxes(title_text="DOP", range=[0, y_upper], row=2, col=1, gridcolor="#E2E8F0")
+    if use_log_scale:
+        log_ticks = [1, 2, 4, 8, 15, 30, 60]
+        if y_upper >= 85.0:
+            log_ticks.append(100)
+        fig_dop.update_yaxes(
+            title_text="DOP (log)",
+            type="log",
+            tickmode="array",
+            tickvals=log_ticks,
+            ticktext=[str(tv) for tv in log_ticks],
+            range=[math.log10(0.7), math.log10(y_upper)],
+            row=2,
+            col=1,
+            gridcolor="#E2E8F0",
+        )
+    else:
+        fig_dop.update_yaxes(
+            title_text="DOP",
+            type="linear",
+            range=[0, y_upper],
+            row=2,
+            col=1,
+            gridcolor="#E2E8F0",
+        )
     fig_dop.update_xaxes(nticks=12, gridcolor="#E2E8F0")
     fig_dop.update_layout(
         barmode="stack",
         height=int(height),
+        margin=dict(t=45, b=65, l=55, r=25),
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
         font=dict(color="#0F172A"),
         hovermode="x unified",
         legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5),
     )
-    return fig_dop
+    return make_plotly_touch_safe(fig_dop, hovermode="x unified")
 
 
 def build_gnss_field_report_txt(
