@@ -15148,32 +15148,37 @@ def main() -> None:
                 float(st.session_state["gnss_sta_lat"]),
                 float(st.session_state["gnss_sta_lon"]),
             )
-            gnss_res_prev = st.session_state.get("tab7_gnss_result")
-            h_disp = (
-                f"{float(st.session_state['gnss_sta_h_override']):.1f} m"
-                if st.session_state.get("gnss_sta_h_override") is not None
-                else (
-                    f"{float(gnss_res_prev['summary']['station_elev_m']):.1f} m (Copernicus DEM)"
-                    if isinstance(gnss_res_prev, dict)
-                    and isinstance(gnss_res_prev.get("summary"), dict)
-                    and gnss_res_prev["summary"].get("station_elev_m") is not None
-                    and abs(float(gnss_res_prev.get("lat", 0.0)) - ro["lat"]) < 1e-3
-                    and abs(float(gnss_res_prev.get("lon", 0.0)) - ro["lon"]) < 1e-3
-                    else "auto (Copernicus DEM)"
-                )
-            )
             metric_ro = (
                 f"<b>D96/TM (3794):</b> E={ro['d96_e']:,.2f} m, N={ro['d96_n']:,.2f} m · "
                 f"<b>D48/GK (3912):</b> Y={ro['d48_y']:,.2f} m, X={ro['d48_x']:,.2f} m"
                 if ro["in_slovenia"] and ro["d96_e"] is not None and ro["d48_y"] is not None
                 else f"<b>UTM {ro['utm_zone']}{ro['utm_hemi']} ({ro['utm_epsg']}):</b> E={ro['utm_e']:,.2f} m, N={ro['utm_n']:,.2f} m"
             )
-            st.markdown(
-                f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;'
-                f'padding:8px 12px;margin:8px 0 10px 0;font-size:12.5px;color:#0F172A;line-height:1.45;">'
-                f'📍 <b>WGS84:</b> {ro["lat"]:.6f}°, {ro["lon"]:.6f}° ({ro["lat_dms"]}, {ro["lon_dms"]}) · '
-                f'{metric_ro} · <b>H:</b> {html.escape(h_disp)}'
-                f'</div>',
+
+            def _build_gnss_coord_strip_html(res_obj: dict[str, Any] | None) -> str:
+                if st.session_state.get("gnss_sta_h_override") is not None:
+                    h_txt = f"{float(st.session_state['gnss_sta_h_override']):.1f} m"
+                elif (
+                    isinstance(res_obj, dict)
+                    and isinstance(res_obj.get("summary"), dict)
+                    and res_obj["summary"].get("station_elev_m") is not None
+                    and abs(float(res_obj.get("lat", 0.0)) - ro["lat"]) < 1e-3
+                    and abs(float(res_obj.get("lon", 0.0)) - ro["lon"]) < 1e-3
+                ):
+                    h_txt = f"{float(res_obj['summary']['station_elev_m']):.1f} m (Copernicus DEM)"
+                else:
+                    h_txt = "auto (Copernicus DEM)"
+                return (
+                    f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;'
+                    f'padding:8px 12px;margin:8px 0 10px 0;font-size:12.5px;color:#0F172A;line-height:1.45;">'
+                    f'📍 <b>WGS84:</b> {ro["lat"]:.6f}°, {ro["lon"]:.6f}° ({ro["lat_dms"]}, {ro["lon_dms"]}) · '
+                    f'{metric_ro} · <b>H:</b> {html.escape(h_txt)}'
+                    f'</div>'
+                )
+
+            gnss_coord_ro_slot = st.empty()
+            gnss_coord_ro_slot.markdown(
+                _build_gnss_coord_strip_html(st.session_state.get("tab7_gnss_result")),
                 unsafe_allow_html=True,
             )
 
@@ -15247,7 +15252,7 @@ def main() -> None:
                         t("gnss_canopy_label"),
                         min_value=5,
                         max_value=35,
-                        value=18,
+                        value=20,
                         step=1,
                         key="tab7_canopy_h",
                     )
@@ -15257,7 +15262,7 @@ def main() -> None:
                         t("gnss_building_label"),
                         min_value=4,
                         max_value=40,
-                        value=12,
+                        value=14,
                         step=1,
                         key="tab7_bldg_h",
                     )
@@ -15302,6 +15307,10 @@ def main() -> None:
                     progress_cb=_on_gnss_prog,
                 )
                 st.session_state["tab7_gnss_result"] = gnss_out
+                gnss_coord_ro_slot.markdown(
+                    _build_gnss_coord_strip_html(gnss_out),
+                    unsafe_allow_html=True,
+                )
                 gnss_prog.empty()
                 gnss_status.empty()
                 gc.collect()

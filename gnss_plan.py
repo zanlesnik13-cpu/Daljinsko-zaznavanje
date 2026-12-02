@@ -670,16 +670,16 @@ def classify_surface_obstruction_heights(
     worldcover_arr: np.ndarray | None = None,
     green_refl: np.ndarray | None = None,
     swir1_refl: np.ndarray | None = None,
-    canopy_h_m: float = 18.0,
-    building_h_m: float = 10.0,
+    canopy_h_m: float = 20.0,
+    building_h_m: float = 14.0,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     """Compute unified 10 m obstacle heights (m) and class codes from ESA WorldCover or spectral fallback.
 
     Class codes:
     - ``0`` = Open ground / Meadow / Cropland / Water (height ``0.0 m``)
-    - ``1`` = Forest / Tree cover (WorldCover class ``10`` or dark high-NDVI canopy)
-    - ``2`` = Buildings / Built-up (WorldCover class ``50`` or NDBI > 0.05 & NDVI < 0.35)
-    - ``3`` = Shrubland / Low vegetation (WorldCover class ``20``, height ``3.0 m``)
+    - ``1`` = Forest / Tree cover (WorldCover class ``10`` -> ``20.0 m`` default)
+    - ``2`` = Buildings / Built-up (WorldCover class ``50`` -> ``14.0 m`` default)
+    - ``3`` = Shrubland / Low vegetation (WorldCover class ``20`` -> ``4.0 m``)
     """
     ndvi = np.asarray(ndvi_arr, dtype=np.float32)
     ndbi = np.asarray(ndbi_arr, dtype=np.float32)
@@ -696,9 +696,8 @@ def classify_surface_obstruction_heights(
             # Classes 30 (Grassland), 40 (Cropland), 60 (Bare), 70 (Snow), 80 (Water), 90 (Wetland), 100 (Moss) -> 0.0 m
 
             if np.any(is_tree):
-                # Refine tree height slightly by NDVI density when finite, keeping [0.80, 1.15] * canopy_h_m
                 ndvi_clean = np.where(np.isfinite(ndvi), np.clip(ndvi, 0.25, 0.95), 0.70)
-                density_scale = np.clip(0.80 + 0.50 * (ndvi_clean - 0.35), 0.80, 1.15).astype(np.float32)
+                density_scale = np.clip(0.85 + 0.40 * (ndvi_clean - 0.35), 0.85, 1.15).astype(np.float32)
                 obs_h[is_tree] = float(canopy_h_m) * density_scale[is_tree]
                 obs_cls[is_tree] = 1
 
@@ -707,7 +706,7 @@ def classify_surface_obstruction_heights(
                 obs_cls[is_built] = 2
 
             if np.any(is_shrub):
-                obs_h[is_shrub] = 3.0
+                obs_h[is_shrub] = 4.0
                 obs_cls[is_shrub] = 3
 
             return obs_h, obs_cls, "ESA WorldCover 10 m"
@@ -730,16 +729,16 @@ def classify_surface_obstruction_heights(
     sw_r = _norm_refl(swir1_refl)
 
     if g_r is not None and sw_r is not None:
-        # Dense forest canopy has high NDVI (> 0.62) AND low visible/SWIR brightness;
-        # bright green meadows (Green >= 0.055 or SWIR1 >= 0.14) stay 0.0 m (Open Sky).
-        is_dark_canopy = np.isfinite(g_r) & np.isfinite(sw_r) & (g_r < 0.055) & (sw_r < 0.14)
-        is_dense_forest = valid_px & (ndvi > 0.62) & is_dark_canopy
+        # Conifer/dark canopy + sunlit deciduous forest (NDVI > 0.65 with moderate green/SWIR1)
+        is_dark_canopy = np.isfinite(g_r) & np.isfinite(sw_r) & (g_r < 0.065) & (sw_r < 0.16)
+        is_deciduous = np.isfinite(g_r) & np.isfinite(sw_r) & (ndvi > 0.65) & (g_r < 0.085) & (sw_r < 0.20)
+        is_dense_forest = valid_px & (((ndvi > 0.58) & is_dark_canopy) | is_deciduous)
     elif g_r is not None:
-        is_dense_forest = valid_px & (ndvi > 0.62) & np.isfinite(g_r) & (g_r < 0.055)
+        is_dense_forest = valid_px & (ndvi > 0.62) & np.isfinite(g_r) & (g_r < 0.075)
     elif sw_r is not None:
-        is_dense_forest = valid_px & (ndvi > 0.62) & np.isfinite(sw_r) & (sw_r < 0.14)
+        is_dense_forest = valid_px & (ndvi > 0.62) & np.isfinite(sw_r) & (sw_r < 0.18)
     else:
-        is_dense_forest = valid_px & (ndvi > 0.72)
+        is_dense_forest = valid_px & (ndvi > 0.66)
 
     is_building = valid_px & (ndbi > 0.05) & (ndvi < 0.35)
     obs_h[is_dense_forest] = float(canopy_h_m)
@@ -761,12 +760,12 @@ def compute_obstacle_mask_from_s2_indices(
     green_refl: np.ndarray | None = None,
     swir1_refl: np.ndarray | None = None,
     ant_height_m: float = 2.0,
-    canopy_h_m: float = 18.0,
-    building_h_m: float = 10.0,
+    canopy_h_m: float = 20.0,
+    building_h_m: float = 14.0,
     min_dist_m: float = 10.0,
     max_dist_m: float = 350.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Classify local 10 m obstacles (ESA WorldCover + spectral fallback) and compute 72-sector mask."""
+    """Classify local 10 m obstacles (ESA WorldCover + spectral fallback) and compute 72-sector near-field horizon mask."""
     mask_deg = np.zeros(N_AZ_SECTORS, dtype=np.float64)
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
@@ -780,21 +779,67 @@ def compute_obstacle_mask_from_s2_indices(
         canopy_h_m=canopy_h_m,
         building_h_m=building_h_m,
     )
+    if obs_h.size == 0 or xv.size == 0 or yv.size == 0:
+        return mask_deg, obs_cls
 
+    # 1. Exact 72-sector ray-marching starting at r = 10 m (5 m steps to 60 m, 10 m steps to 250 m)
+    r_near = np.arange(max(5.0, float(min_dist_m)), 65.0, 5.0, dtype=np.float64)
+    r_far = np.arange(70.0, min(float(max_dist_m), 250.0) + 1.0, 10.0, dtype=np.float64)
+    ray_dists = np.concatenate([r_near, r_far])
+    az_rad = np.radians(AZ_SECTOR_CENTERS_DEG)  # (72,)
+
+    dx_step = float(xv[1] - xv[0]) if xv.size > 1 else 10.0
+    dy_step = float(yv[1] - yv[0]) if yv.size > 1 else -10.0
+    ny, nx = obs_h.shape
+
+    for r_m in ray_dists:
+        sample_e = float(station_e) + r_m * np.sin(az_rad)
+        sample_n = float(station_n) + r_m * np.cos(az_rad)
+        ix = np.rint((sample_e - float(xv[0])) / dx_step).astype(np.int32)
+        iy = np.rint((sample_n - float(yv[0])) / dy_step).astype(np.int32)
+        in_b = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+        if not np.any(in_b):
+            continue
+        h_s = obs_h[iy[in_b], ix[in_b]].astype(np.float64)
+        dh_s = np.maximum(0.0, h_s - float(ant_height_m))
+        el_s = np.degrees(np.arctan2(dh_s, float(r_m)))
+        mask_deg[in_b] = np.maximum(mask_deg[in_b], el_s)
+
+    # 2. Direct pixel-center evaluation including immediate neighbors (>= 6 m, clamped to 8 m effective range)
     xx, yy = np.meshgrid(xv, yv)
     de = xx - float(station_e)
     dn = yy - float(station_n)
     dist = np.hypot(de, dn)
 
-    active = (obs_h > float(ant_height_m)) & (dist >= float(min_dist_m)) & (dist <= float(max_dist_m))
+    active = (obs_h > float(ant_height_m)) & (dist >= 6.0) & (dist <= float(max_dist_m))
     if np.any(active):
         dh = obs_h[active].astype(np.float64) - float(ant_height_m)
-        el_deg = np.degrees(np.arctan2(dh, dist[active]))
+        eff_dist = np.maximum(dist[active], 8.0)
+        el_deg = np.degrees(np.arctan2(dh, eff_dist))
         az_deg = (np.degrees(np.arctan2(de[active], dn[active])) + 360.0) % 360.0
         sectors = (az_deg // SECTOR_WIDTH_DEG).astype(np.int32) % N_AZ_SECTORS
         pos = el_deg > 0.0
         if np.any(pos):
             np.maximum.at(mask_deg, sectors[pos], el_deg[pos])
+
+    # 3. If the station pixel itself lands on a building/forest edge, reflect immediate 8-neighbor obstruction (45–65°)
+    ix0 = int(np.argmin(np.abs(xv - float(station_e))))
+    iy0 = int(np.argmin(np.abs(yv - float(station_n))))
+    sta_cls = int(obs_cls[iy0, ix0])
+    if sta_cls in (1, 2):
+        h_self = float(obs_h[iy0, ix0])
+        el_edge = min(65.0, max(45.0, math.degrees(math.atan2(max(1.0, h_self - float(ant_height_m)), 9.0))))
+        for dy_n in (-1, 0, 1):
+            for dx_n in (-1, 0, 1):
+                if dx_n == 0 and dy_n == 0:
+                    continue
+                ny_i, nx_i = iy0 + dy_n, ix0 + dx_n
+                if 0 <= ny_i < ny and 0 <= nx_i < nx and int(obs_cls[ny_i, nx_i]) in (1, 2):
+                    az_n = (math.degrees(math.atan2(float(xv[nx_i] - xv[ix0]), float(yv[ny_i] - yv[iy0]))) + 360.0) % 360.0
+                    # Spread ±22.5° across the adjacent 45° octant
+                    diff_az = np.abs(((AZ_SECTOR_CENTERS_DEG - az_n + 180.0) % 360.0) - 180.0)
+                    oct_m = diff_az <= 25.0
+                    mask_deg[oct_m] = np.maximum(mask_deg[oct_m], el_edge)
 
     return np.clip(mask_deg, 0.0, 89.0), obs_cls
 
@@ -807,9 +852,18 @@ def fetch_esa_worldcover_grid(
     target_epsg: str = CRS_D96TM,
     timeout_s: float = 10.0,
 ) -> np.ndarray | None:
-    """Fetch 10 m ESA WorldCover (`esa-worldcover` v200/2021) aligned to ``(x_coords, y_coords)``."""
+    """Fetch 10 m ESA WorldCover (`esa-worldcover` v200/2021) via signed COG windowed read + nearest reproject."""
     try:
+        import rasterio
+        from rasterio.transform import Affine
+        from rasterio.warp import Resampling, reproject
+        from rasterio.windows import from_bounds as win_from_bounds
         from pystac_client.stac_api_io import StacApiIO
+
+        xv = np.asarray(x_coords, dtype=np.float64)
+        yv = np.asarray(y_coords, dtype=np.float64)
+        if xv.size < 2 or yv.size < 2:
+            return None
 
         stac_io = StacApiIO(timeout=timeout_s)
         catalog = pystac_client.Client.open(
@@ -820,38 +874,69 @@ def fetch_esa_worldcover_grid(
         search = catalog.search(
             collections=["esa-worldcover"],
             bbox=list(bbox_4326),
-            query={"esa_worldcover:product_version": {"eq": "2.0.0"}},
-            max_items=6,
+            max_items=8,
         )
-        items = list(search.items())
-        if not items:
-            search = catalog.search(
-                collections=["esa-worldcover"],
-                bbox=list(bbox_4326),
-                max_items=6,
-            )
-            items = list(search.items())
-        if not items:
+        all_items = list(search.items())
+        if not all_items:
             return None
 
-        ds_wc = odc.stac.load(
-            items,
-            bands=["map"],
-            bbox=list(bbox_4326),
-            crs=target_epsg,
-            resolution=10,
-            resampling="nearest",
-        )
-        da_wc = ds_wc["map"].isel(time=-1).compute()
-        da_aligned = da_wc.interp(
-            x=np.asarray(x_coords, dtype=np.float64),
-            y=np.asarray(y_coords, dtype=np.float64),
-            method="nearest",
-        )
-        wc_np = np.nan_to_num(da_aligned.values, nan=0).astype(np.uint8)
-        del ds_wc, da_wc, da_aligned
-        gc.collect()
-        return wc_np if np.any(wc_np > 0) else None
+        # Prefer v200 (2021) items; fall back to v100 (2020) if v200 is absent
+        v200_items = [
+            it for it in all_items
+            if str(it.properties.get("esa_worldcover:product_version", "")) == "2.0.0"
+            or "v200" in str(it.id).lower()
+        ]
+        use_items = v200_items or all_items
+
+        dx = float(xv[1] - xv[0])
+        dy = float(yv[1] - yv[0])
+        dst_transform = Affine(dx, 0.0, float(xv[0]) - dx * 0.5, 0.0, dy, float(yv[0]) - dy * 0.5)
+        dst_arr = np.zeros((yv.size, xv.size), dtype=np.uint8)
+
+        # Pad WGS84 read bbox slightly (~0.002 deg ≈ 200 m) to prevent edge nodata after metric warp
+        w_lon, s_lat, e_lon, n_lat = [float(v) for v in bbox_4326]
+        pad_deg = 0.002
+        read_bbox = (w_lon - pad_deg, s_lat - pad_deg, e_lon + pad_deg, n_lat + pad_deg)
+
+        for item in use_items:
+            asset = item.assets.get("map")
+            if asset is None or not asset.href:
+                continue
+            signed_item = planetary_computer.sign(item)
+            href = signed_item.assets["map"].href
+            try:
+                with rasterio.open(href) as src:
+                    # Intersect padded bbox with source tile bounds
+                    ib_w = max(read_bbox[0], float(src.bounds.left))
+                    ib_s = max(read_bbox[1], float(src.bounds.bottom))
+                    ib_e = min(read_bbox[2], float(src.bounds.right))
+                    ib_n = min(read_bbox[3], float(src.bounds.top))
+                    if ib_e <= ib_w or ib_n <= ib_s:
+                        continue
+                    win = win_from_bounds(ib_w, ib_s, ib_e, ib_n, transform=src.transform)
+                    win = win.round_offsets().round_lengths()
+                    if win.width < 1 or win.height < 1:
+                        continue
+                    src_data = src.read(1, window=win)
+                    src_transform = src.window_transform(win)
+                    tmp_dst = np.zeros_like(dst_arr)
+                    reproject(
+                        source=src_data,
+                        destination=tmp_dst,
+                        src_transform=src_transform,
+                        src_crs=src.crs,
+                        dst_transform=dst_transform,
+                        dst_crs=target_epsg,
+                        resampling=Resampling.nearest,
+                        src_nodata=0,
+                        dst_nodata=0,
+                    )
+                    fill_mask = (dst_arr == 0) & (tmp_dst > 0)
+                    dst_arr[fill_mask] = tmp_dst[fill_mask]
+            except Exception:
+                continue
+
+        return dst_arr if np.any(dst_arr > 0) else None
     except Exception:
         return None
 
@@ -1419,8 +1504,8 @@ def run_gnss_mission_plan(
     cutoff_deg: float = 15.0,
     ant_height_m: float = 2.0,
     station_height_override_m: float | None = None,
-    canopy_h_m: float = 18.0,
-    building_h_m: float = 12.0,
+    canopy_h_m: float = 20.0,
+    building_h_m: float = 14.0,
     use_dem: bool = True,
     use_s2_obstacles: bool = True,
     use_live_tle: bool = True,
@@ -1542,6 +1627,7 @@ def run_gnss_mission_plan(
                 swir1_refl=s2_info.get("swir1_refl"),
                 terrain_mask_deg=terrain_mask,
                 cutoff_deg=float(cutoff_deg),
+                ant_height_m=float(ant_height_m),
                 canopy_h_m=float(canopy_h_m),
                 building_h_m=float(building_h_m),
                 target_epsg=str(s2_info.get("target_epsg") or target_epsg),
@@ -1715,6 +1801,32 @@ def run_gnss_mission_plan(
             "svf_pct": round(100.0 * float(np.mean(np.cos(np.radians(np.maximum(combined_phys_mask, float(photo_conservative_el)))) ** 2)), 1),
         }
 
+    # Near-field obstacle proximity metrics from 10 m obstacle class grid
+    dist_to_building_m: float | None = None
+    dist_to_forest_m: float | None = None
+    obs_cls_arr = s2_info.get("obs_cls")
+    if (
+        obs_cls_arr is not None
+        and s2_info.get("x_coords") is not None
+        and s2_info.get("y_coords") is not None
+    ):
+        try:
+            oc_np = np.asarray(obs_cls_arr)
+            xv_p = np.asarray(s2_info["x_coords"], dtype=np.float64)
+            yv_p = np.asarray(s2_info["y_coords"], dtype=np.float64)
+            xx_p, yy_p = np.meshgrid(xv_p, yv_p)
+            dist_p = np.hypot(xx_p - float(s2_info["station_e"]), yy_p - float(s2_info["station_n"]))
+            bldg_m = oc_np == 2
+            for_m = oc_np == 1
+            dist_to_building_m = round(float(np.min(dist_p[bldg_m])), 1) if np.any(bldg_m) else 999.0
+            dist_to_forest_m = round(float(np.min(dist_p[for_m])), 1) if np.any(for_m) else 999.0
+        except Exception:
+            dist_to_building_m = None
+            dist_to_forest_m = None
+
+    max_horizon_deg = round(float(np.max(combined_phys_mask)), 1) if combined_phys_mask.size else 0.0
+    pct_az_above_30 = round(100.0 * float(np.mean(combined_phys_mask >= 30.0)), 1) if combined_phys_mask.size else 0.0
+
     # Fetch NOAA Kp & compute smart geodetic method/session strategy
     kp_info = fetch_noaa_kp_index()
     eff_svf_for_strat = (
@@ -1731,13 +1843,9 @@ def run_gnss_mission_plan(
         if isinstance(photo_conservative_summary, dict) and math.isfinite(float(photo_conservative_summary.get("mean_pdop_real", float("nan"))))
         else (float(mean_pdop_val) if math.isfinite(mean_pdop_val) else 6.0)
     )
-    mp_risk_in = "Nizko"
+    mp_risk_in = "auto"
     if isinstance(photo_obstruction, dict) and photo_obstruction.get("available") and photo_obstruction.get("multipath_risk"):
         mp_risk_in = str(photo_obstruction["multipath_risk"])
-    elif eff_svf_for_strat < 50.0 or obst_only_pct >= 45.0:
-        mp_risk_in = "Visoko"
-    elif eff_svf_for_strat < 75.0 or obst_only_pct >= 25.0:
-        mp_risk_in = "Zmerno"
 
     strategy = recommend_gnss_survey_strategy(
         svf_pct=eff_svf_for_strat,
@@ -1747,6 +1855,10 @@ def run_gnss_mission_plan(
         in_slovenia=is_in_slovenia(lat_deg, lon_deg),
         method_hint=method_hint,
         avg_vis_sats=avg_vis_real_val,
+        dist_to_building_m=dist_to_building_m,
+        dist_to_forest_m=dist_to_forest_m,
+        max_horizon_deg=max_horizon_deg,
+        pct_azimuth_above_30deg=pct_az_above_30,
     )
 
     summary = {
@@ -1757,6 +1869,10 @@ def run_gnss_mission_plan(
         "sky_blocked_pct": round(sky_blocked_pct, 1),
         "obstacle_blocked_pct": round(obst_only_pct, 1),
         "svf_pct": svf_pct,
+        "dist_to_building_m": dist_to_building_m,
+        "dist_to_forest_m": dist_to_forest_m,
+        "max_horizon_deg": max_horizon_deg,
+        "pct_azimuth_above_30deg": pct_az_above_30,
         "optimal_windows": optimal_windows,
         "top_windows": top_windows,
         "station_elev_m": round(float(h_station_m), 1),
@@ -1850,8 +1966,9 @@ def compute_open_sky_suitability_grid(
     swir1_refl: np.ndarray | None = None,
     terrain_mask_deg: np.ndarray | None = None,
     cutoff_deg: float = 15.0,
-    canopy_h_m: float = 18.0,
-    building_h_m: float = 10.0,
+    ant_height_m: float = 2.0,
+    canopy_h_m: float = 20.0,
+    building_h_m: float = 14.0,
     target_epsg: str = CRS_D96TM,
     rgb_u8: np.ndarray | None = None,
     s2_rgb_overlay_uri: str | None = None,
@@ -1859,6 +1976,9 @@ def compute_open_sky_suitability_grid(
     station_svf_override: float | None = None,
 ) -> dict[str, Any]:
     """Fuse terrain horizon + 10 m ESA WorldCover / Sentinel-2 obstacle heights into an Open-Sky GNSS Suitability grid.
+
+    Uses a fast vectorized 16-direction local horizon SVF out to 60 m so open ground 10–40 m from
+    buildings or forest edges naturally forms a realistic Yellow (45–75%) transition belt.
 
     Suitability classes (``suitability_cls``) — High-contrast colorblind-friendly palette:
     - ``1`` = Cyan ``#00D4FF`` Open Sky (``SVF >= 75%``)
@@ -1870,7 +1990,7 @@ def compute_open_sky_suitability_grid(
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
 
-    obs_h, _, landcover_source = classify_surface_obstruction_heights(
+    obs_h, obs_cls, landcover_source = classify_surface_obstruction_heights(
         ndvi,
         ndbi,
         worldcover_arr=worldcover_arr,
@@ -1884,38 +2004,66 @@ def compute_open_sky_suitability_grid(
     else:
         valid = np.isfinite(ndvi) & np.isfinite(ndbi)
 
-    # Fast 2D box-average of surrounding obstacle heights (50 m & 110 m neighborhoods) via numpy padding
-    def _box_mean(arr2d: np.ndarray, r_px: int) -> np.ndarray:
-        if r_px <= 0 or arr2d.shape[0] < 3 or arr2d.shape[1] < 3:
-            return arr2d.copy()
-        pad = np.pad(arr2d, ((r_px, r_px), (r_px, r_px)), mode="edge")
-        cs = np.cumsum(np.cumsum(pad, axis=0), axis=1)
-        h, w = arr2d.shape
-        k = 2 * r_px + 1
-        cs_p = np.pad(cs, ((1, 0), (1, 0)), mode="constant", constant_values=0.0)
-        tot = cs_p[k : k + h, k : k + w] - cs_p[:h, k : k + w] - cs_p[k : k + h, :w] + cs_p[:h, :w]
-        return tot / float(k * k)
+    # Vectorized 16-direction local horizon SVF out to 60 m (steps 10..60 m)
+    ny, nx = obs_h.shape
+    dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 10.0
+    dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 10.0
+    dx_m = max(1.0, dx_m)
+    dy_m = max(1.0, dy_m)
+    y_sign = -1.0 if (yv.size > 1 and yv[1] < yv[0]) else 1.0  # -1 for north-up grids
 
-    h_near = _box_mean(obs_h, 2)  # ~50 m neighborhood (at 10 m px)
-    h_mid = _box_mean(obs_h, 5)   # ~110 m neighborhood
+    n_dirs = 16
+    az_dirs_deg = np.arange(n_dirs, dtype=np.float64) * (360.0 / n_dirs)
+    radii_m = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+    max_pad = max(1, int(math.ceil(max(radii_m) / min(dx_m, dy_m))) + 1)
+    h_pad = np.pad(obs_h.astype(np.float32), ((max_pad, max_pad), (max_pad, max_pad)), mode="edge")
 
-    # Effective horizon elevation angle from local obstacles + standing directly under canopy/building
-    el_local_deg = np.degrees(np.arctan2(np.maximum(0.0, h_near - 2.0), 22.0))
-    el_mid_deg = np.degrees(np.arctan2(np.maximum(0.0, h_mid - 2.0), 55.0))
-    el_self_deg = np.where(obs_h >= 12.0, 58.0, np.where(obs_h >= 6.0, 32.0, 0.0))
+    # Coarse terrain horizon sampled at the 16 azimuth directions
+    if terrain_mask_deg is not None and len(terrain_mask_deg) > 0:
+        t_arr = np.asarray(terrain_mask_deg, dtype=np.float64)
+        t_idx = np.floor(az_dirs_deg / (360.0 / len(t_arr))).astype(np.int32) % len(t_arr)
+        terr_dir_rad = np.radians(np.clip(t_arr[t_idx], 0.0, 89.0))
+    else:
+        terr_dir_rad = np.zeros(n_dirs, dtype=np.float64)
 
-    terr_base_svf = (
-        float(np.mean(np.cos(np.radians(np.asarray(terrain_mask_deg, dtype=np.float64))) ** 2))
-        if terrain_mask_deg is not None and len(terrain_mask_deg) > 0
-        else 1.0
-    )
-    eff_el_deg = np.clip(np.maximum.reduce([el_local_deg, el_mid_deg, el_self_deg]), 0.0, 85.0)
-    svf_grid = np.clip(100.0 * terr_base_svf * (np.cos(np.radians(eff_el_deg)) ** 2), 0.0, 100.0).astype(np.float32)
+    cos2_sum = np.zeros((ny, nx), dtype=np.float32)
+    ant_h = float(ant_height_m)
+    for d_i, az_d in enumerate(az_dirs_deg):
+        az_r = math.radians(float(az_d))
+        sin_a = math.sin(az_r)
+        cos_a = math.cos(az_r)
+        theta_max = np.full((ny, nx), float(terr_dir_rad[d_i]), dtype=np.float32)
+        for r_m in radii_m:
+            # Shift in array indices toward (East = +sin_a, North = +cos_a)
+            col_off = int(round((r_m * sin_a) / dx_m))
+            row_off = int(round((r_m * cos_a * y_sign) / dy_m))
+            if col_off == 0 and row_off == 0:
+                continue
+            r0 = max_pad + row_off
+            c0 = max_pad + col_off
+            h_nbr = h_pad[r0 : r0 + ny, c0 : c0 + nx]
+            dh = np.maximum(np.float32(0.0), h_nbr - np.float32(ant_h))
+            eff_r = math.hypot(col_off * dx_m, row_off * dy_m)
+            th = np.arctan2(dh, np.float32(max(8.0, eff_r)))
+            np.maximum(theta_max, th, out=theta_max)
+        cos2_sum += np.cos(theta_max) ** 2
+
+    svf_grid = np.clip((100.0 / float(n_dirs)) * cos2_sum, 0.0, 100.0).astype(np.float32)
+
+    # Cap dense forest interiors (class 1) and building footprints (class 2 with NDBI > 0) at < 35% (Crimson);
+    # paved roads/courtyards in WorldCover class 50 (NDBI <= 0) keep their 16-direction horizon SVF (Yellow transition belt)
+    is_bldg_footprint = (obs_cls == 2) & (np.isfinite(ndbi) & (ndbi > 0.0))
+    inside_obs = (obs_cls == 1) | is_bldg_footprint
+    if np.any(inside_obs):
+        svf_grid[inside_obs] = np.minimum(svf_grid[inside_obs], np.float32(34.0))
+    urban_street = (obs_cls == 2) & (~is_bldg_footprint)
+    if np.any(urban_street):
+        svf_grid[urban_street] = np.clip(svf_grid[urban_street], np.float32(46.0), np.float32(72.0))
 
     # Station pixel suitability — 100% consistent with canonical station SVF when provided
     ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
     iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
-    grid_sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else round(100.0 * terr_base_svf, 1)
+    grid_sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else 100.0
     sta_svf = round(float(station_svf_override), 1) if station_svf_override is not None else grid_sta_svf
     if svf_grid.size and station_svf_override is not None:
         svf_grid[iy0, ix0] = np.float32(sta_svf)
@@ -2191,13 +2339,22 @@ def _classify_kp(kp_val: float, obs_utc: str, *, live: bool) -> dict[str, Any]:
 
 def _fetch_noaa_kp_uncached() -> dict[str, Any]:
     try:
-        resp = requests.get(NOAA_KP_URL, timeout=5, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
+        resp = requests.get(NOAA_KP_URL, timeout=6, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
         resp.raise_for_status()
         data = resp.json()
-        if isinstance(data, list) and len(data) >= 2:
-            # Latest valid row: [time_tag, Kp, a_running, station_count]
-            for row in reversed(data[1:]):
-                if isinstance(row, list) and len(row) >= 2:
+        if isinstance(data, list) and len(data) >= 1:
+            for row in reversed(data):
+                # Current NOAA SWPC schema: {"time_tag": "...", "Kp": 1.0, ...}
+                if isinstance(row, dict):
+                    kp_raw = row.get("Kp") if "Kp" in row else row.get("kp")
+                    obs_raw = row.get("time_tag") or row.get("time") or ""
+                    if kp_raw is not None:
+                        try:
+                            return _classify_kp(float(kp_raw), str(obs_raw).strip(), live=True)
+                        except (TypeError, ValueError):
+                            continue
+                # Legacy NOAA SWPC schema: [time_tag, Kp, a_running, station_count]
+                elif isinstance(row, list) and len(row) >= 2:
                     try:
                         kp_v = float(row[1])
                         obs = str(row[0]).strip()
@@ -2233,38 +2390,63 @@ def recommend_gnss_survey_strategy(
     svf_pct: float,
     mean_pdop: float,
     kp_index: float = 2.0,
-    multipath_risk: str = "Nizko",
+    multipath_risk: str = "auto",
     in_slovenia: bool = True,
     method_hint: str = "auto",
     avg_vis_sats: float = 18.0,
+    dist_to_building_m: float | None = None,
+    dist_to_forest_m: float | None = None,
+    max_horizon_deg: float | None = None,
+    pct_azimuth_above_30deg: float | None = None,
 ) -> dict[str, Any]:
     """Recommend geodetic GNSS measurement method (RTK/SIGNAL vs. Fast-Static vs. Static) & compute site score (0–100)."""
     svf = max(0.0, min(100.0, float(svf_pct)))
     pdop = float(mean_pdop) if math.isfinite(float(mean_pdop)) else 8.0
     kp = max(0.0, min(9.0, float(kp_index)))
     vis = max(0.0, float(avg_vis_sats))
+    d_bldg = float(dist_to_building_m) if dist_to_building_m is not None else 999.0
+    d_for = float(dist_to_forest_m) if dist_to_forest_m is not None else 999.0
+    max_hor = float(max_horizon_deg) if max_horizon_deg is not None else 0.0
+    pct_az30 = float(pct_azimuth_above_30deg) if pct_azimuth_above_30deg is not None else 0.0
 
-    mp_norm = str(multipath_risk or "Nizko").strip().lower()
+    # 1. Realistic proximity + horizon + SVF Multipath Risk
+    mp_rank = 0  # 0=Nizko, 1=Zmerno, 2=Visoko
+    if d_bldg <= 15.0 or d_for <= 12.0 or svf < 55.0 or pct_az30 >= 35.0:
+        mp_rank = 2
+    elif d_bldg <= 30.0 or d_for <= 25.0 or svf < 80.0 or pct_az30 >= 15.0:
+        mp_rank = 1
+
+    mp_norm = str(multipath_risk or "auto").strip().lower()
     if mp_norm in ("visoko", "high", "severe"):
-        mp_sl, mp_en, mp_pen = "Visoko", "High", 22
+        mp_rank = max(mp_rank, 2)
     elif mp_norm in ("zmerno", "moderate", "medium", "marginal"):
-        mp_sl, mp_en, mp_pen = "Zmerno", "Moderate", 10
-    else:
-        mp_sl, mp_en, mp_pen = "Nizko", "Low", 0
+        mp_rank = max(mp_rank, 1)
 
-    # Site suitability score (0–100)
-    score = 100.0
-    if svf < 85.0:
-        score -= (85.0 - svf) * 0.72
-    if pdop > 2.0:
-        score -= min(30.0, (pdop - 2.0) * 8.5)
-    if kp >= 5.0:
-        score -= min(22.0, (kp - 4.0) * 6.5)
-    elif kp >= 4.0:
-        score -= 7.0
-    score -= mp_pen
-    if vis < 8.0:
-        score -= (8.0 - vis) * 3.5
+    if mp_rank >= 2:
+        mp_sl, mp_en = "Visoko", "High"
+    elif mp_rank == 1:
+        mp_sl, mp_en = "Zmerno", "Moderate"
+    else:
+        mp_sl, mp_en = "Nizko", "Low"
+
+    # 2. Calibrated Site Suitability Score (0–100)
+    #    SVF base (25..60) + PDOP (0..20) + Sat/Ionosphere (0..20) - near-field multipath & peak-horizon penalties
+    svf_pts = 25.0 + 0.35 * svf
+    pdop_pts = 20.0 * max(0.0, min(1.0, 1.0 - max(0.0, pdop - 1.5) / 4.5))
+    sat_pen = max(0.0, (10.0 - vis) * 2.5) if vis < 10.0 else 0.0
+    kp_pen = min(15.0, (kp - 4.0) * 5.0) if kp >= 5.0 else (5.0 if kp >= 4.0 else 0.0)
+    env_pts = max(0.0, 20.0 - sat_pen - kp_pen)
+
+    bldg_pen = 12.0 if d_bldg <= 15.0 else (6.0 if d_bldg <= 30.0 else 0.0)
+    for_pen = 10.0 if d_for <= 12.0 else (5.0 if d_for <= 25.0 else 0.0)
+    hor_pen = 5.0 if max_hor >= 45.0 else (2.5 if max_hor >= 30.0 else 0.0)
+    near_pen = max(bldg_pen, for_pen) + hor_pen
+
+    score = svf_pts + pdop_pts + env_pts - near_pen
+    if mp_sl == "Visoko":
+        score = min(score, 72.0)
+    elif mp_sl == "Zmerno":
+        score = min(score, 86.0)
     site_score = int(round(max(5.0, min(100.0, score))))
 
     warnings_sl: list[str] = []
