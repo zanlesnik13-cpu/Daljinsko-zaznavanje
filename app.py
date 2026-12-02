@@ -7082,16 +7082,18 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
         if pd.isna(val):
             if vis_sats_ep < 4:
                 return "N/A (< 4 sat.)", "#DC2626"
-            return ("> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)"), "#DC2626"
+            return ("> 999 (Slabo)" if lang == "sl" else "> 999 (Poor)"), "#DC2626"
         v = float(val)
-        if v > 25.0:
-            return ("> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)"), "#DC2626"
+        if v > 999.0:
+            return ("> 999 (Slabo)" if lang == "sl" else "> 999 (Poor)"), "#DC2626"
         if v < 2.0:
             return f"{v:.2f} ({'Odlično' if lang == 'sl' else 'Excellent'})", "#16A34A"
         if v < 4.0:
             return f"{v:.2f} ({'Dobro' if lang == 'sl' else 'Good'})", "#0284C7"
         if v < 6.0:
             return f"{v:.2f} ({'Zmerno' if lang == 'sl' else 'Moderate'})", "#D97706"
+        if v >= 10.0:
+            return f"{v:.1f} ({'Slabo' if lang == 'sl' else 'Poor'})", "#DC2626"
         return f"{v:.2f} ({'Slabo' if lang == 'sl' else 'Poor'})", "#DC2626"
 
     pdop_txt, pdop_col = _dop_badge(ep_row["pdop_real"])

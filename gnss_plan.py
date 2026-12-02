@@ -1280,7 +1280,7 @@ def compute_dop_from_az_el(
     pdop = math.sqrt(q_ee + q_nn + q_uu)
     gdop = math.sqrt(q_ee + q_nn + q_uu + q_tt)
 
-    if pdop > 500.0:
+    if pdop > 1000.0:
         return (float("nan"), float("nan"), float("nan"), float("nan"))
     return (round(hdop, 2), round(vdop, 2), round(pdop, 2), round(gdop, 2))
 
@@ -1319,7 +1319,7 @@ def compute_dop_full(
         return nan_d
 
     pdop = math.sqrt(q_ee + q_nn + q_uu)
-    if pdop > 500.0:
+    if pdop > 1000.0:
         return nan_d
     return {
         "GDOP": round(math.sqrt(q_ee + q_nn + q_uu + q_tt), 2),
@@ -2789,10 +2789,12 @@ def build_animated_skyplot_figure(
         pdop_ep_str = (
             "N/A (< 4 sat.)"
             if vis_ep < 4
-            else ("> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)")
+            else ("> 999 (Slabo)" if lang == "sl" else "> 999 (Poor)")
         )
-    elif float(pdop_raw) > 25.0:
-        pdop_ep_str = "> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)"
+    elif float(pdop_raw) > 999.0:
+        pdop_ep_str = "> 999 (Slabo)" if lang == "sl" else "> 999 (Poor)"
+    elif float(pdop_raw) >= 10.0:
+        pdop_ep_str = f"{float(pdop_raw):.1f} ({'Slabo' if lang == 'sl' else 'Poor'})"
     else:
         pdop_ep_str = f"{float(pdop_raw):.2f}"
     fig = go.Figure(data=base_traces + init_dyn, frames=frames)
@@ -2878,23 +2880,22 @@ def build_animated_skyplot_figure(
 
 
 def compute_dop_yaxis_upper(timeline_df: pd.DataFrame) -> float:
-    """Compute a dynamic upper bound for the 24h DOP y-axis from finite PDOP/GDOP values."""
+    """Compute a dynamic upper bound for the 24h DOP y-axis with generous headroom (up to 1600 on log scale)."""
     if timeline_df is None or timeline_df.empty:
         return 8.5
     max_dop = 0.0
-    for col in ("pdop_real", "gdop_real", "vdop_real", "hdop_real"):
+    for col in ("gdop_real", "pdop_real", "vdop_real", "hdop_real"):
         if col in timeline_df.columns:
             arr = pd.to_numeric(timeline_df[col], errors="coerce").to_numpy(dtype=np.float64)
             fin = arr[np.isfinite(arr) & (arr > 0.0)]
             if fin.size:
                 max_dop = max(max_dop, float(np.nanmax(fin)))
-                if col == "gdop_real" and max_dop > 0.0:
-                    break
     if max_dop <= 0.0:
         return 8.5
     if max_dop <= 10.0:
         return round(max(8.5, max_dop * 1.18), 2)
-    return round(max(35.0, min(100.0, max_dop * 1.25)), 2)
+    capped_peak = min(1000.0, max_dop)
+    return round(min(1600.0, max(35.0, capped_peak * 1.65)), 2)
 
 
 def build_gnss_dop_figure(
@@ -2910,24 +2911,16 @@ def build_gnss_dop_figure(
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
     t_labels = [str(v) for v in tl_df["time_str"].tolist()]
 
-    # Determine max finite DOP across PDOP/GDOP (never drop >30 to NaN!)
+    # Determine max finite DOP across all DOP series (never drop >30 or clamp at 100!)
     max_dop = 0.0
-    for col in ("pdop_real", "gdop_real"):
+    for col in ("gdop_real", "pdop_real", "vdop_real", "hdop_real"):
         if col in tl_df.columns:
             arr = pd.to_numeric(tl_df[col], errors="coerce").to_numpy(dtype=np.float64)
             fin = arr[np.isfinite(arr) & (arr > 0.0)]
             if fin.size:
                 max_dop = max(max_dop, float(np.nanmax(fin)))
-    if max_dop <= 0.0:
-        for col in ("vdop_real", "hdop_real"):
-            if col in tl_df.columns:
-                arr = pd.to_numeric(tl_df[col], errors="coerce").to_numpy(dtype=np.float64)
-                fin = arr[np.isfinite(arr) & (arr > 0.0)]
-                if fin.size:
-                    max_dop = max(max_dop, float(np.nanmax(fin)))
 
     use_log_scale = max_dop > 10.0
-    y_upper = compute_dop_yaxis_upper(tl_df)
 
     dop_sub_title = (
         (
@@ -2947,7 +2940,7 @@ def build_gnss_dop_figure(
         rows=2,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.14,
+        vertical_spacing=0.18,
         subplot_titles=(
             "Vidni sateliti po konstelacijah (GPS · GLONASS · Galileo · BeiDou)"
             if lang == "sl"
@@ -2969,6 +2962,8 @@ def build_gnss_dop_figure(
                 col=1,
             )
 
+    all_plotted_dop_vals: list[float] = []
+
     def _prepare_dop_series(col_name: str) -> tuple[list[float | None], list[str]]:
         raw = pd.to_numeric(tl_df[col_name], errors="coerce")
         y_vals: list[float | None] = []
@@ -2979,12 +2974,15 @@ def build_gnss_dop_figure(
                 labels.append("N/A (< 4 sat.)" if lang == "sl" else "N/A (< 4 sats)")
             else:
                 fv = float(v)
-                if fv > 100.0:
-                    y_vals.append(100.0)
-                    labels.append("> 100")
+                if fv > 1000.0:
+                    y_vals.append(1000.0)
+                    all_plotted_dop_vals.append(1000.0)
+                    labels.append("> 1000")
                 else:
-                    y_vals.append(max(0.7, fv) if use_log_scale else fv)
-                    labels.append(f"{fv:.2f}")
+                    pv = max(0.7, fv) if use_log_scale else fv
+                    y_vals.append(pv)
+                    all_plotted_dop_vals.append(pv)
+                    labels.append(f"{fv:.1f}" if fv >= 100.0 else f"{fv:.2f}")
         return y_vals, labels
 
     for col_name, lbl_name, line_cfg in (
@@ -3064,21 +3062,22 @@ def build_gnss_dop_figure(
     fig_dop.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
     fig_dop.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
     if use_log_scale:
-        log_ticks = [1, 2, 4, 8, 15, 30, 60]
-        if y_upper >= 85.0:
-            log_ticks.append(100)
+        max_plotted = float(np.nanmax(all_plotted_dop_vals)) if all_plotted_dop_vals else 35.0
+        y_max_plot = min(1600.0, max(35.0, max_plotted * 1.65))
+        log_ticks = [tv for tv in (1, 2, 4, 8, 15, 30, 60, 100, 200, 500, 1000) if tv <= y_max_plot]
         fig_dop.update_yaxes(
             title_text="DOP (log)",
             type="log",
             tickmode="array",
             tickvals=log_ticks,
             ticktext=[str(tv) for tv in log_ticks],
-            range=[math.log10(0.7), math.log10(y_upper)],
+            range=[math.log10(0.7), math.log10(y_max_plot)],
             row=2,
             col=1,
             gridcolor="#E2E8F0",
         )
     else:
+        y_upper = compute_dop_yaxis_upper(tl_df)
         fig_dop.update_yaxes(
             title_text="DOP",
             type="linear",
