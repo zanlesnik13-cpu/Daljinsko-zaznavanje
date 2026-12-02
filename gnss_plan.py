@@ -224,7 +224,14 @@ def _fetch_gnss_tle_catalog_uncached(
     if fetched:
         now_utc = datetime.now(timezone.utc)
         ep_str = _compute_catalog_epoch(fetched)
-        counts = {c: len(fetched.get(c) or []) for c in CONSTELLATIONS}
+        counts = {
+            c: (
+                len(fetched.get(c) or [])
+                if fetched.get(c)
+                else int(_WALKER_SPECS[c]["n_planes"] * _WALKER_SPECS[c]["sats_per_plane"])
+            )
+            for c in CONSTELLATIONS
+        }
         cache_obj = {
             "tles": fetched,
             "ephemeris_epoch_utc": ep_str,
@@ -234,16 +241,17 @@ def _fetch_gnss_tle_catalog_uncached(
         }
         _save_local_tle_cache(cache_obj)
         tles_sub = {c: list(fetched.get(c) or []) for c in constellations if fetched.get(c)}
-        return {
-            "tles": tles_sub,
-            "source_name": "CelesTrak / NORAD GP TLE (SGP4)",
-            "source_name_en": "CelesTrak / NORAD GP TLE (SGP4)",
-            "source_url": CELESTRAK_BASE_URL,
-            "source_kind": "celestrak_live",
-            "ephemeris_epoch_utc": ep_str,
-            "satellite_counts": counts,
-            "fetched_at_utc": cache_obj["fetched_at_utc"],
-        }
+        if tles_sub:
+            return {
+                "tles": tles_sub,
+                "source_name": "CelesTrak / NORAD GP TLE (SGP4)",
+                "source_name_en": "CelesTrak / NORAD GP TLE (SGP4)",
+                "source_url": CELESTRAK_BASE_URL,
+                "source_kind": "celestrak_live",
+                "ephemeris_epoch_utc": ep_str,
+                "satellite_counts": counts,
+                "fetched_at_utc": cache_obj["fetched_at_utc"],
+            }
 
     # Try stale local cache before falling back to nominal Walker
     stale = _load_local_tle_cache(allow_stale=True)
@@ -513,6 +521,7 @@ def _propagate_sgp4_catalog(
                 epochs_sats[idx].extend(part)
             continue
 
+        const_propagated = 0
         for entry in sat_entries:
             try:
                 sat = Satrec.twoline2rv(entry["line1"], entry["line2"])
@@ -520,7 +529,6 @@ def _propagate_sgp4_catalog(
                 r_m = np.asarray(r_teme_km, dtype=np.float64) * 1000.0
                 prn = str(entry.get("prn") or "")
                 sat_name = str(entry.get("sat_name") or prn)
-                used_any = True
                 for idx in range(n_ep):
                     if int(errs[idx]) != 0:
                         continue
@@ -551,8 +559,15 @@ def _propagate_sgp4_catalog(
                                 "slant_range_km": round(slant_km, 1),
                             }
                         )
+                        const_propagated += 1
+                        used_any = True
             except Exception:
                 continue
+
+        if const_propagated == 0:
+            nom_part = _propagate_nominal_walker([const], lat_deg, lon_deg, h_m, epochs_utc)
+            for idx, part in enumerate(nom_part):
+                epochs_sats[idx].extend(part)
 
     return epochs_sats, used_any
 
@@ -585,7 +600,7 @@ def propagate_gnss_constellations(
                 epochs_sats, used_any = _propagate_sgp4_catalog(
                     tle_dict, const_tuple, lat_deg, lon_deg, h_m, epochs_utc
                 )
-                if used_any:
+                if used_any and any(len(ep) > 0 for ep in epochs_sats):
                     return epochs_sats, "celestrak_tle"
         except Exception:
             pass
@@ -1514,25 +1529,37 @@ def run_gnss_mission_plan(
 
     open_sky_info: dict[str, Any] | None = None
     if s2_info.get("ok") and s2_info.get("ndvi_arr") is not None and s2_info.get("ndbi_arr") is not None:
-        open_sky_info = compute_open_sky_suitability_grid(
-            ndvi_arr=s2_info["ndvi_arr"],
-            ndbi_arr=s2_info["ndbi_arr"],
-            x_coords=s2_info["x_coords"],
-            y_coords=s2_info["y_coords"],
-            station_e=float(s2_info["station_e"]),
-            station_n=float(s2_info["station_n"]),
-            worldcover_arr=s2_info.get("worldcover_arr"),
-            green_refl=s2_info.get("green_refl"),
-            swir1_refl=s2_info.get("swir1_refl"),
-            terrain_mask_deg=terrain_mask,
-            cutoff_deg=float(cutoff_deg),
-            canopy_h_m=float(canopy_h_m),
-            building_h_m=float(building_h_m),
-            target_epsg=str(s2_info.get("target_epsg") or target_epsg),
-            rgb_u8=s2_info.get("rgb_u8"),
-            s2_rgb_overlay_uri=s2_info.get("s2_rgb_overlay_uri"),
-            s2_rgb_bounds_4326=s2_info.get("s2_rgb_bounds_4326"),
-            station_svf_override=svf_pct,
+        try:
+            open_sky_info = compute_open_sky_suitability_grid(
+                ndvi_arr=s2_info["ndvi_arr"],
+                ndbi_arr=s2_info["ndbi_arr"],
+                x_coords=s2_info["x_coords"],
+                y_coords=s2_info["y_coords"],
+                station_e=float(s2_info["station_e"]),
+                station_n=float(s2_info["station_n"]),
+                worldcover_arr=s2_info.get("worldcover_arr"),
+                green_refl=s2_info.get("green_refl"),
+                swir1_refl=s2_info.get("swir1_refl"),
+                terrain_mask_deg=terrain_mask,
+                cutoff_deg=float(cutoff_deg),
+                canopy_h_m=float(canopy_h_m),
+                building_h_m=float(building_h_m),
+                target_epsg=str(s2_info.get("target_epsg") or target_epsg),
+                rgb_u8=s2_info.get("rgb_u8"),
+                s2_rgb_overlay_uri=s2_info.get("s2_rgb_overlay_uri"),
+                s2_rgb_bounds_4326=s2_info.get("s2_rgb_bounds_4326"),
+                station_svf_override=svf_pct,
+            )
+        except Exception:
+            open_sky_info = None
+    if open_sky_info is None:
+        open_sky_info = _build_fallback_open_sky_info(
+            station_e=float(sta_e),
+            station_n=float(sta_n),
+            target_epsg=target_epsg,
+            svf_pct=svf_pct,
+            dem_ok=dem_ok,
+            radius_m=350.0,
         )
 
     # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
@@ -1968,6 +1995,61 @@ def compute_open_sky_suitability_grid(
         "s2_rgb_overlay_uri": final_s2_rgb_uri,
         "open_sky_bounds_4326": open_sky_bounds_4326,
         "s2_rgb_bounds_4326": final_s2_rgb_bounds,
+        "overlay_bounds_4326": open_sky_bounds_4326,
+    }
+
+
+def _build_fallback_open_sky_info(
+    *,
+    station_e: float,
+    station_n: float,
+    target_epsg: str = CRS_D96TM,
+    svf_pct: float = 100.0,
+    dem_ok: bool = False,
+    radius_m: float = 350.0,
+) -> dict[str, Any]:
+    """Build a valid high-contrast Cyan/Yellow/Crimson Open-Sky overlay when Sentinel-2 STAC is unavailable."""
+    r_m = max(50.0, float(radius_m))
+    n_px = 35
+    svf_v = max(0.0, min(100.0, round(float(svf_pct), 1)))
+    obs_v = round(100.0 - svf_v, 1)
+    sta_cls = 1 if svf_v >= 75.0 else (2 if svf_v >= 45.0 else 3)
+
+    svf_grid = np.full((n_px, n_px), np.float32(svf_v), dtype=np.float32)
+    suit_cls = np.full((n_px, n_px), np.uint8(sta_cls), dtype=np.uint8)
+    rgba = np.zeros((n_px, n_px, 4), dtype=np.uint8)
+    if sta_cls == 1:
+        rgba[:, :] = [0, 212, 255, 200]      # Cyan #00D4FF — Open Sky
+    elif sta_cls == 2:
+        rgba[:, :] = [250, 204, 21, 200]     # Yellow #FACC15 — Marginal
+    else:
+        rgba[:, :] = [225, 29, 72, 210]      # Crimson #E11D48 — Obstructed
+
+    open_sky_uri = _rgba_to_png_data_uri(rgba)
+    sw_lon, sw_lat = transform_coords(station_e - r_m, station_n - r_m, target_epsg, EPSG_WGS84)
+    ne_lon, ne_lat = transform_coords(station_e + r_m, station_n + r_m, target_epsg, EPSG_WGS84)
+    open_sky_bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
+
+    lc_src = (
+        "Copernicus DEM 30 m (terenski model)"
+        if dem_ok
+        else "Osnovni model odprtega neba (offline rezerva)"
+    )
+    return {
+        "svf_pct_grid": svf_grid,
+        "suitability_cls": suit_cls,
+        "station_svf_pct": svf_v,
+        "station_obstruction_pct": obs_v,
+        "station_cls": sta_cls,
+        "landcover_source": lc_src,
+        "open_pct": 100.0 if sta_cls == 1 else 0.0,
+        "marginal_pct": 100.0 if sta_cls == 2 else 0.0,
+        "obstructed_pct": 100.0 if sta_cls == 3 else 0.0,
+        "nearest_open_point": None,
+        "open_sky_overlay_uri": open_sky_uri,
+        "s2_rgb_overlay_uri": None,
+        "open_sky_bounds_4326": open_sky_bounds_4326,
+        "s2_rgb_bounds_4326": open_sky_bounds_4326,
         "overlay_bounds_4326": open_sky_bounds_4326,
     }
 
