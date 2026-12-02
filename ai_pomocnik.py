@@ -3247,7 +3247,7 @@ def execute_ai_plan(
         )
         profile_df = None
         try:
-            p_start, p_end = build_preset_transect_endpoints(elev_da, mode="we")
+            p_start, p_end = build_preset_transect_endpoints(elev_da, preset="w_e")
             profile_df, _profile_summary = extract_transect_profile(elev_da, p_start, p_end, n_samples=160)
         except Exception:
             profile_df = None
@@ -6113,6 +6113,18 @@ def route_user_message(
                     "fallback_note_sl": fb_sl,
                     "fallback_note_en": fb_en,
                 }
+            if action == "gnss_ephemeris_download":
+                ep_route = _route_user_message_local(
+                    message,
+                    chat_history=chat_history,
+                    last_context=last_context,
+                    lang=lang,
+                    has_photo=has_photo,
+                )
+                ep_route["gemini_model"] = used_model
+                ep_route["fallback_note_sl"] = fb_sl
+                ep_route["fallback_note_en"] = fb_en
+                return ep_route
             if action in ("gnss_planning", "gnss_plan") or (
                 action in ("run_analysis", "time_series_and_comparison")
                 and isinstance(parsed.get("plan"), dict)

@@ -60,8 +60,17 @@ def sanitize_json_payload(obj: Any, *, depth: int = 0) -> Any:
         if obj.startswith("data:image/"):
             return None
         return obj if len(obj) <= _MAX_STRING_LEN else obj[:_MAX_STRING_LEN] + "…"
-    # Handle NumPy scalars gracefully without hard-requiring numpy import
+    # Strip heavy scientific / visual objects cleanly (xarray, pandas, plotly, matplotlib, PIL, folium, ndarrays)
+    obj_mod = str(getattr(type(obj), "__module__", "") or "")
+    if (
+        hasattr(obj, "to_plotly_json")
+        or obj_mod.startswith(("xarray", "pandas", "plotly", "matplotlib", "PIL", "folium"))
+    ):
+        return None
+    # Handle NumPy scalars gracefully; strip multi-element NumPy arrays to None
     if hasattr(obj, "item") and callable(obj.item) and not isinstance(obj, (dict, list, tuple)):
+        if getattr(obj, "ndim", 0) > 0:
+            return None
         try:
             return sanitize_json_payload(obj.item(), depth=depth + 1)
         except Exception:
@@ -70,7 +79,7 @@ def sanitize_json_payload(obj: Any, *, depth: int = 0) -> Any:
         out: dict[str, Any] = {}
         for k, v in obj.items():
             ks = str(k)
-            # Skip known binary/raster/frame/GIF keys
+            # Skip known binary/raster/frame/GIF/ZIP keys
             if any(
                 tok in ks.lower()
                 for tok in (

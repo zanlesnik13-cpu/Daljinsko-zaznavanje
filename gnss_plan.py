@@ -2912,10 +2912,24 @@ def build_gnss_dop_figure(
     t_labels = [str(v) for v in tl_df["time_str"].tolist()]
 
     # Determine max finite DOP across all DOP series (never drop >30 or clamp at 100!)
+    def _resolve_dop_col(col_real: str, col_alt: str) -> str | None:
+        if col_real in tl_df.columns:
+            return col_real
+        if col_alt in tl_df.columns:
+            return col_alt
+        return None
+
+    dop_col_specs = (
+        ("gdop_real", "GDOP", "GDOP", dict(color="#64748B", width=1.6, dash="dot")),
+        ("pdop_real", "PDOP", "PDOP", dict(color="#DC2626", width=2.4)),
+        ("hdop_real", "HDOP", "HDOP", dict(color="#2563EB", width=1.8)),
+        ("vdop_real", "VDOP", "VDOP", dict(color="#D97706", width=1.8)),
+    )
     max_dop = 0.0
-    for col in ("gdop_real", "pdop_real", "vdop_real", "hdop_real"):
-        if col in tl_df.columns:
-            arr = pd.to_numeric(tl_df[col], errors="coerce").to_numpy(dtype=np.float64)
+    for col_real, col_alt, _, _ in dop_col_specs:
+        c_use = _resolve_dop_col(col_real, col_alt)
+        if c_use is not None:
+            arr = pd.to_numeric(tl_df[c_use], errors="coerce").to_numpy(dtype=np.float64)
             fin = arr[np.isfinite(arr) & (arr > 0.0)]
             if fin.size:
                 max_dop = max(max_dop, float(np.nanmax(fin)))
@@ -2964,7 +2978,10 @@ def build_gnss_dop_figure(
 
     all_plotted_dop_vals: list[float] = []
 
-    def _prepare_dop_series(col_name: str) -> tuple[list[float | None], list[str]]:
+    def _prepare_dop_series(col_name: str | None) -> tuple[list[float | None], list[str]]:
+        if col_name is None or col_name not in tl_df.columns:
+            na_lbl = "N/A (< 4 sat.)" if lang == "sl" else "N/A (< 4 sats)"
+            return [None] * len(tl_df), [na_lbl] * len(tl_df)
         raw = pd.to_numeric(tl_df[col_name], errors="coerce")
         y_vals: list[float | None] = []
         labels: list[str] = []
@@ -2985,13 +3002,8 @@ def build_gnss_dop_figure(
                     labels.append(f"{fv:.1f}" if fv >= 100.0 else f"{fv:.2f}")
         return y_vals, labels
 
-    for col_name, lbl_name, line_cfg in (
-        ("gdop_real", "GDOP", dict(color="#64748B", width=1.6, dash="dot")),
-        ("pdop_real", "PDOP", dict(color="#DC2626", width=2.4)),
-        ("hdop_real", "HDOP", dict(color="#2563EB", width=1.8)),
-        ("vdop_real", "VDOP", dict(color="#D97706", width=1.8)),
-    ):
-        y_plot, true_lbls = _prepare_dop_series(col_name)
+    for col_real, col_alt, lbl_name, line_cfg in dop_col_specs:
+        y_plot, true_lbls = _prepare_dop_series(_resolve_dop_col(col_real, col_alt))
         fig_dop.add_trace(
             go.Scatter(
                 x=t_labels,

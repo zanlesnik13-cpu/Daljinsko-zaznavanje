@@ -4601,12 +4601,14 @@ def _render_interactive_aoi_section(
             max_rad_m = 1_500_000 if _is_gee_engine_active() else int(ram_lims_aoi["max_radius_m"])
             max_area_lim = 9_000_000.0 if _is_gee_engine_active() else float(ram_lims_aoi["max_area_km2"])
             if aoi_mode_key in ("map", "preset"):
-                cur_rad = min(int(st.session_state.get("map_radius_m", 2000)), max_rad_m)
+                cur_rad = max(500, min(int(st.session_state.get("map_radius_m", 2000)), max_rad_m))
                 st.session_state["map_radius_m"] = cur_rad
                 if "ws1_map_radius_slider" not in st.session_state:
                     st.session_state["ws1_map_radius_slider"] = cur_rad
-                elif int(st.session_state["ws1_map_radius_slider"]) > max_rad_m:
-                    st.session_state["ws1_map_radius_slider"] = max_rad_m
+                else:
+                    st.session_state["ws1_map_radius_slider"] = max(
+                        500, min(int(st.session_state["ws1_map_radius_slider"]), max_rad_m)
+                    )
                 rad_step = 5000 if max_rad_m >= 100_000 else (1000 if max_rad_m >= 25_000 else 250)
                 st.slider(
                     t("radius_label"),
