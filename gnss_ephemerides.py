@@ -645,17 +645,20 @@ def build_ephemeris_sources(
                 ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
                 ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
                 ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
             ]
         elif ac == "ESOC":
             dirs = [
                 ("ESOC ESA", f"https://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
                 ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
                 ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
             ]
         else:
             dirs = [
                 ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
                 ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
             ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
@@ -753,13 +756,26 @@ def build_ephemeris_sources(
     # Precise SP3 orbits (ULT / RAP / FIN)
     tier = p_code if p_code in ("ULT", "RAP", "FIN") else "FIN"
     if ac == "CODE":
-        # SOPAC archives COD0OPSFIN, COD0OPSRAP, and COD0OPSULT permanently over fast HTTPS;
-        # Switch S3 holds permanent COD0OPSFIN; BKG IGS acts as secondary open mirror.
-        dirs = [
-            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
-            ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
-            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
-        ]
+        # SOPAC + IGN FTP archive COD0OPSFIN, COD0OPSRAP, and COD0OPSULT permanently;
+        # Switch S3 holds permanent COD0OPSFIN; BKG / WHU / GSSC act as additional open mirrors.
+        if tier == "FIN":
+            dirs = [
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("WHU IGS", f"http://igs.gnsswhu.cn/pub/gps/products/{wwww}/", False),
+                ("GSSC ESA", f"https://gssc.esa.int/gnss/products/{wwww}/", False),
+            ]
+        else:
+            dirs = [
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("CODE Switch S3", f"https://zhw-b.s3.cloud.switch.ch/aiub/CODE/{yyyy}/", False),
+                ("WHU IGS", f"http://igs.gnsswhu.cn/pub/gps/products/{wwww}/", False),
+                ("GSSC ESA", f"https://gssc.esa.int/gnss/products/{wwww}/", False),
+            ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
 
@@ -769,11 +785,16 @@ def build_ephemeris_sources(
                 f"COD0OPSULT_{ydoy}1800_02D_05M_ORB.SP3.gz",
                 f"COD0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
                 f"COD0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
+                f"COD0OPSULT_{ydoy}0000_02D_15M_ORB.SP3.gz",
+                f"COD0OPSULT_{ydoy}1800_02D_15M_ORB.SP3.gz",
             ]
         elif tier == "RAP":
             direct_names = [
                 f"COD0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"COD0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"COD0OPSRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
+                f"cod{wwww}{dow}.eph_r.Z",
+                f"cod{wwww}{dow}.sp3.Z",
             ]
         else:
             direct_names = [
@@ -784,12 +805,13 @@ def build_ephemeris_sources(
             ]
         patterns = [
             rf"^COD0(OPS|MGX|R03){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
-            rf"^COD{wwww}{dow}\.(EPH|SP3)(\.gz|\.Z)?$",
+            rf"^COD{wwww}{dow}\.(EPH|EPH_R|EPH_U|SP3)(\.gz|\.Z)?$",
         ]
     elif ac == "ESOC":
         dirs = [
             ("ESOC ESA", f"https://navigation-office.esa.int/products/gnss-products/{wwww}/", False),
             ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+            ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
             ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
         ]
         if nasa_token:
@@ -820,10 +842,15 @@ def build_ephemeris_sources(
             rf"^esa{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
     elif ac == "GFZ":
-        # SOPAC permanently archives GFZ0OPSRAP, GFZ0MGXRAP, and GFZ0OPSULT over fast HTTPS.
+        # SOPAC + IGN FTP permanently archive GFZ0OPSRAP, GFZ0MGXRAP, GFZ0OPSFIN, and GFZ0OPSULT.
         dirs = [
             ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+            ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
             ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+            ("IGN MGEX (FTP)", f"ftp://igs.ign.fr/pub/igs/products/mgex/{wwww}/", False),
+            ("BKG MGEX", f"https://igs.bkg.bund.de/root_ftp/IGS/products/mgex/{wwww}/", False),
+            ("WHU IGS", f"http://igs.gnsswhu.cn/pub/gps/products/{wwww}/", False),
+            ("WHU MGEX", f"http://igs.gnsswhu.cn/pub/gps/products/mgex/{wwww}/", False),
         ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
@@ -839,20 +866,23 @@ def build_ephemeris_sources(
             direct_names = [
                 f"GFZ0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GBM0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0OPSRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
+                f"GFZ0MGXRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
             ]
         else:
-            # GFZ discontinued operational FIN in open IGS archives and publishes GFZ0MGXRAP
-            # (Multi-GNSS Rapid, 5-min SP3) as its flagship orbit product.
+            # GFZ publishes GFZ0OPSFIN on IGN/CDDIS and GFZ0MGXRAP (Multi-GNSS Rapid, 5-min SP3) across IGS mirrors.
             direct_names = [
                 f"GFZ0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"GFZ0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"GBM0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GBM0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"gfz{wwww}{dow}.sp3.Z",
             ]
         patterns = [
             rf"^(GFZ|GBM)0(OPS|MGX){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
-            rf"^GFZ0MGXRAP_{ydoy}\d{{4}}_01D_(05M|15M)_ORB\.SP3(\.gz|\.Z)?$" if tier == "FIN" else r"^$",
+            rf"^(GFZ|GBM)0MGXRAP_{ydoy}\d{{4}}_01D_(05M|15M)_ORB\.SP3(\.gz|\.Z)?$" if tier in ("RAP", "FIN") else r"^$",
             rf"^gfz{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
         patterns = [p for p in patterns if p != r"^$"]
@@ -928,9 +958,19 @@ def _maybe_decompress_gz(filename: str, raw_bytes: bytes, decompress_gz: bool) -
 
 
 def _make_pooled_session() -> requests.Session:
-    """Create a thread-safe pooled ``requests.Session`` for parallel ephemeris downloads."""
+    """Create a thread-safe pooled ``requests.Session`` with connect retries for parallel ephemeris downloads."""
+    from urllib3.util.retry import Retry
+
     sess = requests.Session()
-    adapter = HTTPAdapter(pool_connections=8, pool_maxsize=12)
+    retry = Retry(
+        total=2,
+        connect=2,
+        read=1,
+        backoff_factor=0.35,
+        status_forcelist=(429, 502, 503, 504),
+        allowed_methods=frozenset(["GET", "HEAD"]),
+    )
+    adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=retry)
     sess.mount("http://", adapter)
     sess.mount("https://", adapter)
     sess.headers.update(_HTTP_HEADERS)
@@ -963,6 +1003,36 @@ def fetch_directory_listing_cached(
         return html_text
 
 
+_FTP_SEMAPHORE_LOCK = threading.Lock()
+_FTP_HOST_SEMAPHORES: dict[str, threading.BoundedSemaphore] = {}
+_SOPAC_HTTP_SEMAPHORE = threading.BoundedSemaphore(2)
+
+
+def _get_ftp_host_semaphore(host: str) -> threading.BoundedSemaphore:
+    with _FTP_SEMAPHORE_LOCK:
+        sem = _FTP_HOST_SEMAPHORES.get(host)
+        if sem is None:
+            sem = threading.BoundedSemaphore(2)
+            _FTP_HOST_SEMAPHORES[host] = sem
+        return sem
+
+
+class _NullContext:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+
+def _http_host_guard(url: str) -> Any:
+    """Limit concurrent sockets to rate-limited SOPAC (garner.ucsd.edu) to maximize keep-alive reuse."""
+    host = (urlparse(url).hostname or "").lower()
+    if host == "garner.ucsd.edu":
+        return _SOPAC_HTTP_SEMAPHORE
+    return _NullContext()
+
+
 def _download_from_ftp_mirror(
     dir_url: str,
     direct_names: Sequence[str],
@@ -979,69 +1049,80 @@ def _download_from_ftp_mirror(
     if not host:
         return None
 
-    ftp: ftplib.FTP | None = None
-    try:
-        ftp = ftplib.FTP(host, timeout=timeout)
-        ftp.login()
-        ftp.cwd(remote_dir)
+    sem = _get_ftp_host_semaphore(host)
+    with sem:
+        ftp: ftplib.FTP | None = None
+        try:
+            ftp = ftplib.FTP(host, timeout=timeout)
+            ftp.login()
+            ftp.cwd(remote_dir)
 
-        # 1. Try fast direct RETR on exact IGS20 candidate filenames first
-        for fname in direct_names:
-            buf = io.BytesIO()
-            try:
-                ftp.retrbinary(f"RETR {fname}", buf.write)
-                raw = buf.getvalue()
-                if len(raw) > 64:
-                    return fname, f"{dir_url.rstrip('/')}/{fname}", raw
-            except ftplib.error_perm:
-                continue
-            except Exception:
-                break
-
-        # 2. Fallback: thread-safe cached FTP directory listing + ranked regex match
-        cache_key = f"ftp_list::{dir_url}"
-        with dir_lock:
-            cached_listing = dir_cache.get(cache_key)
-        if cached_listing is None:
-            try:
-                names_raw = ftp.nlst()
-                cached_listing = "\n".join(n.split("/")[-1] for n in names_raw if n)
-            except Exception:
-                cached_listing = ""
+            cache_key = f"ftp_list::{dir_url}"
             with dir_lock:
-                dir_cache[cache_key] = cached_listing
+                cached_listing = dir_cache.get(cache_key)
 
-        if cached_listing:
-            files_list = [ln.strip() for ln in cached_listing.splitlines() if ln.strip()]
-            ranked_hits: list[tuple[tuple[int, int, int, str], str]] = []
-            seen_f: set[str] = set()
-            for pat in patterns:
-                rx = re.compile(pat, re.IGNORECASE)
-                for fn in files_list:
-                    if fn not in seen_f and rx.search(fn):
-                        seen_f.add(fn)
-                        ranked_hits.append((_rank_ephemeris_filename(fn), fn))
-            ranked_hits.sort(key=lambda item: item[0])
-            for _, fn_m in ranked_hits[:2]:
+            # 1. Try fast direct RETR on exact IGS20 candidate filenames first
+            #    (skip names known absent when directory listing is already cached)
+            cached_set = (
+                {ln.strip() for ln in cached_listing.splitlines() if ln.strip()}
+                if cached_listing
+                else None
+            )
+            for fname in direct_names:
+                if cached_set is not None and fname not in cached_set:
+                    continue
                 buf = io.BytesIO()
                 try:
-                    ftp.retrbinary(f"RETR {fn_m}", buf.write)
+                    ftp.retrbinary(f"RETR {fname}", buf.write)
                     raw = buf.getvalue()
                     if len(raw) > 64:
-                        return fn_m, f"{dir_url.rstrip('/')}/{fn_m}", raw
-                except Exception:
+                        return fname, f"{dir_url.rstrip('/')}/{fname}", raw
+                except ftplib.error_perm:
                     continue
-    except Exception:
-        return None
-    finally:
-        if ftp is not None:
-            try:
-                ftp.quit()
-            except Exception:
-                try:
-                    ftp.close()
                 except Exception:
-                    pass
+                    break
+
+            # 2. Fallback: thread-safe cached FTP directory listing + ranked regex match
+            if cached_listing is None:
+                try:
+                    names_raw = ftp.nlst()
+                    cached_listing = "\n".join(n.split("/")[-1] for n in names_raw if n)
+                except Exception:
+                    cached_listing = ""
+                with dir_lock:
+                    dir_cache[cache_key] = cached_listing
+
+            if cached_listing:
+                files_list = [ln.strip() for ln in cached_listing.splitlines() if ln.strip()]
+                ranked_hits: list[tuple[tuple[int, int, int, str], str]] = []
+                seen_f: set[str] = set()
+                for pat in patterns:
+                    rx = re.compile(pat, re.IGNORECASE)
+                    for fn in files_list:
+                        if fn not in seen_f and rx.search(fn):
+                            seen_f.add(fn)
+                            ranked_hits.append((_rank_ephemeris_filename(fn), fn))
+                ranked_hits.sort(key=lambda item: item[0])
+                for _, fn_m in ranked_hits[:2]:
+                    buf = io.BytesIO()
+                    try:
+                        ftp.retrbinary(f"RETR {fn_m}", buf.write)
+                        raw = buf.getvalue()
+                        if len(raw) > 64:
+                            return fn_m, f"{dir_url.rstrip('/')}/{fn_m}", raw
+                    except Exception:
+                        continue
+        except Exception:
+            return None
+        finally:
+            if ftp is not None:
+                try:
+                    ftp.quit()
+                except Exception:
+                    try:
+                        ftp.close()
+                    except Exception:
+                        pass
     return None
 
 
@@ -1107,6 +1188,13 @@ def _download_single_ephemeris_item(
                 if ftp_hit is not None:
                     fname_f, full_ftp_url, raw_f = ftp_hit
                     out_name, out_bytes = _maybe_decompress_gz(fname_f, raw_f, decompress_gz)
+                    dl_note_f = (
+                        "Preneseno (GFZ MGEX Rapid · FTP)"
+                        if str(product_type).strip().upper() in ("FIN", "RAP")
+                        and str(analysis_center).strip().upper() == "GFZ"
+                        and "MGXRAP" in out_name.upper()
+                        else "Preneseno (FTP)"
+                    )
                     base_rec.update(
                         {
                             "filename": out_name,
@@ -1114,7 +1202,7 @@ def _download_single_ephemeris_item(
                             "source_url": full_ftp_url,
                             "status": "ok",
                             "size_kb": round(len(out_bytes) / 1024.0, 1),
-                            "note": "Preneseno (FTP)",
+                            "note": dl_note_f,
                             "payload_bytes": out_bytes,
                         }
                     )
@@ -1124,40 +1212,41 @@ def _download_single_ephemeris_item(
             hdrs = _req_headers(needs_nasa)
             mirror_unreachable = False
             # 1. Try fast direct candidate filenames first (exact IGS20 02D/01D templates)
-            for fname in src_cfg["direct_names"]:
-                cand_url = urljoin(dir_url, fname)
-                try:
-                    resp = active_session.get(cand_url, headers=hdrs, timeout=timeout, allow_redirects=True)
-                    if resp.status_code == 200 and len(resp.content) > 64:
-                        # Reject HTML error pages masquerading as 200
-                        head_snip = resp.content[:120].lstrip().lower()
-                        if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
-                            continue
-                        out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
-                        dl_note = (
-                            "Preneseno (GFZ MGEX Rapid)"
-                            if str(product_type).strip().upper() == "FIN"
-                            and str(analysis_center).strip().upper() == "GFZ"
-                            and "MGXRAP" in out_name.upper()
-                            else "Preneseno"
-                        )
-                        base_rec.update(
-                            {
-                                "filename": out_name,
-                                "source_mirror": mirror_name,
-                                "source_url": cand_url,
-                                "status": "ok",
-                                "size_kb": round(len(out_bytes) / 1024.0, 1),
-                                "note": dl_note,
-                                "payload_bytes": out_bytes,
-                            }
-                        )
-                        return base_rec
-                except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):
-                    mirror_unreachable = True
-                    break
-                except Exception:
-                    continue
+            with _http_host_guard(dir_url):
+                for fname in src_cfg["direct_names"]:
+                    cand_url = urljoin(dir_url, fname)
+                    try:
+                        resp = active_session.get(cand_url, headers=hdrs, timeout=timeout, allow_redirects=True)
+                        if resp.status_code == 200 and len(resp.content) > 64:
+                            # Reject HTML error pages masquerading as 200
+                            head_snip = resp.content[:120].lstrip().lower()
+                            if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
+                                continue
+                            out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
+                            dl_note = (
+                                "Preneseno (GFZ MGEX Rapid)"
+                                if str(product_type).strip().upper() in ("FIN", "RAP")
+                                and str(analysis_center).strip().upper() == "GFZ"
+                                and "MGXRAP" in out_name.upper()
+                                else "Preneseno"
+                            )
+                            base_rec.update(
+                                {
+                                    "filename": out_name,
+                                    "source_mirror": mirror_name,
+                                    "source_url": cand_url,
+                                    "status": "ok",
+                                    "size_kb": round(len(out_bytes) / 1024.0, 1),
+                                    "note": dl_note,
+                                    "payload_bytes": out_bytes,
+                                }
+                            )
+                            return base_rec
+                    except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):
+                        mirror_unreachable = True
+                        break
+                    except Exception:
+                        continue
 
             if mirror_unreachable:
                 continue
@@ -1186,7 +1275,7 @@ def _download_single_ephemeris_item(
                             out_name, out_bytes = _maybe_decompress_gz(fname_m, r_file.content, decompress_gz)
                             dl_note = (
                                 "Preneseno (GFZ MGEX Rapid)"
-                                if str(product_type).strip().upper() == "FIN"
+                                if str(product_type).strip().upper() in ("FIN", "RAP")
                                 and str(analysis_center).strip().upper() == "GFZ"
                                 and "MGXRAP" in out_name.upper()
                                 else "Preneseno (indeks)"
@@ -1212,7 +1301,10 @@ def _download_single_ephemeris_item(
     p_up = str(product_type).strip().upper()
     ac_up = str(analysis_center).strip().upper()
     age_days = (datetime.now(timezone.utc).date() - target_date).days
-    if p_up == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
+    if p_up == "ULT" and age_days > 90:
+        base_rec["status"] = "pruned"
+        base_rec["note"] = "ℹ️ Arhiv ULT očiščen (starejši datum) — uporabite FIN ali RAP."
+    elif p_up == "ULT" and float(avail.get("days_since_obs", 0.0)) > 14.0:
         base_rec["note"] = "ℹ️ Ultra-Rapid (ULT) za starejši datum ni več v arhivu zrcala — uporabite RAP ali FIN."
     elif p_up == "FIN" and ac_up == "IGS":
         if age_days <= 28:
@@ -1225,7 +1317,7 @@ def _download_single_ephemeris_item(
             base_rec["status"] = "failed"
             base_rec["note"] = (
                 f"ℹ️ IGS Combined Final (IGS0OPSFIN) za GPS teden {cal['gps_week_str']} ni na voljo na odprtih zrcalih "
-                "(BKG/SOPAC) — uporabite CODE FIN, ESOC FIN ali IGS RAP."
+                "(BKG/SOPAC/IGN) — uporabite CODE FIN, ESOC FIN ali IGS RAP."
             )
     elif avail["status"] == "pending":
         base_rec["status"] = "pending"
@@ -1233,7 +1325,7 @@ def _download_single_ephemeris_item(
             f"Datoteka še ni najdena na strežnikih (predvidena objava: {avail['expected_release_date']})."
         )
     else:
-        base_rec["note"] = "Datoteka ni bila najdena na nobenem odprtem IGS/SOPAC/CODE/ESOC strežniku."
+        base_rec["note"] = "Datoteka ni bila najdena na nobenem odprtem IGS/SOPAC/IGN/CODE/ESOC strežniku."
     return base_rec
 
 

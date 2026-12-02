@@ -7481,7 +7481,11 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
                             else (
                                 "🔴 Še ni na voljo"
                                 if r["status"] == "unavailable"
-                                else ("🔗 Ročni prenos" if r["status"] == "manual_link" else "⚠️ Ni najdeno")
+                                else (
+                                    "ℹ️ Arhiv očiščen"
+                                    if r["status"] == "pruned"
+                                    else ("🔗 Ročni prenos" if r["status"] == "manual_link" else "⚠️ Ni najdeno")
+                                )
                             )
                         )
                     )
@@ -7495,7 +7499,11 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
                             else (
                                 "🔴 Unavailable"
                                 if r["status"] == "unavailable"
-                                else ("🔗 Manual link" if r["status"] == "manual_link" else "⚠️ Not found")
+                                else (
+                                    "ℹ️ Archive pruned"
+                                    if r["status"] == "pruned"
+                                    else ("🔗 Manual link" if r["status"] == "manual_link" else "⚠️ Not found")
+                                )
                             )
                         )
                     ),
