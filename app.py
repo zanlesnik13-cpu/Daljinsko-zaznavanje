@@ -214,7 +214,9 @@ from gnss_plan import (
     CONSTELLATIONS as GNSS_CONSTELLATIONS,
     CONSTELLATION_COLORS as GNSS_CONST_COLORS,
     build_animated_skyplot_figure,
+    build_gnss_dop_figure,
     build_gnss_field_report_txt,
+    compute_dop_yaxis_upper,
     fetch_gnss_tle_catalog,
     fetch_noaa_kp_index,
     find_optimal_gnss_windows,
@@ -7062,10 +7064,16 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
     g_sum = gnss_res.get("summary") or {}
     svf_val = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
 
+    vis_sats_ep = int(ep_row.get("visible_real", 0))
+
     def _dop_badge(val: Any) -> tuple[str, str]:
         if pd.isna(val):
-            return "—", "#64748B"
+            if vis_sats_ep < 4:
+                return "N/A (< 4 sat.)", "#DC2626"
+            return ("> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)"), "#DC2626"
         v = float(val)
+        if v > 25.0:
+            return ("> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)"), "#DC2626"
         if v < 2.0:
             return f"{v:.2f} ({'Odlično' if lang == 'sl' else 'Excellent'})", "#16A34A"
         if v < 4.0:
@@ -9119,60 +9127,8 @@ def _render_ai_chat_analysis_fragment(
                     )
                     st.dataframe(tw_df, hide_index=True, width="stretch")
 
-                fig_g = make_subplots(
-                    rows=2,
-                    cols=1,
-                    shared_xaxes=True,
-                    vertical_spacing=0.10,
-                    subplot_titles=(
-                        "Vidni sateliti po konstelacijah (GPS · GLONASS · Galileo · BeiDou)"
-                        if lang == "sl"
-                        else "Visible Satellites by Constellation (GPS · GLONASS · Galileo · BeiDou)",
-                        "Geometrija DOP (GDOP / PDOP / HDOP / VDOP)"
-                        if lang == "sl"
-                        else "DOP Geometry (GDOP / PDOP / HDOP / VDOP)",
-                    ),
-                )
-                for const in GNSS_CONSTELLATIONS:
-                    col_c = f"vis_{const}"
-                    if col_c in tl_df.columns and const in (g_res.get("constellations") or GNSS_CONSTELLATIONS):
-                        fig_g.add_trace(
-                            go.Bar(
-                                x=tl_df["time_str"],
-                                y=tl_df[col_c],
-                                name=const,
-                                marker_color=GNSS_CONST_COLORS.get(const, "#2563EB"),
-                            ),
-                            row=1,
-                            col=1,
-                        )
-                fig_g.add_trace(
-                    go.Scatter(x=tl_df["time_str"], y=tl_df["gdop_real"], mode="lines", name="GDOP", line=dict(color="#64748B", width=1.5, dash="dot")),
-                    row=2, col=1,
-                )
-                fig_g.add_trace(
-                    go.Scatter(x=tl_df["time_str"], y=tl_df["pdop_real"], mode="lines", name="PDOP", line=dict(color="#DC2626", width=2.3)),
-                    row=2, col=1,
-                )
-                fig_g.add_trace(
-                    go.Scatter(x=tl_df["time_str"], y=tl_df["hdop_real"], mode="lines", name="HDOP", line=dict(color="#2563EB", width=1.7)),
-                    row=2, col=1,
-                )
-                fig_g.add_trace(
-                    go.Scatter(x=tl_df["time_str"], y=tl_df["vdop_real"], mode="lines", name="VDOP", line=dict(color="#D97706", width=1.7)),
-                    row=2, col=1,
-                )
-                fig_g.add_hline(y=2.0, line_dash="dash", line_color="#16A34A", line_width=1.2, row=2, col=1)
-                fig_g.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
-                fig_g.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
-                fig_g.update_yaxes(title_text="DOP", range=[0, 8], row=2, col=1, gridcolor="#E2E8F0")
+                fig_g = build_gnss_dop_figure(g_res, lang=lang, height=490)
                 fig_g.update_layout(
-                    barmode="stack",
-                    height=490,
-                    plot_bgcolor="#FFFFFF",
-                    paper_bgcolor="#FFFFFF",
-                    font=dict(color="#0F172A"),
-                    hovermode="x unified",
                     legend=dict(orientation="h", yanchor="bottom", y=-0.20, xanchor="center", x=0.5),
                     margin=dict(l=48, r=20, t=42, b=52),
                 )
@@ -15456,93 +15412,7 @@ def main() -> None:
 
                     # Stacked Visible Satellites by Constellation + Multi-Line GDOP/PDOP/HDOP/VDOP
                     st.markdown(f"#### {t('gnss_dop_header')}")
-                    fig_dop = make_subplots(
-                        rows=2,
-                        cols=1,
-                        shared_xaxes=True,
-                        vertical_spacing=0.10,
-                        subplot_titles=(
-                            "Vidni sateliti po konstelacijah (GPS · GLONASS · Galileo · BeiDou)"
-                            if lang == "sl"
-                            else "Visible Satellites by Constellation (GPS · GLONASS · Galileo · BeiDou)",
-                            "Geometrija DOP (GDOP / PDOP / HDOP / VDOP — meji PDOP = 2,0 odlično, 4,0 sprejemljivo)"
-                            if lang == "sl"
-                            else "DOP Geometry (GDOP / PDOP / HDOP / VDOP — thresholds PDOP = 2.0 excellent, 4.0 acceptable)",
-                        ),
-                    )
-                    for const in GNSS_CONSTELLATIONS:
-                        col_c = f"vis_{const}"
-                        if col_c in tl_df.columns and const in (gnss_res.get("constellations") or GNSS_CONSTELLATIONS):
-                            fig_dop.add_trace(
-                                go.Bar(
-                                    x=tl_df["time_str"],
-                                    y=tl_df[col_c],
-                                    name=const,
-                                    marker_color=GNSS_CONST_COLORS.get(const, "#2563EB"),
-                                ),
-                                row=1,
-                                col=1,
-                            )
-
-                    fig_dop.add_trace(
-                        go.Scatter(
-                            x=tl_df["time_str"],
-                            y=tl_df["gdop_real"],
-                            mode="lines",
-                            name="GDOP",
-                            line=dict(color="#64748B", width=1.6, dash="dot"),
-                        ),
-                        row=2,
-                        col=1,
-                    )
-                    fig_dop.add_trace(
-                        go.Scatter(
-                            x=tl_df["time_str"],
-                            y=tl_df["pdop_real"],
-                            mode="lines",
-                            name="PDOP",
-                            line=dict(color="#DC2626", width=2.4),
-                        ),
-                        row=2,
-                        col=1,
-                    )
-                    fig_dop.add_trace(
-                        go.Scatter(
-                            x=tl_df["time_str"],
-                            y=tl_df["hdop_real"],
-                            mode="lines",
-                            name="HDOP",
-                            line=dict(color="#2563EB", width=1.8),
-                        ),
-                        row=2,
-                        col=1,
-                    )
-                    fig_dop.add_trace(
-                        go.Scatter(
-                            x=tl_df["time_str"],
-                            y=tl_df["vdop_real"],
-                            mode="lines",
-                            name="VDOP",
-                            line=dict(color="#D97706", width=1.8),
-                        ),
-                        row=2,
-                        col=1,
-                    )
-
-                    fig_dop.add_hline(y=2.0, line_dash="dash", line_color="#16A34A", line_width=1.2, row=2, col=1)
-                    fig_dop.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
-                    fig_dop.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
-                    fig_dop.update_yaxes(title_text="DOP", range=[0, 8], row=2, col=1, gridcolor="#E2E8F0")
-                    fig_dop.update_xaxes(nticks=12, gridcolor="#E2E8F0")
-                    fig_dop.update_layout(
-                        barmode="stack",
-                        height=540,
-                        plot_bgcolor="#FFFFFF",
-                        paper_bgcolor="#FFFFFF",
-                        font=dict(color="#0F172A"),
-                        hovermode="x unified",
-                        legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5),
-                    )
+                    fig_dop = build_gnss_dop_figure(gnss_res, lang=lang, height=540)
                     st.plotly_chart(fig_dop, width="stretch", key="tab7_dop_plotly")
 
                     # Field Plan Export (.txt + .csv)

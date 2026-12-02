@@ -2296,6 +2296,7 @@ def find_optimal_gnss_windows(
 
 
 NOAA_KP_URL: str = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
+NOAA_KP_FALLBACK_URL: str = "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json"
 
 
 def _classify_kp(kp_val: float, obs_utc: str, *, live: bool) -> dict[str, Any]:
@@ -2338,31 +2339,36 @@ def _classify_kp(kp_val: float, obs_utc: str, *, live: bool) -> dict[str, Any]:
 
 
 def _fetch_noaa_kp_uncached() -> dict[str, Any]:
-    try:
-        resp = requests.get(NOAA_KP_URL, timeout=6, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
-        resp.raise_for_status()
-        data = resp.json()
-        if isinstance(data, list) and len(data) >= 1:
-            for row in reversed(data):
-                # Current NOAA SWPC schema: {"time_tag": "...", "Kp": 1.0, ...}
-                if isinstance(row, dict):
-                    kp_raw = row.get("Kp") if "Kp" in row else row.get("kp")
-                    obs_raw = row.get("time_tag") or row.get("time") or ""
-                    if kp_raw is not None:
+    for url in (NOAA_KP_URL, NOAA_KP_FALLBACK_URL):
+        try:
+            resp = requests.get(url, timeout=6, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, list) and len(data) >= 1:
+                for row in reversed(data):
+                    # Current NOAA SWPC schema: {"time_tag": "...", "Kp": 1.0, ...} or {"kp_index": ...}
+                    if isinstance(row, dict):
+                        kp_raw = None
+                        for k_name in ("Kp", "kp", "kp_index", "estimated_kp"):
+                            if row.get(k_name) is not None:
+                                kp_raw = row[k_name]
+                                break
+                        obs_raw = row.get("time_tag") or row.get("time") or ""
+                        if kp_raw is not None:
+                            try:
+                                return _classify_kp(float(kp_raw), str(obs_raw).strip(), live=True)
+                            except (TypeError, ValueError):
+                                continue
+                    # Legacy NOAA SWPC schema: [time_tag, Kp, a_running, station_count]
+                    elif isinstance(row, list) and len(row) >= 2:
                         try:
-                            return _classify_kp(float(kp_raw), str(obs_raw).strip(), live=True)
+                            kp_v = float(row[1])
+                            obs = str(row[0]).strip()
+                            return _classify_kp(kp_v, obs, live=True)
                         except (TypeError, ValueError):
                             continue
-                # Legacy NOAA SWPC schema: [time_tag, Kp, a_running, station_count]
-                elif isinstance(row, list) and len(row) >= 2:
-                    try:
-                        kp_v = float(row[1])
-                        obs = str(row[0]).strip()
-                        return _classify_kp(kp_v, obs, live=True)
-                    except (TypeError, ValueError):
-                        continue
-    except Exception:
-        pass
+        except Exception:
+            continue
     return {
         **_classify_kp(2.0, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), live=False),
         "desc_sl": "NOAA SWPC trenutno nedosegljiv — prikazana ocenjena mirna ionosfera (Kp ≈ 2).",
@@ -2723,13 +2729,24 @@ def build_animated_skyplot_figure(
         )
 
     ep_row = tl_df.iloc[sel_idx]
-    pdop_ep_str = f"{ep_row['pdop_real']:.2f}" if pd.notna(ep_row["pdop_real"]) else "N/A"
+    vis_ep = int(ep_row.get("visible_real", 0))
+    pdop_raw = ep_row["pdop_real"]
+    if pd.isna(pdop_raw):
+        pdop_ep_str = (
+            "N/A (< 4 sat.)"
+            if vis_ep < 4
+            else ("> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)")
+        )
+    elif float(pdop_raw) > 25.0:
+        pdop_ep_str = "> 25 (slaba geom.)" if lang == "sl" else "> 25 (poor geom.)"
+    else:
+        pdop_ep_str = f"{float(pdop_raw):.2f}"
     fig = go.Figure(data=base_traces + init_dyn, frames=frames)
     fig.update_layout(
         title=dict(
             text=(
                 f"Skyplot · {gnss_res['plan_date']} {t_labels[sel_idx]} · "
-                f"{'Vidni' if lang == 'sl' else 'Visible'}: {int(ep_row['visible_real'])} · PDOP: {pdop_ep_str}"
+                f"{'Vidni' if lang == 'sl' else 'Visible'}: {vis_ep} · PDOP: {pdop_ep_str}"
             ),
             y=0.98,
             yanchor="top",
@@ -2737,7 +2754,7 @@ def build_animated_skyplot_figure(
         ),
         polar=dict(
             bgcolor="#FFFFFF",
-            domain=dict(x=[0.04, 0.96], y=[0.08, 0.88]),
+            domain=dict(x=[0.04, 0.96], y=[0.12, 0.90]),
             angularaxis=dict(
                 direction="clockwise",
                 rotation=90,
@@ -2779,15 +2796,15 @@ def build_animated_skyplot_figure(
         sliders=[
             {
                 "active": active_frame_pos,
-                "y": -0.02,
+                "y": -0.05,
                 "yanchor": "top",
                 "currentvalue": {"prefix": ("⏱️ Čas: " if lang == "sl" else "⏱️ Time: ")},
-                "pad": {"t": 22, "b": 8},
+                "pad": {"t": 24, "b": 8},
                 "steps": slider_steps,
             }
         ],
-        height=660,
-        margin=dict(t=125, b=105, l=45, r=45),
+        height=680,
+        margin=dict(t=120, b=120, l=45, r=45),
         paper_bgcolor="#FFFFFF",
         font=dict(color="#0F172A"),
         legend=dict(
@@ -2800,6 +2817,109 @@ def build_animated_skyplot_figure(
         ),
     )
     return fig
+
+
+def compute_dop_yaxis_upper(timeline_df: pd.DataFrame) -> float:
+    """Compute a dynamic upper bound for the 24h DOP y-axis (``[8.5, 30.0]``) so obstructed-site DOP curves stay visible."""
+    if timeline_df is None or timeline_df.empty:
+        return 8.5
+    vals: list[float] = []
+    for col in ("pdop_real", "vdop_real", "gdop_real"):
+        if col in timeline_df.columns:
+            arr = pd.to_numeric(timeline_df[col], errors="coerce").to_numpy(dtype=np.float64)
+            fin = arr[np.isfinite(arr) & (arr > 0.0)]
+            if fin.size:
+                vals.append(float(np.nanpercentile(fin, 90)))
+                if col == "pdop_real":
+                    break
+    if not vals:
+        return 8.5
+    return round(max(8.5, min(30.0, vals[0] * 1.15)), 2)
+
+
+def build_gnss_dop_figure(
+    gnss_res: dict[str, Any],
+    *,
+    lang: str = "sl",
+    height: int = 540,
+) -> Any:
+    """Build stacked constellation visibility + dynamically scaled 24h DOP (GDOP/PDOP/HDOP/VDOP) Plotly figure."""
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    tl_df: pd.DataFrame = gnss_res["timeline_df"]
+    y_upper = compute_dop_yaxis_upper(tl_df)
+
+    fig_dop = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.10,
+        subplot_titles=(
+            "Vidni sateliti po konstelacijah (GPS · GLONASS · Galileo · BeiDou)"
+            if lang == "sl"
+            else "Visible Satellites by Constellation (GPS · GLONASS · Galileo · BeiDou)",
+            "Geometrija DOP (GDOP / PDOP / HDOP / VDOP — meji PDOP = 2,0 odlično, 4,0 sprejemljivo)"
+            if lang == "sl"
+            else "DOP Geometry (GDOP / PDOP / HDOP / VDOP — thresholds PDOP = 2.0 excellent, 4.0 acceptable)",
+        ),
+    )
+    for const in CONSTELLATIONS:
+        col_c = f"vis_{const}"
+        if col_c in tl_df.columns and const in (gnss_res.get("constellations") or CONSTELLATIONS):
+            fig_dop.add_trace(
+                go.Bar(
+                    x=tl_df["time_str"],
+                    y=tl_df[col_c],
+                    name=const,
+                    marker_color=CONSTELLATION_COLORS.get(const, "#2563EB"),
+                ),
+                row=1,
+                col=1,
+            )
+
+    def _clip_series(col_name: str) -> tuple[pd.Series, list[str]]:
+        raw = pd.to_numeric(tl_df[col_name], errors="coerce")
+        clipped = raw.clip(upper=30.0)
+        labels = [f"{v:.2f}" if pd.notna(v) else "N/A" for v in raw]
+        return clipped, labels
+
+    for col_name, lbl_name, line_cfg in (
+        ("gdop_real", "GDOP", dict(color="#64748B", width=1.6, dash="dot")),
+        ("pdop_real", "PDOP", dict(color="#DC2626", width=2.4)),
+        ("hdop_real", "HDOP", dict(color="#2563EB", width=1.8)),
+        ("vdop_real", "VDOP", dict(color="#D97706", width=1.8)),
+    ):
+        y_plot, true_lbls = _clip_series(col_name)
+        fig_dop.add_trace(
+            go.Scatter(
+                x=tl_df["time_str"],
+                y=y_plot,
+                customdata=true_lbls,
+                mode="lines",
+                name=lbl_name,
+                line=line_cfg,
+                hovertemplate=f"{lbl_name}: %{{customdata}}<extra></extra>",
+            ),
+            row=2,
+            col=1,
+        )
+
+    fig_dop.add_hline(y=2.0, line_dash="dash", line_color="#16A34A", line_width=1.2, row=2, col=1)
+    fig_dop.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
+    fig_dop.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
+    fig_dop.update_yaxes(title_text="DOP", range=[0, y_upper], row=2, col=1, gridcolor="#E2E8F0")
+    fig_dop.update_xaxes(nticks=12, gridcolor="#E2E8F0")
+    fig_dop.update_layout(
+        barmode="stack",
+        height=int(height),
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        font=dict(color="#0F172A"),
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5),
+    )
+    return fig_dop
 
 
 def build_gnss_field_report_txt(
