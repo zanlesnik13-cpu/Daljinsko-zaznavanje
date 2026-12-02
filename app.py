@@ -7240,7 +7240,7 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         (
             "vaja5_ephem",
             "🛰️ Analiza efemerid (Vaja 5)" if lang == "sl" else "🛰️ Ephemeris Analysis (Ex. 5)",
-            ["BRDC", "ULT", "RAP", "FIN"],
+            ["BRDC", "ULT", "RAP", "FIN", "EOM"],
             ["CODE", "ESOC", "IGS"],
             ["ANTEX"],
         ),
@@ -7290,6 +7290,7 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         "FIN": "🎯 SP3 Final (FIN)",
         "CLK": "⏱️ Ure satelitov (CLK)" if lang == "sl" else "⏱️ Satellite Clocks (CLK)",
         "ERP": "🌍 Orientacija Zemlje (ERP)" if lang == "sl" else "🌍 Earth Rotation (ERP)",
+        "EOM": "🌍 Earth Orientation Matrix ITRF→ICRF (IERS)",
         "BIA": "📐 Kodni zamiki DCB/OSB (BIA)" if lang == "sl" else "📐 Code/Phase Biases (BIA)",
         "IONEX": "🌐 Ionosfera (IONEX)" if lang == "sl" else "🌐 Ionosphere (IONEX)",
     }
@@ -7308,6 +7309,23 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         key=f"ws5_ephem_prod_pills_v{_ep_ver}",
     )
     sel_prods = list(sel_prods_raw) if sel_prods_raw else []
+
+    eom_step_s = 300
+    if "EOM" in sel_prods:
+        _eom_step_lbls = {
+            300: "300 s (5 min SP3)",
+            900: "900 s (15 min SP3)",
+            3600: "3600 s (1 h)",
+        }
+        eom_step_sel = st.pills(
+            t("gnss_ephem_eom_step_lbl"),
+            options=[300, 900, 3600],
+            default=300,
+            selection_mode="single",
+            format_func=lambda v: _eom_step_lbls.get(v, f"{v} s"),
+            key="ws5_ephem_eom_step_s",
+        )
+        eom_step_s = int(eom_step_sel) if eom_step_sel else 300
 
     sel_acs_raw = st.pills(
         t("gnss_ephem_ac_lbl"),
@@ -7437,6 +7455,8 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
                 quasigeoid_formats=sel_qg_fmts,
                 include_gpt3=bool(inc_gpt3),
                 include_ngs_antcal=bool(inc_ngs_antcal),
+                include_eom=bool("EOM" in sel_prods),
+                eom_step_seconds=int(eom_step_s),
                 decompress_gz=bool(decomp_gz),
                 nasa_token=nasa_tok,
                 lang=lang,

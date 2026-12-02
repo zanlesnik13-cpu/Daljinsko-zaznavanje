@@ -126,6 +126,8 @@ _REPLAY_PLAN_KEYS: tuple[str, ...] = (
     "product_types",
     "analysis_centers",
     "include_antex",
+    "include_eom",
+    "eom_step_seconds",
     "decompress_gz",
     "check_only",
     "target_season",

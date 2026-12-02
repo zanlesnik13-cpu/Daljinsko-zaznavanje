@@ -3447,9 +3447,11 @@ def execute_ai_plan(
         n_unavail = sum(1 for r in avail_rows if r["status"] == "unavailable")
         mirrors_used: list[str] = []
 
-        if (not check_only) and (available_prods_set or has_static):
-            dl_prods = [p for p in sel_prods if p in available_prods_set]
-            if dl_prods or has_static:
+        inc_eom = bool(plan.get("include_eom", False) or ("EOM" in sel_prods))
+        eom_step_s = int(plan.get("eom_step_seconds") or 300)
+        if (not check_only) and (available_prods_set or has_static or inc_eom):
+            dl_prods = [p for p in sel_prods if p in available_prods_set or p == "EOM"]
+            if dl_prods or has_static or inc_eom:
                 dl_sd = min(avail_dates_for_dl) if avail_dates_for_dl else sd_dt
                 dl_ed = max(avail_dates_for_dl) if avail_dates_for_dl else ed_dt
                 dl_out = download_gnss_ephemerides_batch(
@@ -3461,6 +3463,8 @@ def execute_ai_plan(
                     include_quasigeoid_slo=inc_quasigeoid_slo,
                     include_gpt3=inc_gpt3,
                     include_ngs_antcal=inc_ngs_antcal,
+                    include_eom=inc_eom,
+                    eom_step_seconds=eom_step_s,
                     decompress_gz=decomp_gz,
                     nasa_token=nasa_tok,
                     lang=lang,
@@ -3483,6 +3487,8 @@ def execute_ai_plan(
             "include_quasigeoid_slo": inc_quasigeoid_slo,
             "include_gpt3": inc_gpt3,
             "include_ngs_antcal": inc_ngs_antcal,
+            "include_eom": inc_eom,
+            "eom_step_seconds": eom_step_s,
             "decompress_gz": decomp_gz,
             "check_only": check_only,
             "clamped_note": clamped_note,
@@ -5433,6 +5439,12 @@ _GNSS_EPHEM_STRONG_CUES: tuple[str, ...] = (
     "clk",
     "ure satelit",
     "erp",
+    "eom",
+    "earth orientation matrix",
+    "iers matrik",
+    "itrf",
+    "icrf",
+    "nebesni koordinatni",
     "orientacij",
     "dcb",
     "osb",
@@ -5478,7 +5490,7 @@ def _is_gnss_ephemeris_query(message: str) -> bool:
             "prenesi", "prenos", "pridobi", "download", "fetch", "get ",
             "na voljo", "objav", "zakasnit", "latency", "available", "razpolozljiv",
             "preveri", "check ", "sp3", "rinex", "brdc", "antex", "cddis", "esoc", "code",
-            "finaln", "rapid", "ultra", "clk", "erp", "dcb", "osb", "bia", "ionex",
+            "finaln", "rapid", "ultra", "clk", "erp", "eom", "itrf", "icrf", "iers", "dcb", "osb", "bia", "ionex",
             "gpt3", "antcal", "kvazigeoid", "quasigeoid", "vrp2016", "svs2010", "ppp",
         )
     )
@@ -5638,6 +5650,34 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
     if include_ionex:
         _add_p("IONEX")
 
+    include_eom = bool(
+        re.search(r"\beom\b", norm)
+        or re.search(r"\bvaj[aeiou]\s*5\b", norm)
+        or any(
+            k in norm
+            for k in (
+                "earth orientation matrix",
+                "matrika orientacije",
+                "iers matrik",
+                "itrf v icrf",
+                "itrf to icrf",
+                "itrf->icrf",
+                "nebesni koordinatni sistem",
+            )
+        )
+    )
+    if include_eom:
+        _add_p("EOM")
+
+    eom_step_seconds = 300
+    m_step = re.search(r"\b(300|900|3600)\s*(?:s|sec|sek)\b", norm)
+    if m_step:
+        eom_step_seconds = int(m_step.group(1))
+    elif "15 min" in norm or "15-min" in norm:
+        eom_step_seconds = 900
+    elif "1 h" in norm or "1h" in norm or "urni korak" in norm:
+        eom_step_seconds = 3600
+
     # Static / Auxiliary Geodetic Reference Products
     include_antex = bool(
         is_ppp_preset
@@ -5695,6 +5735,8 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
         "analysis_centers": acs,
         "include_clk": include_clk,
         "include_erp": include_erp,
+        "include_eom": include_eom,
+        "eom_step_seconds": eom_step_seconds,
         "include_bia": include_bia,
         "include_ionex": include_ionex,
         "include_brdc_v2": include_brdc_v2,
@@ -6922,6 +6964,8 @@ def build_replay_spec(
             "include_quasigeoid_slo": bool(er.get("include_quasigeoid_slo", plan.get("include_quasigeoid_slo", False))),
             "include_gpt3": bool(er.get("include_gpt3", plan.get("include_gpt3", False))),
             "include_ngs_antcal": bool(er.get("include_ngs_antcal", plan.get("include_ngs_antcal", False))),
+            "include_eom": bool(er.get("include_eom", plan.get("include_eom", False))),
+            "eom_step_seconds": int(er.get("eom_step_seconds", plan.get("eom_step_seconds", 300))),
             "decompress_gz": bool(er.get("decompress_gz", plan.get("decompress_gz", True))),
             "check_only": False,
             "engine": "igs_ephem",
@@ -7053,6 +7097,8 @@ def reconstruct_plan_without_llm(
             "include_quasigeoid_slo": bool(spec.get("include_quasigeoid_slo", False)),
             "include_gpt3": bool(spec.get("include_gpt3", False)),
             "include_ngs_antcal": bool(spec.get("include_ngs_antcal", False)),
+            "include_eom": bool(spec.get("include_eom", False)),
+            "eom_step_seconds": int(spec.get("eom_step_seconds") or 300),
             "decompress_gz": bool(spec.get("decompress_gz", True)),
             "check_only": False,
             "engine": "igs_ephem",

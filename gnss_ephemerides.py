@@ -45,6 +45,7 @@ EPHEMERIS_PRODUCTS: tuple[str, ...] = (
     "FIN",
     "CLK",
     "ERP",
+    "EOM",
     "BIA",
     "IONEX",
 )
@@ -156,6 +157,20 @@ EPHEMERIS_PRODUCT_SPECS: dict[str, dict[str, Any]] = {
         "accuracy_sl": "Položaj pola (x, y) + UT1-UTC / LOD",
         "accuracy_en": "Polar motion (x, y) + UT1-UTC / LOD",
         "needs_ac": True,
+    },
+    "EOM": {
+        "code": "EOM",
+        "name_sl": "Matrika orientacije Zemlje ITRF→ICRF (IERS EOM)",
+        "name_en": "Earth Orientation Matrix ITRF→ICRF (IERS EOM)",
+        "ext": ".txt",
+        "latency_min_days": 0.0,
+        "latency_nom_days": 0.0,
+        "latency_max_days": 0.0,
+        "latency_label_sl": "Takoj (IERS C04 / predikcija)",
+        "latency_label_en": "Immediate (IERS C04 / prediction)",
+        "accuracy_sl": "Matrika 3×3 (a11..a33) + kvaternion (q1..q4) ITRF→ICRF",
+        "accuracy_en": "3×3 Matrix (a11..a33) + Quaternion (q1..q4) ITRF→ICRF",
+        "needs_ac": False,
     },
     "BIA": {
         "code": "BIA",
@@ -755,6 +770,8 @@ def build_ephemeris_sources(
 
     # Precise SP3 orbits (ULT / RAP / FIN)
     tier = p_code if p_code in ("ULT", "RAP", "FIN") else "FIN"
+    fallback_direct_names: list[str] = []
+    fallback_patterns: list[str] = []
     if ac == "CODE":
         # SOPAC + IGN FTP archive COD0OPSFIN, COD0OPSRAP, and COD0OPSULT permanently;
         # Switch S3 holds permanent COD0OPSFIN; BKG / WHU / GSSC act as additional open mirrors.
@@ -842,16 +859,27 @@ def build_ephemeris_sources(
             rf"^esa{wwww}{dow}\.sp3(\.gz|\.Z)?$",
         ]
     elif ac == "GFZ":
-        # SOPAC + IGN FTP permanently archive GFZ0OPSRAP, GFZ0MGXRAP, GFZ0OPSFIN, and GFZ0OPSULT.
-        dirs = [
-            ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
-            ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
-            ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
-            ("IGN MGEX (FTP)", f"ftp://igs.ign.fr/pub/igs/products/mgex/{wwww}/", False),
-            ("BKG MGEX", f"https://igs.bkg.bund.de/root_ftp/IGS/products/mgex/{wwww}/", False),
-            ("WHU IGS", f"http://igs.gnsswhu.cn/pub/gps/products/{wwww}/", False),
-            ("WHU MGEX", f"http://igs.gnsswhu.cn/pub/gps/products/mgex/{wwww}/", False),
-        ]
+        if tier == "FIN":
+            dirs = [
+                ("GFZ Potsdam (FTP)", f"ftp://ftp.gfz-potsdam.de/GNSS/products/final/w{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
+                ("GSSC ESA", f"https://gssc.esa.int/gnss/products/{wwww}/", False),
+                ("WHU IGS", f"http://igs.gnsswhu.cn/pub/gps/products/{wwww}/", False),
+                ("IGN MGEX (FTP)", f"ftp://igs.ign.fr/pub/igs/products/mgex/{wwww}/", False),
+                ("BKG MGEX", f"https://igs.bkg.bund.de/root_ftp/IGS/products/mgex/{wwww}/", False),
+            ]
+        else:
+            dirs = [
+                ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
+                ("IGN MGEX (FTP)", f"ftp://igs.ign.fr/pub/igs/products/mgex/{wwww}/", False),
+                ("BKG MGEX", f"https://igs.bkg.bund.de/root_ftp/IGS/products/mgex/{wwww}/", False),
+                ("WHU IGS", f"http://igs.gnsswhu.cn/pub/gps/products/{wwww}/", False),
+                ("WHU MGEX", f"http://igs.gnsswhu.cn/pub/gps/products/mgex/{wwww}/", False),
+            ]
         if nasa_token:
             dirs.append(("NASA CDDIS", f"https://cddis.nasa.gov/archive/gnss/products/{wwww}/", True))
 
@@ -862,6 +890,9 @@ def build_ephemeris_sources(
                 f"GFZ0OPSULT_{ydoy}1200_02D_05M_ORB.SP3.gz",
                 f"GFZ0OPSULT_{ydoy}0600_02D_05M_ORB.SP3.gz",
             ]
+            patterns = [
+                rf"^(GFZ|GBM)0(OPS|MGX)ULT_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
+            ]
         elif tier == "RAP":
             direct_names = [
                 f"GFZ0OPSRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
@@ -870,31 +901,39 @@ def build_ephemeris_sources(
                 f"GFZ0OPSRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
                 f"GFZ0MGXRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
             ]
+            patterns = [
+                rf"^(GFZ|GBM)0(OPS|MGX)RAP_{ydoy}\d{{4}}_01D_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
+            ]
         else:
-            # GFZ publishes GFZ0OPSFIN on IGN/CDDIS and GFZ0MGXRAP (Multi-GNSS Rapid, 5-min SP3) across IGS mirrors.
+            # Pass 1 (strict FIN only across ALL mirrors) -> Pass 2 (MGEX RAP fallback only if no FIN exists anywhere)
             direct_names = [
                 f"GFZ0OPSFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0OPSFIN_{ydoy}0000_01D_15M_ORB.SP3.gz",
                 f"GFZ0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"GBM0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
-                f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
-                f"GBM0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
                 f"gfz{wwww}{dow}.sp3.Z",
             ]
-        patterns = [
-            rf"^(GFZ|GBM)0(OPS|MGX){tier}_{ydoy}\d{{4}}_(01D|02D)_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
-            rf"^(GFZ|GBM)0MGXRAP_{ydoy}\d{{4}}_01D_(05M|15M)_ORB\.SP3(\.gz|\.Z)?$" if tier in ("RAP", "FIN") else r"^$",
-            rf"^gfz{wwww}{dow}\.sp3(\.gz|\.Z)?$",
-        ]
-        patterns = [p for p in patterns if p != r"^$"]
+            patterns = [
+                rf"^(GFZ|GBM)0(OPS|MGX)FIN_{ydoy}\d{{4}}_01D_(05M|15M|30S)_ORB\.SP3(\.gz|\.Z)?$",
+                rf"^gfz{wwww}{dow}\.sp3(\.gz|\.Z)?$",
+            ]
+            fallback_direct_names = [
+                f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GBM0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0MGXRAP_{ydoy}0000_01D_15M_ORB.SP3.gz",
+            ]
+            fallback_patterns = [
+                rf"^(GFZ|GBM)0MGXRAP_{ydoy}\d{{4}}_01D_(05M|15M)_ORB\.SP3(\.gz|\.Z)?$",
+            ]
     else:
         # IGS Combined (and other 3-letter ACs) -> IGN FTP (verified live for IGS0OPSFIN!),
         # BKG IGS, SOPAC IGS, and optional NASA CDDIS
         ac3 = ac[:3]
         if tier == "FIN" and ac3 == "IGS":
             dirs = [
-                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
                 ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/", False),
                 ("SOPAC IGS", f"https://garner.ucsd.edu/pub/products/{wwww}/", False),
+                ("IGN IGS (FTP)", f"ftp://igs.ign.fr/pub/igs/products/{wwww}/", False),
             ]
         else:
             dirs = [
@@ -930,7 +969,14 @@ def build_ephemeris_sources(
             rf"^{legacy_pfx}{wwww}{dow}(_\d{{2}})?\.sp3(\.gz|\.Z)?$",
         ]
 
-    return {"dirs": dirs, "direct_names": direct_names, "patterns": patterns, "calendar": cal}
+    return {
+        "dirs": dirs,
+        "direct_names": direct_names,
+        "patterns": patterns,
+        "fallback_direct_names": fallback_direct_names,
+        "fallback_patterns": fallback_patterns,
+        "calendar": cal,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1174,126 +1220,135 @@ def _download_single_ephemeris_item(
             return {"Authorization": f"Bearer {nasa_token}"}
         return {}
 
+    search_passes: list[tuple[Sequence[str], Sequence[str], bool]] = [
+        (src_cfg["direct_names"], src_cfg["patterns"], False),
+    ]
+    fb_direct = src_cfg.get("fallback_direct_names") or []
+    fb_pats = src_cfg.get("fallback_patterns") or []
+    if fb_direct or fb_pats:
+        search_passes.append((fb_direct, fb_pats, True))
+
     try:
-        for mirror_name, dir_url, needs_nasa in src_cfg["dirs"]:
-            if dir_url.lower().startswith("ftp://"):
-                ftp_hit = _download_from_ftp_mirror(
-                    dir_url,
-                    src_cfg["direct_names"],
-                    src_cfg["patterns"],
-                    dir_cache=active_cache,
-                    dir_lock=active_lock,
-                    timeout=DEFAULT_FTP_TIMEOUT,
-                )
-                if ftp_hit is not None:
-                    fname_f, full_ftp_url, raw_f = ftp_hit
-                    out_name, out_bytes = _maybe_decompress_gz(fname_f, raw_f, decompress_gz)
-                    dl_note_f = (
-                        "Preneseno (GFZ MGEX Rapid · FTP)"
-                        if str(product_type).strip().upper() in ("FIN", "RAP")
-                        and str(analysis_center).strip().upper() == "GFZ"
-                        and "MGXRAP" in out_name.upper()
-                        else "Preneseno (FTP)"
+        for pass_direct, pass_patterns, is_fallback_pass in search_passes:
+            for mirror_name, dir_url, needs_nasa in src_cfg["dirs"]:
+                if dir_url.lower().startswith("ftp://"):
+                    ftp_hit = _download_from_ftp_mirror(
+                        dir_url,
+                        pass_direct,
+                        pass_patterns,
+                        dir_cache=active_cache,
+                        dir_lock=active_lock,
+                        timeout=DEFAULT_FTP_TIMEOUT,
                     )
-                    base_rec.update(
-                        {
-                            "filename": out_name,
-                            "source_mirror": mirror_name,
-                            "source_url": full_ftp_url,
-                            "status": "ok",
-                            "size_kb": round(len(out_bytes) / 1024.0, 1),
-                            "note": dl_note_f,
-                            "payload_bytes": out_bytes,
-                        }
+                    if ftp_hit is not None:
+                        fname_f, full_ftp_url, raw_f = ftp_hit
+                        out_name, out_bytes = _maybe_decompress_gz(fname_f, raw_f, decompress_gz)
+                        dl_note_f = (
+                            "Preneseno (rezerva GFZ MGEX RAP — GFZ FIN ni na odprtih zrcalih)"
+                            if is_fallback_pass
+                            and str(product_type).strip().upper() == "FIN"
+                            and str(analysis_center).strip().upper() == "GFZ"
+                            else "Preneseno (FTP)"
+                        )
+                        base_rec.update(
+                            {
+                                "filename": out_name,
+                                "source_mirror": mirror_name,
+                                "source_url": full_ftp_url,
+                                "status": "ok",
+                                "size_kb": round(len(out_bytes) / 1024.0, 1),
+                                "note": dl_note_f,
+                                "payload_bytes": out_bytes,
+                            }
+                        )
+                        return base_rec
+                    continue
+
+                hdrs = _req_headers(needs_nasa)
+                mirror_unreachable = False
+                # 1. Try fast direct candidate filenames first (exact IGS20 02D/01D templates)
+                with _http_host_guard(dir_url):
+                    for fname in pass_direct:
+                        cand_url = urljoin(dir_url, fname)
+                        try:
+                            resp = active_session.get(cand_url, headers=hdrs, timeout=timeout, allow_redirects=True)
+                            if resp.status_code == 200 and len(resp.content) > 64:
+                                # Reject HTML error pages masquerading as 200
+                                head_snip = resp.content[:120].lstrip().lower()
+                                if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
+                                    continue
+                                out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
+                                dl_note = (
+                                    "Preneseno (rezerva GFZ MGEX RAP — GFZ FIN ni na odprtih zrcalih)"
+                                    if is_fallback_pass
+                                    and str(product_type).strip().upper() == "FIN"
+                                    and str(analysis_center).strip().upper() == "GFZ"
+                                    else "Preneseno"
+                                )
+                                base_rec.update(
+                                    {
+                                        "filename": out_name,
+                                        "source_mirror": mirror_name,
+                                        "source_url": cand_url,
+                                        "status": "ok",
+                                        "size_kb": round(len(out_bytes) / 1024.0, 1),
+                                        "note": dl_note,
+                                        "payload_bytes": out_bytes,
+                                    }
+                                )
+                                return base_rec
+                        except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):
+                            mirror_unreachable = True
+                            break
+                        except Exception:
+                            continue
+
+                if mirror_unreachable:
+                    continue
+
+                # 2. Fallback: cached HTML directory listing for exact IGS20 / legacy filename
+                try:
+                    html_text = fetch_directory_listing_cached(
+                        dir_url,
+                        dir_cache=active_cache,
+                        dir_lock=active_lock,
+                        session=active_session,
+                        headers=hdrs,
+                        timeout=timeout,
                     )
-                    return base_rec
-                continue
-
-            hdrs = _req_headers(needs_nasa)
-            mirror_unreachable = False
-            # 1. Try fast direct candidate filenames first (exact IGS20 02D/01D templates)
-            with _http_host_guard(dir_url):
-                for fname in src_cfg["direct_names"]:
-                    cand_url = urljoin(dir_url, fname)
-                    try:
-                        resp = active_session.get(cand_url, headers=hdrs, timeout=timeout, allow_redirects=True)
-                        if resp.status_code == 200 and len(resp.content) > 64:
-                            # Reject HTML error pages masquerading as 200
-                            head_snip = resp.content[:120].lstrip().lower()
-                            if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
-                                continue
-                            out_name, out_bytes = _maybe_decompress_gz(fname, resp.content, decompress_gz)
-                            dl_note = (
-                                "Preneseno (GFZ MGEX Rapid)"
-                                if str(product_type).strip().upper() in ("FIN", "RAP")
-                                and str(analysis_center).strip().upper() == "GFZ"
-                                and "MGXRAP" in out_name.upper()
-                                else "Preneseno"
-                            )
-                            base_rec.update(
-                                {
-                                    "filename": out_name,
-                                    "source_mirror": mirror_name,
-                                    "source_url": cand_url,
-                                    "status": "ok",
-                                    "size_kb": round(len(out_bytes) / 1024.0, 1),
-                                    "note": dl_note,
-                                    "payload_bytes": out_bytes,
-                                }
-                            )
-                            return base_rec
-                    except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError):
-                        mirror_unreachable = True
-                        break
-                    except Exception:
-                        continue
-
-            if mirror_unreachable:
-                continue
-
-            # 2. Fallback: cached HTML directory listing for exact IGS20 / legacy filename
-            try:
-                html_text = fetch_directory_listing_cached(
-                    dir_url,
-                    dir_cache=active_cache,
-                    dir_lock=active_lock,
-                    session=active_session,
-                    headers=hdrs,
-                    timeout=timeout,
-                )
-                if html_text:
-                    matches = extract_matching_links_from_html(
-                        html_text, src_cfg["patterns"], base_url=dir_url
-                    )
-                    for match_url in matches[:2]:
-                        fname_m = match_url.rstrip("/").split("/")[-1]
-                        r_file = active_session.get(match_url, headers=hdrs, timeout=timeout, allow_redirects=True)
-                        if r_file.status_code == 200 and len(r_file.content) > 64:
-                            head_snip = r_file.content[:120].lstrip().lower()
-                            if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
-                                continue
-                            out_name, out_bytes = _maybe_decompress_gz(fname_m, r_file.content, decompress_gz)
-                            dl_note = (
-                                "Preneseno (GFZ MGEX Rapid)"
-                                if str(product_type).strip().upper() in ("FIN", "RAP")
-                                and str(analysis_center).strip().upper() == "GFZ"
-                                and "MGXRAP" in out_name.upper()
-                                else "Preneseno (indeks)"
-                            )
-                            base_rec.update(
-                                {
-                                    "filename": out_name,
-                                    "source_mirror": mirror_name,
-                                    "source_url": match_url,
-                                    "status": "ok",
-                                    "size_kb": round(len(out_bytes) / 1024.0, 1),
-                                    "note": dl_note,
-                                    "payload_bytes": out_bytes,
-                                }
-                            )
-                            return base_rec
-            except Exception:
-                continue
+                    if html_text:
+                        matches = extract_matching_links_from_html(
+                            html_text, pass_patterns, base_url=dir_url
+                        )
+                        for match_url in matches[:2]:
+                            fname_m = match_url.rstrip("/").split("/")[-1]
+                            r_file = active_session.get(match_url, headers=hdrs, timeout=timeout, allow_redirects=True)
+                            if r_file.status_code == 200 and len(r_file.content) > 64:
+                                head_snip = r_file.content[:120].lstrip().lower()
+                                if head_snip.startswith(b"<!doctype") or head_snip.startswith(b"<html"):
+                                    continue
+                                out_name, out_bytes = _maybe_decompress_gz(fname_m, r_file.content, decompress_gz)
+                                dl_note = (
+                                    "Preneseno (rezerva GFZ MGEX RAP — GFZ FIN ni na odprtih zrcalih)"
+                                    if is_fallback_pass
+                                    and str(product_type).strip().upper() == "FIN"
+                                    and str(analysis_center).strip().upper() == "GFZ"
+                                    else "Preneseno (indeks)"
+                                )
+                                base_rec.update(
+                                    {
+                                        "filename": out_name,
+                                        "source_mirror": mirror_name,
+                                        "source_url": match_url,
+                                        "status": "ok",
+                                        "size_kb": round(len(out_bytes) / 1024.0, 1),
+                                        "note": dl_note,
+                                        "payload_bytes": out_bytes,
+                                    }
+                                )
+                                return base_rec
+                except Exception:
+                    continue
     finally:
         if owns_session:
             active_session.close()
@@ -1711,6 +1766,113 @@ def download_geodetic_reference_products(
     return recs
 
 
+_IERS_EOM_ROTATION_URL = "https://hpiers.obspm.fr/eop-pc/products/matrice/rotation.php"
+_IERS_EOM_PORTAL_URL = "https://hpiers.obspm.fr/eop-pc/index.php?index=rotation&lang=en"
+
+
+def fetch_iers_eom_itrf_to_icrf(
+    start_date: date,
+    end_date: date,
+    *,
+    step_seconds: int = 900,
+    include_ocean_tides: bool = False,
+    timeout: tuple[float, float] | float = (6.0, 20.0),
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Fetch IERS Earth Orientation Matrix & Quaternion (ITRF -> ICRF) table from Paris Observatory (hpiers.obspm.fr)."""
+    if isinstance(start_date, datetime):
+        start_date = start_date.date()
+    if isinstance(end_date, datetime):
+        end_date = end_date.date()
+    if end_date < start_date:
+        start_date, end_date = end_date, start_date
+
+    step_s = max(60, min(86400, int(step_seconds)))
+    cal_s = date_to_gnss_calendar(start_date)
+    fname = f"IERS_EOM_ITRF_to_ICRF_{start_date.isoformat()}_{end_date.isoformat()}_{step_s}s.txt"
+
+    rec: dict[str, Any] = {
+        "date": start_date.isoformat(),
+        "gps_week": cal_s["gps_week"],
+        "doy": cal_s["doy"],
+        "product_type": "EOM",
+        "analysis_center": "IERS (OP)",
+        "filename": fname,
+        "source_mirror": "IERS Paris Obs.",
+        "source_url": _IERS_EOM_PORTAL_URL,
+        "status": "manual_link",
+        "size_kb": 0.0,
+        "note": f"ℹ️ IERS strežnik trenutno nedosegljiv — ročni prenos: {_IERS_EOM_PORTAL_URL}",
+        "payload_bytes": None,
+    }
+
+    params: dict[str, Any] = {
+        "step": step_s,
+        "an1": start_date.year,
+        "mois1": start_date.month,
+        "jour1": start_date.day,
+        "h1": 0,
+        "m1": 0,
+        "s1": 0,
+        "an2": end_date.year,
+        "mois2": end_date.month,
+        "jour2": end_date.day,
+        "h2": 23,
+        "m2": 59,
+        "s2": 59,
+        "nut": 1,
+        "ut1": 1,
+        "pm": 1,
+        "option": 1,
+        "optq": 0,  # from ITRF to ICRF
+        "SUBMIT": "Submit request",
+    }
+    if include_ocean_tides:
+        params["tides"] = 1
+
+    browser_hdrs = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36",
+        "Accept": "text/html,text/plain,*/*;q=0.8",
+    }
+    requester = session.get if session is not None else requests.get
+    try:
+        r = requester(_IERS_EOM_ROTATION_URL, params=params, headers=browser_hdrs, timeout=timeout, allow_redirects=True)
+        if r.status_code == 200 and r.text:
+            raw_txt = r.text
+            # Extract content inside <pre>...</pre> if HTML-wrapped
+            m_pre = re.search(r"<pre[^>]*>(.*?)</pre>", raw_txt, re.IGNORECASE | re.DOTALL)
+            body = m_pre.group(1) if m_pre else re.sub(r"<[^>]+>", "", raw_txt)
+            lines = [ln.rstrip() for ln in body.splitlines() if ln.strip()]
+            # Verify numeric MJD + matrix/quaternion rows (at least 19 whitespace-separated numeric tokens)
+            data_rows = [
+                ln for ln in lines
+                if re.match(r"^\s*\d{5}\.\d+\s+\d{4}\s+\d{1,2}\s+\d{1,2}\s+", ln)
+                and len(ln.split()) >= 19
+            ]
+            if data_rows:
+                header_lines = [
+                    "# IERS Earth Orientation Matrix & Quaternion (ITRF -> ICRF, ECEF -> ECI)",
+                    f"# Source: IERS Earth Orientation Center, Observatoire de Paris ({_IERS_EOM_PORTAL_URL})",
+                    f"# Period: {start_date.isoformat()} 00:00:00 UTC .. {end_date.isoformat()} 23:59:59 UTC | Step: {step_s} s | Rows: {len(data_rows)}",
+                    f"# EOP C04 options: celestial_pole_offsets=ON, UT1-UTC=ON, polar_motion=ON, ocean_tides={'ON' if include_ocean_tides else 'OFF'}",
+                    "# Columns: MJD  YYYY MM DD HH MM SS  a11 a12 a13  a21 a22 a23  a31 a32 a33  q1 q2 q3 q4",
+                ]
+                clean_text = "\n".join(header_lines + data_rows) + "\n"
+                payload = clean_text.encode("utf-8")
+                rec.update(
+                    {
+                        "source_url": str(r.url),
+                        "status": "ok",
+                        "size_kb": round(len(payload) / 1024.0, 1),
+                        "note": f"Preneseno (ITRF→ICRF, korak {step_s} s, {len(data_rows)} epoh)",
+                        "payload_bytes": payload,
+                    }
+                )
+    except Exception:
+        pass
+    return rec
+
+
 _ZIP_SUBFOLDER_MAP: dict[str, str] = {
     "ULT": "efemeride_SP3",
     "RAP": "efemeride_SP3",
@@ -1721,6 +1883,7 @@ _ZIP_SUBFOLDER_MAP: dict[str, str] = {
     "BRDC_V2_GLO": "broadcast_RINEX",
     "CLK": "ure_CLK",
     "ERP": "orientacija_ERP",
+    "EOM": "orientacija_EOM_ITRF_ICRF",
     "BIA": "pristranskosti_BIA",
     "IONEX": "ionosfera_IONEX",
     "ANTEX": "antene_ANTEX",
@@ -1793,6 +1956,9 @@ def download_gnss_ephemerides_batch(
     quasigeoid_formats: Sequence[str] = ("GRD/GRI", "XYZ", "GEM"),
     include_gpt3: bool = False,
     include_ngs_antcal: bool = False,
+    include_eom: bool = False,
+    eom_step_seconds: int = 300,
+    eom_include_ocean_tides: bool = False,
     decompress_gz: bool = True,
     nasa_token: str = "",
     lang: str = "sl",
@@ -1803,16 +1969,19 @@ def download_gnss_ephemerides_batch(
         start_date, end_date = end_date, start_date
     n_days = min(MAX_BATCH_DAYS, (end_date - start_date).days + 1)
     dates = [start_date + timedelta(days=i) for i in range(n_days)]
+    eff_end_date = dates[-1]
 
     has_static = bool(include_antex or include_quasigeoid_slo or include_gpt3 or include_ngs_antcal)
     sel_prods = [p.upper() for p in product_types if p.upper() in EPHEMERIS_PRODUCTS]
-    if not sel_prods and not has_static:
-        sel_prods = ["BRDC"]
+    want_eom = bool(include_eom or ("EOM" in sel_prods))
+    sel_daily_non_eom = [p for p in sel_prods if p != "EOM"]
+    if not sel_daily_non_eom and not has_static and not want_eom:
+        sel_daily_non_eom = ["BRDC"]
     sel_acs = [a.upper() for a in analysis_centers if a.upper() in ANALYSIS_CENTERS] or ["CODE"]
 
     tasks: list[tuple[date, str, str]] = []
     for d in dates:
-        for p in sel_prods:
+        for p in sel_daily_non_eom:
             if p == "BRDC":
                 tasks.append((d, "BRDC", "IGS"))
             elif p == "BRDC_V2":
@@ -1828,6 +1997,7 @@ def download_gnss_ephemerides_batch(
             1 if include_quasigeoid_slo else 0,
             1 if include_gpt3 else 0,
             1 if include_ngs_antcal else 0,
+            1 if want_eom else 0,
         ]
     )
     total_jobs = max(1, len(tasks) + n_static_jobs)
@@ -1888,6 +2058,23 @@ def download_gnss_ephemerides_batch(
                         else f"Downloading {done_cnt}/{total_jobs}: {rec['date']} {rec['product_type']} ({rec['analysis_center']})"
                     )
 
+        if want_eom:
+            _prog(
+                f"Prenašam IERS Earth Orientation Matrix ITRF→ICRF (korak {int(eom_step_seconds)} s)..."
+                if lang == "sl"
+                else f"Downloading IERS Earth Orientation Matrix ITRF→ICRF (step {int(eom_step_seconds)} s)..."
+            )
+            records.append(
+                fetch_iers_eom_itrf_to_icrf(
+                    start_date=start_date,
+                    end_date=eff_end_date,
+                    step_seconds=int(eom_step_seconds),
+                    include_ocean_tides=bool(eom_include_ocean_tides),
+                    session=shared_session,
+                )
+            )
+            done_cnt += 1
+
         if has_static:
             _prog(
                 "Prenašam referenčne geodetske modele (ANTEX / kvazigeoid / GPT3 / NGS)..."
@@ -1903,7 +2090,7 @@ def download_gnss_ephemerides_batch(
                 session=shared_session,
             )
             records.extend(static_recs)
-            done_cnt += n_static_jobs
+            done_cnt += n_static_jobs - (1 if want_eom else 0)
     finally:
         shared_session.close()
 
