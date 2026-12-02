@@ -199,6 +199,16 @@ from geodezija_crs import (
     validate_aoi_geometry,
     validate_aoi_size,
 )
+import importlib as _importlib
+import inspect as _inspect
+import gnss_ephemerides as _gnss_ephem_mod
+
+if (
+    "EOM" not in getattr(_gnss_ephem_mod, "EPHEMERIS_PRODUCTS", ())
+    or "include_eom" not in _inspect.signature(_gnss_ephem_mod.download_gnss_ephemerides_batch).parameters
+):
+    _gnss_ephem_mod = _importlib.reload(_gnss_ephem_mod)
+
 from gnss_ephemerides import (
     ANALYSIS_CENTER_LABELS,
     ANALYSIS_CENTERS,
@@ -7154,7 +7164,7 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
     """Fragment za večdnevni prenos GNSS efemerid (RINEX v3 BRDC & SP3 ULT/RAP/FIN) + ANTEX in preverjanje razpoložljivosti."""
     st.markdown(t("gnss_ephem_intro"))
 
-    # 1. Date Range Pickers + Instant GPS Week (WWWW) & DOY (DDD) Badge
+    # 1. Single-Day vs. Multi-Day Date Picker Mode + Instant GPS Week (WWWW) & DOY (DDD) Badge
     ep_min_d = date(2015, 1, 1)
     ep_max_d = date.today() + timedelta(days=30)
     ep_def_start = _clamp_session_date("ws5_ephem_start_date", default_date, ep_min_d, ep_max_d)
@@ -7164,8 +7174,21 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         if "ws5_ephem_end_date" in st.session_state:
             st.session_state["ws5_ephem_end_date"] = ep_def_end
 
-    dc1, dc2 = st.columns(2)
-    with dc1:
+    _date_mode_lbls = {
+        "single": t("gnss_ephem_mode_single"),
+        "range": t("gnss_ephem_mode_range"),
+    }
+    ep_date_mode_raw = st.pills(
+        t("gnss_ephem_date_mode_lbl"),
+        options=["single", "range"],
+        default="single",
+        selection_mode="single",
+        format_func=lambda k: _date_mode_lbls.get(k, k),
+        key="ws5_ephem_date_mode",
+    )
+    ep_date_mode = str(ep_date_mode_raw or "single")
+
+    if ep_date_mode == "single":
         ep_start_kwargs: dict[str, Any] = {
             "min_value": ep_min_d,
             "max_value": ep_max_d,
@@ -7173,18 +7196,31 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         }
         if "ws5_ephem_start_date" not in st.session_state:
             ep_start_kwargs["value"] = ep_def_start
-        ep_start = st.date_input(t("gnss_ephem_from"), **ep_start_kwargs)
-    with dc2:
-        ep_end_kwargs: dict[str, Any] = {
-            "min_value": ep_min_d,
-            "max_value": ep_max_d,
-            "key": "ws5_ephem_end_date",
-        }
-        if "ws5_ephem_end_date" not in st.session_state:
-            ep_end_kwargs["value"] = ep_def_end
-        ep_end = st.date_input(t("gnss_ephem_to"), **ep_end_kwargs)
-    if ep_end < ep_start:
-        ep_start, ep_end = ep_end, ep_start
+        ep_start = st.date_input(t("gnss_ephem_single_date"), **ep_start_kwargs)
+        ep_end = ep_start
+    else:
+        dc1, dc2 = st.columns(2)
+        with dc1:
+            ep_start_kwargs = {
+                "min_value": ep_min_d,
+                "max_value": ep_max_d,
+                "key": "ws5_ephem_start_date",
+            }
+            if "ws5_ephem_start_date" not in st.session_state:
+                ep_start_kwargs["value"] = ep_def_start
+            ep_start = st.date_input(t("gnss_ephem_from"), **ep_start_kwargs)
+        with dc2:
+            ep_end_kwargs: dict[str, Any] = {
+                "min_value": ep_min_d,
+                "max_value": ep_max_d,
+                "key": "ws5_ephem_end_date",
+            }
+            if "ws5_ephem_end_date" not in st.session_state:
+                ep_end_kwargs["value"] = ep_def_end
+            ep_end = st.date_input(t("gnss_ephem_to"), **ep_end_kwargs)
+        if ep_end < ep_start:
+            ep_start, ep_end = ep_end, ep_start
+
     n_sel_days = (ep_end - ep_start).days + 1
     if n_sel_days > 31:
         st.warning(
@@ -7196,7 +7232,8 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
     cal_s = date_to_gnss_calendar(ep_start)
     cal_e = date_to_gnss_calendar(ep_end)
     cal_span_txt = (
-        f"GPS teden <b>{cal_s['gps_week_str']}</b> (dan {cal_s['gps_dow']}) · DOY <b>{cal_s['doy_str']}</b> · MJD {cal_s['mjd']}"
+        f"GPS teden <b>{cal_s['gps_week_str']}</b> (dan {cal_s['gps_dow']}) · DOY <b>{cal_s['doy_str']}</b> "
+        f"(1 {'dan' if lang == 'sl' else 'day'}) · MJD {cal_s['mjd']}"
         if ep_start == ep_end
         else f"GPS teden <b>{cal_s['gps_week_str']}–{cal_e['gps_week_str']}</b> · DOY <b>{cal_s['doy_str']}–{cal_e['doy_str']}</b> ({min(n_sel_days, 31)} {'dni' if lang == 'sl' else 'days'})"
     )
