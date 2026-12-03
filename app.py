@@ -1172,7 +1172,6 @@ DISASTER_PRESET_KEYS: list[str] = list(SLOVENIA_CASE_STUDIES.keys())
 
 WORKSPACE_KEYS: list[str] = [
     "ws_explore",
-    "ws_analysis",
     "ws_temporal",
     "ws_geo",
     "ws_gnss",
@@ -2254,6 +2253,7 @@ def _sync_start_date_state(source_key: str) -> None:
     if isinstance(new_d, date):
         st.session_state["search_start_date"] = new_d
         st.session_state["sidebar_start_date"] = new_d
+        st.session_state["ws1_start_date"] = new_d
         st.session_state["tab3_start_date"] = new_d
 
 
@@ -2262,6 +2262,7 @@ def _sync_end_date_state(source_key: str) -> None:
     if isinstance(new_d, date):
         st.session_state["search_end_date"] = new_d
         st.session_state["sidebar_end_date"] = new_d
+        st.session_state["ws1_end_date"] = new_d
         st.session_state["tab3_end_date"] = new_d
 
 
@@ -2271,6 +2272,7 @@ def _sync_max_cloud_state(source_key: str) -> None:
         c_int = int(val)
         st.session_state["search_max_cloud"] = c_int
         st.session_state["sidebar_max_cloud"] = c_int
+        st.session_state["ws1_max_cloud"] = c_int
         st.session_state["tab3_max_cloud"] = c_int
 
 
@@ -9219,9 +9221,8 @@ def _render_ai_chat_analysis_fragment(
                     int(g_res.get("session_start_hour", 6)),
                     int(g_res.get("session_end_hour", 18)),
                 )
-                pw_g["sidebar_active_ws_radio"] = "ws_gnss"
                 st.session_state["_pending_widget_state"] = pw_g
-                st.session_state["active_ws"] = "ws_gnss"
+                st.session_state["pending_workspace"] = "ws_gnss"
                 st.rerun()
         with act_c2:
             txt_dl = ai_res_show.get("txt_bytes")
@@ -9358,9 +9359,8 @@ def _render_ai_chat_analysis_fragment(
                 pw_ep["ws5_ephem_prod_pills"] = list(er.get("product_types") or ["BRDC", "RAP"])
                 pw_ep["ws5_ephem_ac_pills"] = list(er.get("analysis_centers") or ["CODE", "ESOC"])
                 pw_ep["ws5_ephem_inc_antex"] = bool(er.get("include_antex", False))
-                pw_ep["sidebar_active_ws_radio"] = "ws_gnss"
                 st.session_state["_pending_widget_state"] = pw_ep
-                st.session_state["active_ws"] = "ws_gnss"
+                st.session_state["pending_workspace"] = "ws_gnss"
                 st.rerun()
 
     elif ai_kind_show in ("time_series", "time_series_and_comparison"):
@@ -10977,9 +10977,15 @@ def main() -> None:
         st.toast(str(pending_toast))
 
     pending_ws = st.session_state.pop("pending_workspace", None)
+    if pending_ws == "ws_analysis":
+        pending_ws = "ws_explore"
     if pending_ws in WORKSPACE_KEYS:
         st.session_state["active_workspace"] = pending_ws
         st.session_state["top_workspace_nav"] = pending_ws
+    if st.session_state.get("active_workspace") == "ws_analysis":
+        st.session_state["active_workspace"] = "ws_explore"
+    if st.session_state.get("top_workspace_nav") == "ws_analysis":
+        st.session_state["top_workspace_nav"] = "ws_explore"
 
     pending_mode = st.session_state.pop("pending_aoi_mode", None)
     if pending_mode in WS1_AOI_MODE_KEYS:
@@ -11371,7 +11377,7 @@ def main() -> None:
         format_func=lambda k, _lang=lang: t(k, lang=_lang),
         key="top_workspace_nav",
         label_visibility="collapsed",
-        use_pills=False,
+        use_pills=True,
     )
     st.session_state["active_workspace"] = active_ws
 
@@ -11418,44 +11424,24 @@ def main() -> None:
                 default_scene_idx = cand_idx
 
     # =======================================================================
-    # WORKSPACE 1: ZEMLJEVID IN POSNETKI (EXPLORE & SCENES)
+    # WORKSPACE 1: POSNETKI, ANALIZE IN RELIEF (MERGED WS 1 + WS 2)
     # =======================================================================
     if active_ws == "ws_explore":
-        map_expanded = (not search_performed) or (
-            aoi_mode_key == "draw" and st.session_state.get("drawn_polygon_4326") is None
-        )
-        if not search_performed:
-            st.info(t("onboarding_info"))
-            _render_interactive_aoi_section(
-                aoi_mode_key=aoi_mode_key,
-                center_lat=center_lat,
-                center_lon=center_lon,
-                bbox_3794=bbox_3794,
-                bbox_4326=bbox_4326,
-                aoi_polygon_4326=aoi_polygon_4326,
-                lang=lang,
+        has_scenes = bool(search_performed and items and not summary_df.empty)
+        _ws1_loc_lbl = str(st.session_state.get("active_location_label") or f"{center_lat:.3f}°, {center_lon:.3f}°")
+        _ws1_scene_word = "posnetkov" if lang == "sl" else "scenes"
+        if has_scenes:
+            _ws1_exp_lbl = (
+                f"{t('ws1_aoi_panel_empty')} · {_ws1_loc_lbl} "
+                f"({area_km2:.1f} km²) · {active_sensor_cfg['short_name']} · {len(items)} {_ws1_scene_word}"
             )
         else:
-            with st.expander(t("main_map_expander"), expanded=map_expanded):
-                _render_interactive_aoi_section(
-                    aoi_mode_key=aoi_mode_key,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    bbox_3794=bbox_3794,
-                    bbox_4326=bbox_4326,
-                    aoi_polygon_4326=aoi_polygon_4326,
-                    lang=lang,
-                )
+            _ws1_exp_lbl = t("ws1_aoi_panel_empty")
 
-        # 1-klik gumb za iskanje posnetkov neposredno pod zemljevidom AOI
-        search_clicked = st.button(
-            t("btn_search"),
-            type="primary",
-            width="stretch",
-            disabled=not can_search,
-            key="ws1_search_btn",
-        )
-        if search_clicked and bbox_4326 is not None:
+        def _run_ws1_scene_search() -> None:
+            if bbox_4326 is None:
+                st.warning(t("t3_no_aoi_warn"))
+                return
             with st.spinner(t("spinner_search", sensor=sensor_cfg["short_name"])):
                 try:
                     _execute_stac_search(
@@ -11464,9 +11450,9 @@ def main() -> None:
                         bbox_3794=bbox_3794,
                         aoi_polygon_4326=aoi_polygon_4326,
                         area_km2=area_km2,
-                        start_date=start_date,
-                        end_date=end_date,
-                        max_cloud_cover=float(max_cloud_cover),
+                        start_date=st.session_state.get("search_start_date", start_date),
+                        end_date=st.session_state.get("search_end_date", end_date),
+                        max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
                         exclude_l7_slc_off=bool(exclude_l7_slc_off),
                         exclude_partial_swaths=bool(exclude_partial_swaths),
                         interval_mode=active_interval,
@@ -11476,9 +11462,112 @@ def main() -> None:
                 except Exception as exc:
                     st.error(t("search_error", err=exc))
 
-        if search_performed:
-            if not items or summary_df.empty:
-                st.warning(t("no_scenes_warn"))
+        map_expanded = (not has_scenes) or (
+            aoi_mode_key == "draw" and st.session_state.get("drawn_polygon_4326") is None
+        )
+        with st.expander(_ws1_exp_lbl, expanded=map_expanded):
+            if not has_scenes:
+                st.info(t("onboarding_info"))
+            _render_interactive_aoi_section(
+                aoi_mode_key=aoi_mode_key,
+                center_lat=center_lat,
+                center_lon=center_lon,
+                bbox_3794=bbox_3794,
+                bbox_4326=bbox_4326,
+                aoi_polygon_4326=aoi_polygon_4326,
+                lang=lang,
+            )
+
+            # Kompaktna vrstica datumov in oblačnosti neposredno v zgornjem iskalnem oknu
+            _ws1_today = date.today()
+            _clamp_session_date(
+                "ws1_start_date",
+                st.session_state.get("search_start_date", start_date),
+                HISTORICAL_MIN_DATE,
+                _ws1_today,
+            )
+            _clamp_session_date(
+                "ws1_end_date",
+                st.session_state.get("search_end_date", end_date),
+                HISTORICAL_MIN_DATE,
+                _ws1_today,
+            )
+            if "ws1_max_cloud" not in st.session_state:
+                st.session_state["ws1_max_cloud"] = int(st.session_state.get("search_max_cloud", max_cloud_cover))
+            else:
+                st.session_state["ws1_max_cloud"] = max(0, min(100, int(st.session_state["ws1_max_cloud"])))
+
+            if sensor == SENSOR_S1:
+                _wc1, _wc2 = st.columns(2)
+            else:
+                _wc1, _wc2, _wc3 = st.columns([1.0, 1.0, 1.35])
+            with _wc1:
+                st.date_input(
+                    t("start_date_label"),
+                    min_value=HISTORICAL_MIN_DATE,
+                    max_value=_ws1_today,
+                    key="ws1_start_date",
+                    on_change=_sync_start_date_state,
+                    args=("ws1_start_date",),
+                )
+            with _wc2:
+                st.date_input(
+                    t("end_date_label"),
+                    min_value=HISTORICAL_MIN_DATE,
+                    max_value=_ws1_today,
+                    key="ws1_end_date",
+                    on_change=_sync_end_date_state,
+                    args=("ws1_end_date",),
+                )
+            if sensor != SENSOR_S1:
+                with _wc3:
+                    st.slider(
+                        t("max_cloud_label"),
+                        min_value=0,
+                        max_value=100,
+                        step=1,
+                        key="ws1_max_cloud",
+                        on_change=_sync_max_cloud_state,
+                        args=("ws1_max_cloud",),
+                    )
+
+            # 1-klik gumb za iskanje posnetkov neposredno pod zemljevidom AOI
+            search_clicked = st.button(
+                t("btn_search"),
+                type="primary",
+                width="stretch",
+                disabled=not can_search,
+                key="ws1_search_btn",
+            )
+            if search_clicked:
+                _run_ws1_scene_search()
+
+        ws1_scene_tab, ws2_idx_tab, ws2_comp_tab, ws2_rel_tab = st.tabs(
+            [
+                t("ws1_sub_scene"),
+                t("ws2_sub_indices"),
+                t("ws2_sub_composite"),
+                t("ws2_sub_relief"),
+            ]
+        )
+
+        # -------------------------------------------------------------------
+        # PODZAVIHEK 1.1: POSNETEK (RGB / NIR / SWIR / SAR)
+        # -------------------------------------------------------------------
+        with ws1_scene_tab:
+            if not has_scenes:
+                if search_performed:
+                    st.warning(t("no_scenes_warn"))
+                else:
+                    st.info(t("need_search_first"))
+                if st.button(
+                    t("ws1_quick_search_btn"),
+                    type="primary",
+                    width="stretch",
+                    disabled=not can_search,
+                    key="ws1_scene_quick_search_btn",
+                ):
+                    _run_ws1_scene_search()
             else:
                 st.subheader(
                     t("t1_found_header", sensor=active_sensor_cfg["short_name"], n=len(items))
@@ -11698,21 +11787,21 @@ def main() -> None:
                     lang=lang,
                 )
 
-    # =======================================================================
-    # WORKSPACE 2: ANALIZE IN RELIEF (INDICES, LST, SNOW, COMPOSITE & DEM)
-    # =======================================================================
-    elif active_ws == "ws_analysis":
-        ws2_idx_tab, ws2_comp_tab, ws2_rel_tab = st.tabs(
-            [t("ws2_sub_indices"), t("ws2_sub_composite"), t("ws2_sub_relief")]
-        )
-
         # -------------------------------------------------------------------
-        # PODZAVIHEK 2.1: SPEKTRALNI INDEKSI, NDSI SNEG, LST °C, SAR & RABA TAL
+        # PODZAVIHEK 1.2: SPEKTRALNI INDEKSI, NDSI SNEG, LST °C, SAR & RABA TAL
         # -------------------------------------------------------------------
         with ws2_idx_tab:
             if not search_performed or not items or summary_df.empty:
                 st.subheader(t("t2_sar_header") if active_sensor == SENSOR_S1 else t("t2_header"))
                 st.info(t("need_search_first"))
+                if st.button(
+                    t("ws1_quick_search_btn"),
+                    type="primary",
+                    width="stretch",
+                    disabled=not can_search,
+                    key="ws1_idx_quick_search_btn",
+                ):
+                    _run_ws1_scene_search()
                 with st.container(border=True):
                     st.markdown(f"**{t('snow_presets_header')}**")
                     st.caption(t("snow_presets_hint"))
@@ -12349,6 +12438,14 @@ def main() -> None:
                 st.info(t("ws2_comp_sar_info"))
             elif not search_performed or not items or summary_df.empty:
                 st.info(t("need_search_first"))
+                if st.button(
+                    t("ws1_quick_search_btn"),
+                    type="primary",
+                    width="stretch",
+                    disabled=not can_search,
+                    key="ws1_comp_quick_search_btn",
+                ):
+                    _run_ws1_scene_search()
             else:
                 comp_mode_options = ["RGB_NIR", *INDEX_KEYS]
 
@@ -15380,9 +15477,8 @@ def main() -> None:
                     f"on {_q_dt} between {_q_sh:02d}:00 and {_q_eh:02d}:00, including multipath risk and recommended method (RTK vs. Static)."
                 )
                 pw_ai = dict(st.session_state.get("_pending_widget_state") or {})
-                pw_ai["sidebar_active_ws_radio"] = "ws_ai"
                 st.session_state["_pending_widget_state"] = pw_ai
-                st.session_state["active_ws"] = "ws_ai"
+                st.session_state["pending_workspace"] = "ws_ai"
                 st.rerun()
 
         gnss_tab_map, gnss_tab_sky, gnss_tab_dop, gnss_tab_ephem = st.tabs(

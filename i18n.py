@@ -121,15 +121,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab3": "3️⃣ Časovne vrste in Zaznava sprememb",
         # Shared empty states
         "onboarding_info": (
-            "V stranski vrstici izberite senzor, določite območje zanimanja (AOI) in časovno obdobje, "
-            "nato kliknite **Poišči satelitske posnetke**."
+            "V zgornjem iskalnem oknu izberite senzor, določite območje zanimanja (AOI) in časovno obdobje, "
+            "nato kliknite **🔍 Poišči satelitske posnetke**."
         ),
         "preview_aoi_header": "Predogled izbranega območja (AOI)",
         "no_scenes_warn": (
             "Za izbrani senzor, območje in časovno obdobje ni bilo najdenih nobenih posnetkov. "
             "Poskusite razširiti časovno okno ali povečati dovoljeno oblačnost."
         ),
-        "need_search_first": "Najprej poiščite satelitske posnetke v stranski vrstici.",
+        "need_search_first": "Najprej poiščite satelitske posnetke v zgornjem iskalnem oknu (ali kliknite gumb spodaj).",
         # Tab 1: Scene table & viewer
         "t1_found_header": "Najdeni posnetki — {sensor} ({n})",
         "col_date": "Datum",
@@ -364,7 +364,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "t3_preset_1990": "1990–danes (Landsat)",
         "t3_btn_refresh": "🔍 Osveži posnetke za časovno analizo",
         "t3_loaded_status": "Aktivni katalog: **{sensor}** · **{n}** datumov ({d1} → {d2})",
-        "t3_no_aoi_warn": "Najprej določite veljavno območje zanimanja (AOI ≤ 4000 km²) v stranski vrstici ali na zemljevidu.",
+        "t3_no_aoi_warn": "Najprej določite veljavno območje zanimanja (AOI ≤ 4000 km²) v zgornjem iskalnem oknu (delovni prostor 1).",
         "t3_subtab_ts": "📈 Časovna vrsta (Graf)",
         "t3_subtab_change": "🔄 Zaznava sprememb (Δ & Pred/Potem)",
         "t3_subtab_tl": "🎬 Vizualni Timelapse (GIF)",
@@ -710,7 +710,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_photo_upload_label": "Terenska fotografija stojišča (JPG / PNG / WEBP)",
         "ai_photo_compass_label": "Smer pogleda kamere (za azimutno poravnavo ovir)",
         "ai_photo_attached_badge": "📷 Priložena terenska fotografija",
-        "ai_gnss_open_ws5_btn": "🛰️ Odpri točko v 5. GNSS Planiranje",
+        "ai_gnss_open_ws5_btn": "🛰️ Odpri točko v 4. GNSS Planiranje",
         "ai_gnss_dl_txt_btn": "💾 Prenesi terenski GNSS načrt (.txt)",
         "ws5_ask_ai_gnss_btn": "🤖 Vprašaj AI Pomočnika o tej GNSS točki",
         "gnss_strategy_title": "🧭 Priporočena geodetska metoda in ocena stojišča",
@@ -731,7 +731,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gnss_ephem_btn_save_zip": "💾 Shrani ZIP paket GNSS produktov",
         "sb_nasa_token_exp": "🛰️ NASA CDDIS žeton (Opcijsko)",
         "sb_nasa_token_help": "Odprti strežniki SOPAC, BKG, ESOC in CODE Switch S3 že delujejo brez prijave. Brezplačen NASA Earthdata Bearer žeton dodatno omogoči še neposreden prenos iz arhiva NASA CDDIS.",
-        "ai_ephem_open_ws5_btn": "📥 Odpri v 5. GNSS Planiranje (GNSS produkti in kvazigeoid)",
+        "ai_ephem_open_ws5_btn": "📥 Odpri v 4. GNSS Planiranje (GNSS produkti in kvazigeoid)",
         "ai_ephem_replay_btn": "📥 Ponovno prenesi ZIP paket GNSS produktov (brez AI)",
         "ai_key_free_label": "Gemini API ključ — Free (primarni)",
         "ai_key_paid_label": "Gemini API ključ — Paid (rezervni ob prezasedenosti)",
@@ -855,12 +855,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_same_pts_warn": "Točka A in Točka B morata biti različni.",
         # 5-Workspace Navigation & Minimal Sidebar (HF Spaces UI Overhaul)
         "ws_nav_label": "Delovni prostor",
-        "ws_explore": "🗺️ 1. Zemljevid in Posnetki",
-        "ws_analysis": "🔬 2. Analize in Relief",
-        "ws_temporal": "📈 3. Časovne vrste in Nesreče",
-        "ws_geo": "🖨️ 4. Kartografija",
-        "ws_gnss": "🛰️ 5. GNSS Planiranje",
-        "ws_ai": "🤖 6. AI Pomočnik",
+        "ws_explore": "🗺️ 1. Posnetki, Analize in Relief",
+        "ws_analysis": "🗺️ 1. Posnetki, Analize in Relief",
+        "ws_temporal": "📈 2. Časovne vrste in Nesreče",
+        "ws_geo": "🖨️ 3. Kartografija",
+        "ws_gnss": "🛰️ 4. GNSS Planiranje",
+        "ws_ai": "🤖 5. AI Pomočnik",
+        "ws1_sub_scene": "📷 Posnetek (RGB / NIR / SWIR)",
+        "ws1_quick_search_btn": "🔍 Poišči posnetke za trenutno območje",
+        "ws1_aoi_panel_empty": "📍 Območje (AOI), senzor in iskanje posnetkov",
         "ws2_sub_indices": "🌿 Spektralni indeksi & Raba tal",
         "ws2_sub_composite": "☁️ Brezoblačni mozaik",
         "ws2_sub_relief": "⛰️ Relief (DEM) & Prerez A→B",
@@ -1205,15 +1208,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tab3": "3️⃣ Time Series & Change Detection",
         # Shared empty states
         "onboarding_info": (
-            "Choose a sensor, define your Area of Interest (AOI) and date range in the sidebar, "
-            "then click **Search Satellite Scenes**."
+            "Choose a sensor, define your Area of Interest (AOI) and date range in the search panel above, "
+            "then click **🔍 Search Satellite Scenes**."
         ),
         "preview_aoi_header": "Selected Area of Interest (AOI) Preview",
         "no_scenes_warn": (
             "No scenes matched the selected sensor, AOI, date range, and cloud filter. "
             "Try widening the date range or increasing maximum cloud cover."
         ),
-        "need_search_first": "Run a satellite scene search from the sidebar first.",
+        "need_search_first": "Search for satellite scenes in the panel above first (or click the button below).",
         # Tab 1: Scene table & viewer
         "t1_found_header": "Scenes Found — {sensor} ({n})",
         "col_date": "Date",
@@ -1448,7 +1451,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "t3_preset_1990": "1990–Present (Landsat)",
         "t3_btn_refresh": "🔍 Refresh Scenes for Time-Series Analysis",
         "t3_loaded_status": "Active catalog: **{sensor}** · **{n}** dates ({d1} → {d2})",
-        "t3_no_aoi_warn": "Define a valid Area of Interest (AOI ≤ 4000 km²) in the sidebar or on the map first.",
+        "t3_no_aoi_warn": "Define a valid Area of Interest (AOI ≤ 4000 km²) in the top search panel (Workspace 1) first.",
         "t3_subtab_ts": "📈 Time Series (Chart)",
         "t3_subtab_change": "🔄 Change Detection (Δ & Before/After)",
         "t3_subtab_tl": "🎬 Visual Timelapse (GIF)",
@@ -1794,7 +1797,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_photo_upload_label": "Field station photo (JPG / PNG / WEBP)",
         "ai_photo_compass_label": "Camera compass heading (for azimuth sector alignment)",
         "ai_photo_attached_badge": "📷 Field photo attached",
-        "ai_gnss_open_ws5_btn": "🛰️ Open point in 5. GNSS Planning",
+        "ai_gnss_open_ws5_btn": "🛰️ Open point in 4. GNSS Planning",
         "ai_gnss_dl_txt_btn": "💾 Download GNSS Field Plan (.txt)",
         "ws5_ask_ai_gnss_btn": "🤖 Ask AI Assistant about this GNSS point",
         "gnss_strategy_title": "🧭 Recommended Geodetic Method & Site Score",
@@ -1815,7 +1818,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gnss_ephem_btn_save_zip": "💾 Save GNSS Products ZIP Package",
         "sb_nasa_token_exp": "🛰️ NASA CDDIS Token (Optional)",
         "sb_nasa_token_help": "Open mirrors SOPAC, BKG, ESOC, and CODE Switch S3 already work without login. A free NASA Earthdata Bearer token additionally enables direct NASA CDDIS archive downloads.",
-        "ai_ephem_open_ws5_btn": "📥 Open in 5. GNSS Planning (GNSS Products & Quasigeoid)",
+        "ai_ephem_open_ws5_btn": "📥 Open in 4. GNSS Planning (GNSS Products & Quasigeoid)",
         "ai_ephem_replay_btn": "📥 Re-download GNSS Products ZIP Package (no AI)",
         "ai_key_free_label": "Gemini API Key — Free (primary)",
         "ai_key_paid_label": "Gemini API Key — Paid (automatic failover)",
@@ -1939,12 +1942,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_same_pts_warn": "Point A and Point B must be distinct.",
         # 5-Workspace Navigation & Minimal Sidebar (HF Spaces UI Overhaul)
         "ws_nav_label": "Workspace",
-        "ws_explore": "🗺️ 1. Explore & Scenes",
-        "ws_analysis": "🔬 2. Analyses & Relief",
-        "ws_temporal": "📈 3. Time, Change & Disasters",
-        "ws_geo": "🖨️ 4. Cartography",
-        "ws_gnss": "🛰️ 5. GNSS Planning",
-        "ws_ai": "🤖 6. AI Assistant",
+        "ws_explore": "🗺️ 1. Scenes, Analyses & Relief",
+        "ws_analysis": "🗺️ 1. Scenes, Analyses & Relief",
+        "ws_temporal": "📈 2. Time Series & Disasters",
+        "ws_geo": "🖨️ 3. Cartography",
+        "ws_gnss": "🛰️ 4. GNSS Planning",
+        "ws_ai": "🤖 5. AI Assistant",
+        "ws1_sub_scene": "📷 Scene (RGB / NIR / SWIR)",
+        "ws1_quick_search_btn": "🔍 Search Scenes for Current AOI",
+        "ws1_aoi_panel_empty": "📍 Area of Interest (AOI), Sensor & Scene Search",
         "ws2_sub_indices": "🌿 Spectral Indices & Land Cover",
         "ws2_sub_composite": "☁️ Cloud-Free Composite",
         "ws2_sub_relief": "⛰️ Relief (DEM) & Profile A→B",
