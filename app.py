@@ -333,260 +333,397 @@ matplotlib.use("Agg")
 # Konfiguracija strani (mora biti prvi Streamlit klic)
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Daljinsko Zaznavanje — Multi-Sensor EO (SLO)",
+    page_title="Daljinsko zaznavanje · Multi-Sensor EO",
     page_icon="🛰️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# Tehnični / kartografski CSS (brez vijoličnih barv in neonskih prelivov)
+# Swiss Cartographic / Architectural Geodetic Instrument Design System
 st.markdown(
-    """
-<style>
+    """<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 :root {
-    --geo-teal: #0F766E;
-    --geo-teal-dark: #115E59;
-    --geo-teal-soft: rgba(15, 118, 110, 0.08);
-    --geo-slate: #0F172A;
-    --geo-muted: #475569;
-    --geo-border: #E2E8F0;
-    --geo-surface: #FFFFFF;
-    --geo-bg: #F8FAFC;
-    --geo-radius: 8px;
+    /* Architectural Cartographic Surface & Ink Tokens */
+    --bg-page: #F5F6F8;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #ECEFF3;
+    --border-hairline: #DDE2E8;
+    --text-primary: #111827;
+    --text-muted: #4B5563;
+    --accent: #0F4C81;
+    --accent-hover: #0B3A63;
+    --accent-soft: #EBF2F8;
+    /* Semantic Data-Status Colors (strictly non-decorative) */
+    --status-ok: #15803D;
+    --status-warn: #B45309;
+    --status-err: #B91C1C;
+    /* Strict 3-Size Body Typographic Scale + Masthead Wordmark */
+    --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --text-heading: 1.25rem;
+    --text-body: 0.9375rem;
+    --text-sm: 0.8125rem;
+    /* Legacy token aliases preserved for inline HTML compatibility */
+    --geo-teal: var(--accent);
+    --geo-teal-dark: var(--accent-hover);
+    --geo-teal-soft: var(--accent-soft);
+    --geo-slate: var(--text-primary);
+    --geo-muted: var(--text-muted);
+    --geo-border: var(--border-hairline);
+    --geo-surface: var(--bg-surface);
+    --geo-surface-alt: var(--bg-subtle);
+    --geo-bg: var(--bg-page);
+    --geo-radius: 6px;
 }
-
 html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], section.main, [data-testid="stChatMessageContainer"] {
     overflow-anchor: none !important;
+    font-family: var(--font-sans) !important;
+    color: var(--text-primary);
+    background-color: var(--bg-page);
 }
-
+[data-testid="stAppViewContainer"] {
+    background-color: var(--bg-page);
+}
 .block-container {
-    padding-top: 2.85rem !important;
-    padding-bottom: 2rem !important;
+    padding-top: 2.4rem !important;
+    padding-bottom: 2.25rem !important;
     max-width: 1440px;
 }
-
-/* Kompakten, čist horizontalni naslovni pas */
+/* Body & Heading Typographic Hierarchy */
+[data-testid="stMain"] p,
+[data-testid="stMain"] li,
+[data-testid="stMain"] label {
+    font-size: var(--text-body);
+    line-height: 1.55;
+}
+[data-testid="stMain"] p {
+    max-width: 68ch;
+}
+[data-testid="stMain"] h2 {
+    font-size: var(--text-heading) !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.02em !important;
+    color: var(--text-primary) !important;
+    margin-top: 1.1rem !important;
+    margin-bottom: 0.45rem !important;
+}
+[data-testid="stMain"] h3,
+[data-testid="stMain"] h4 {
+    font-size: var(--text-body) !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.01em !important;
+    color: var(--text-primary) !important;
+    margin-top: 0.75rem !important;
+    margin-bottom: 0.35rem !important;
+}
+[data-testid="stCaptionContainer"] p,
+.stCaption p {
+    font-size: var(--text-sm) !important;
+    color: var(--text-muted) !important;
+    line-height: 1.45 !important;
+    max-width: 72ch;
+}
+/* Tabular numerals for precision readouts, metrics, and tables */
+table,
+[data-testid="stDataFrame"],
+[data-testid="stMetricValue"],
+.geo-meta-bar,
+.sb-status-val,
+.coord-box {
+    font-variant-numeric: tabular-nums;
+}
+/* Single-line Architectural Masthead (no hero box, no decorative pill chips) */
 .geo-header {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-end;
     flex-wrap: wrap;
-    gap: 0.65rem 1.25rem;
-    background-color: var(--geo-surface);
-    border: 1px solid var(--geo-border);
-    border-left: 4px solid var(--geo-teal);
-    border-radius: var(--geo-radius);
-    padding: 0.65rem 1.05rem;
-    margin-bottom: 0.8rem;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    gap: 0.55rem 1.5rem;
+    background: transparent;
+    border-bottom: 1px solid var(--border-hairline);
+    padding: 0.15rem 0 0.85rem 0;
+    margin-bottom: 0.9rem;
 }
 .geo-header-left {
     min-width: 240px;
     flex: 1 1 auto;
 }
 .geo-header-title {
-    font-size: 1.2rem;
-    font-weight: 700;
-    color: var(--geo-slate);
-    letter-spacing: -0.015em;
-    margin: 0;
-    line-height: 1.25;
+    font-family: var(--font-sans) !important;
+    font-size: 1.75rem !important;
+    font-weight: 700 !important;
+    color: var(--text-primary) !important;
+    letter-spacing: -0.03em !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    line-height: 1.15 !important;
 }
 .geo-header-sub {
-    font-size: 0.8rem;
-    color: var(--geo-muted);
-    margin: 0.12rem 0 0 0;
-    line-height: 1.3;
+    font-size: var(--text-sm);
+    font-weight: 400;
+    color: var(--text-muted);
+    margin: 0.25rem 0 0 0;
+    line-height: 1.35;
 }
-.geo-badges {
+.geo-meta-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.2rem 0;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--text-muted);
+    line-height: 1.3;
+    padding-bottom: 0.12rem;
 }
-.geo-badge {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: var(--geo-teal-dark);
-    background-color: var(--geo-teal-soft);
-    border: 1px solid rgba(15, 118, 110, 0.22);
-    border-radius: 6px;
-    padding: 0.2rem 0.55rem;
+.geo-meta-item {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.3rem;
+    padding: 0 0.72rem;
+    border-left: 1px solid var(--border-hairline);
     white-space: nowrap;
 }
-.geo-badge-slate {
-    color: var(--geo-slate);
-    background-color: #F1F5F9;
-    border: 1px solid #CBD5E1;
+.geo-meta-item:first-child {
+    border-left: none;
+    padding-left: 0;
 }
-
-/* Inline RAM statusni indikator v stranski vrstici */
-.ram-pill {
-    font-size: 0.78rem;
+.geo-meta-item:last-child {
+    padding-right: 0;
+}
+.geo-meta-strong {
+    color: var(--text-primary);
     font-weight: 600;
-    border-radius: 6px;
-    padding: 0.34rem 0.6rem;
-    margin: 0.35rem 0 0.45rem 0;
-    line-height: 1.35;
+}
+.geo-meta-accent {
+    color: var(--accent);
+    font-weight: 600;
+}
+/* Inline RAM status indicator in Sidebar (semantic only) */
+.ram-pill {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    border-radius: var(--geo-radius);
+    padding: 0.42rem 0.65rem;
+    margin: 0.4rem 0 0.5rem 0;
+    line-height: 1.38;
 }
 .ram-pill-ok {
-    color: #166534;
+    color: var(--status-ok);
     background-color: #F0FDF4;
     border: 1px solid #BBF7D0;
 }
 .ram-pill-warn {
-    color: #92400E;
+    color: var(--status-warn);
     background-color: #FFFBEB;
     border: 1px solid #FDE68A;
 }
 .ram-pill-err {
-    color: #991B1B;
+    color: var(--status-err);
     background-color: #FEF2F2;
     border: 1px solid #FECACA;
 }
-
-/* Monospace kartica za geodetske koordinate */
+/* Precision Geodetic Coordinate Readout (tabular-nums, no 3rd font) */
 .coord-box {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.76rem;
-    line-height: 1.48;
-    color: var(--geo-slate);
-    background-color: var(--geo-surface);
-    border: 1px solid var(--geo-border);
-    border-left: 3px solid var(--geo-teal);
-    border-radius: 6px;
-    padding: 0.45rem 0.62rem;
-    margin: 0.3rem 0 0.45rem 0;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    color: var(--text-primary);
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--geo-radius);
+    padding: 0.5rem 0.7rem;
+    margin: 0.35rem 0 0.5rem 0;
 }
 .coord-box strong {
-    color: var(--geo-teal-dark);
-}
-
-/* Strukturirane kartice z obrobo (st.container(border=True)) */
-div[data-testid="stVerticalBlockBorderWrapper"] {
-    background-color: var(--geo-surface);
-    border: 1px solid var(--geo-border) !important;
-    border-radius: var(--geo-radius) !important;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-}
-
-/* Kartice metrik */
-div[data-testid="stMetric"] {
-    background-color: var(--geo-surface);
-    border: 1px solid var(--geo-border);
-    border-radius: var(--geo-radius);
-    padding: 0.6rem 0.85rem;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-}
-div[data-testid="stMetric"] label {
-    color: var(--geo-muted);
-    font-size: 0.78rem;
+    color: var(--accent);
     font-weight: 600;
 }
-div[data-testid="stMetric"] [data-testid="stMetricValue"] {
-    color: var(--geo-slate);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 1.18rem;
-    font-weight: 700;
+/* Clean Structural Framing — Eliminate Nested Card-in-Card Cages */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-hairline) !important;
+    border-radius: var(--geo-radius) !important;
+    box-shadow: none !important;
 }
-
-/* Stranska vrstica z jasno ločnico in kompaktnim razmikom (tablice) */
+div[data-testid="stExpander"] {
+    border: 1px solid var(--border-hairline) !important;
+    border-radius: var(--geo-radius) !important;
+    background-color: var(--bg-surface) !important;
+    box-shadow: none !important;
+}
+div[data-testid="stExpander"] div[data-testid="stVerticalBlockBorderWrapper"] {
+    border: none !important;
+    background-color: transparent !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+}
+div[data-testid="stExpander"] summary {
+    font-size: var(--text-body) !important;
+    font-weight: 600 !important;
+    color: var(--text-primary) !important;
+}
+/* Precision KPI Metrics */
+div[data-testid="stMetric"] {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--geo-radius);
+    padding: 0.65rem 0.9rem;
+    box-shadow: none;
+}
+div[data-testid="stMetric"] label {
+    color: var(--text-muted);
+    font-size: var(--text-sm) !important;
+    font-weight: 500 !important;
+}
+div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+    color: var(--text-primary);
+    font-family: var(--font-sans) !important;
+    font-variant-numeric: tabular-nums;
+    font-size: var(--text-heading) !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.02em;
+}
+/* Sidebar Surface & Clean Sentence-Case Headings */
 section[data-testid="stSidebar"] {
-    border-right: 1px solid #CBD5E1;
+    background-color: var(--bg-subtle);
+    border-right: 1px solid var(--border-hairline);
 }
 section[data-testid="stSidebar"] .block-container {
     padding-top: 1.1rem !important;
 }
 section[data-testid="stSidebar"] h2,
 section[data-testid="stSidebar"] h3 {
-    color: var(--geo-slate);
-    font-size: 0.98rem;
-    letter-spacing: -0.01em;
-    margin-bottom: 0.25rem;
-}
-
-/* Gumbi prilagojeni za namizja in tablice (Samsung Galaxy Tab S11 Ultra) */
-.stButton > button, .stDownloadButton > button {
-    min-height: 2.65rem;
+    color: var(--text-primary);
+    font-size: var(--text-body);
     font-weight: 600;
+    letter-spacing: -0.01em;
+    margin-bottom: 0.3rem;
+}
+/* Controls & Buttons — Crisp Architectural Hover & One Primary CTA Hierarchy */
+.stButton > button,
+.stDownloadButton > button {
+    min-height: 2.55rem;
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    font-weight: 500;
     border-radius: var(--geo-radius);
-    border: 1px solid var(--geo-border);
-    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    border: 1px solid var(--border-hairline);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .stButton > button:hover {
-    border-color: var(--geo-teal);
-    color: var(--geo-teal-dark);
+    background-color: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
 }
 .stButton > button[kind="primary"] {
-    background-color: var(--geo-teal);
-    border-color: var(--geo-teal);
+    background-color: var(--accent);
+    border-color: var(--accent);
     color: #FFFFFF;
+    font-weight: 600;
 }
 .stButton > button[kind="primary"]:hover {
-    background-color: var(--geo-teal-dark);
-    border-color: var(--geo-teal-dark);
+    background-color: var(--accent-hover);
+    border-color: var(--accent-hover);
     color: #FFFFFF;
 }
 .stDownloadButton > button {
-    background-color: var(--geo-surface);
-    color: var(--geo-teal-dark);
-    border-color: var(--geo-teal);
+    background-color: var(--bg-surface);
+    color: var(--accent);
+    border-color: var(--border-hairline);
+    font-weight: 500;
 }
 .stDownloadButton > button:hover {
-    background-color: var(--geo-teal-soft);
-    border-color: var(--geo-teal-dark);
+    background-color: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-hover);
 }
-
-/* Zavihki in podzavihki */
+/* Connected Architectural Pills & Segmented Controls */
+[data-testid="stButtonGroup"] > div {
+    flex-wrap: wrap !important;
+}
+[data-testid="stButtonGroup"] button {
+    font-family: var(--font-sans) !important;
+    font-size: var(--text-sm) !important;
+    font-weight: 500 !important;
+    border-radius: var(--geo-radius) !important;
+    border: 1px solid var(--border-hairline) !important;
+    background-color: var(--bg-surface) !important;
+    color: var(--text-muted) !important;
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-testid="stButtonGroup"] button:hover {
+    border-color: var(--accent) !important;
+    color: var(--accent) !important;
+    background-color: var(--accent-soft) !important;
+}
+[data-testid="stButtonGroup"] button[aria-pressed="true"],
+[data-testid="stButtonGroup"] button[kind="pillsActive"],
+[data-testid="stButtonGroup"] button[kind="segmented_controlActive"] {
+    background-color: var(--accent-soft) !important;
+    border-color: var(--accent) !important;
+    color: var(--accent) !important;
+    font-weight: 600 !important;
+}
+/* Clean Architectural Tabs */
 button[data-baseweb="tab"] {
-    font-weight: 600;
-    color: var(--geo-muted);
-    min-height: 2.55rem;
+    font-family: var(--font-sans) !important;
+    font-size: var(--text-body) !important;
+    font-weight: 500 !important;
+    color: var(--text-muted) !important;
+    min-height: 2.5rem;
     padding: 0.45rem 0.95rem;
+    transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 button[data-baseweb="tab"][aria-selected="true"] {
-    color: var(--geo-teal-dark);
+    color: var(--accent) !important;
+    font-weight: 600 !important;
 }
-div[data-testid="stExpander"] {
-    border: 1px solid var(--geo-border);
-    border-radius: var(--geo-radius);
-    background-color: var(--geo-surface);
-}
-/* Minimalna statusna kartica aktivnega konteksta v stranski vrstici */
+/* Sidebar Active Context Panel (sentence case, tabular-nums, flat surface) */
 .sb-status-card {
-    background-color: var(--geo-surface);
-    border: 1px solid var(--geo-border);
-    border-left: 3.5px solid var(--geo-teal);
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
     border-radius: var(--geo-radius);
-    padding: 0.62rem 0.78rem;
-    margin: 0.35rem 0 0.55rem 0;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    padding: 0.7rem 0.85rem;
+    margin: 0.35rem 0 0.6rem 0;
 }
 .sb-status-title {
-    font-size: 0.72rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.045em;
-    color: var(--geo-teal-dark);
-    margin-bottom: 0.4rem;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+    margin-bottom: 0.45rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--border-hairline);
 }
 .sb-status-grid {
     display: grid;
     grid-template-columns: auto 1fr;
-    gap: 0.24rem 0.65rem;
+    gap: 0.28rem 0.65rem;
     align-items: baseline;
-    font-size: 0.78rem;
-    line-height: 1.38;
+    font-size: var(--text-sm);
+    line-height: 1.4;
 }
 .sb-status-key {
-    color: var(--geo-muted);
-    font-weight: 500;
+    color: var(--text-muted);
+    font-weight: 400;
     white-space: nowrap;
 }
 .sb-status-val {
-    color: var(--geo-slate);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
     font-weight: 600;
     text-align: right;
     overflow: hidden;
@@ -595,28 +732,47 @@ div[data-testid="stExpander"] {
 }
 .sb-env-badge {
     display: inline-block;
-    margin-top: 0.45rem;
-    padding: 0.16rem 0.5rem;
-    border-radius: 999px;
-    font-size: 0.70rem;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    background-color: var(--geo-surface-alt);
-    color: var(--geo-muted);
-    border: 1px solid var(--geo-border);
+    margin-top: 0.5rem;
+    padding: 0.18rem 0.5rem;
+    border-radius: 4px;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    background-color: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border-hairline);
 }
 .sb-env-badge-hi {
-    background-color: var(--geo-teal-soft);
-    color: var(--geo-teal-dark);
-    border-color: #99F6E4;
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border-color: rgba(15, 76, 129, 0.28);
 }
-/* Prepreči prikaz besedilnega kurzorja / virtualne tipkovnice v spustnih menijih na tablicah */
+/* Tablet / Mobile Responsive Polish */
+@media (max-width: 768px) {
+    .block-container {
+        padding-top: 1.5rem !important;
+        padding-left: 0.85rem !important;
+        padding-right: 0.85rem !important;
+    }
+    .geo-header-title {
+        font-size: 1.45rem !important;
+    }
+    .geo-meta-item {
+        padding: 0 0.5rem;
+    }
+}
+/* Accessibility: Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+    }
+}
+/* Prevent virtual keyboard cursor in select dropdowns on tablets */
 [data-baseweb="select"] input {
     caret-color: transparent !important;
     cursor: pointer !important;
 }
-</style>
-""",
+</style>""",
     unsafe_allow_html=True,
 )
 
@@ -996,15 +1152,15 @@ def _render_index_info_card(
         sensor_note = f'<div style="margin-top:5px;font-size:12px;color:#B45309;">{t("idx_ls_only_badge", lang=lang)}</div>'
 
     card_html = (
-        '<div style="background:#F8FAFC;border:1px solid rgba(15,23,42,0.08);border-left:3px solid #0F766E;'
-        'border-radius:10px;padding:10px 14px;margin:6px 0 10px 0;">'
+        '<div style="background:var(--bg-subtle,#ECEFF3);border:1px solid var(--border-hairline,#DDE2E8);'
+        'border-left:3px solid var(--accent,#0F4C81);border-radius:6px;padding:10px 14px;margin:6px 0 12px 0;">'
         '<div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;">'
-        f'<span style="font-size:14px;font-weight:700;color:#0F172A;">{meta["code"]} — {name}</span>'
-        '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;'
-        f'background:#E2E8F0;color:#0F172A;padding:2px 8px;border-radius:999px;">{f_lbl}: {formula}</span>'
+        f'<span style="font-size:0.9375rem;font-weight:600;color:var(--text-primary,#111827);">{meta["code"]}: {name}</span>'
+        '<span style="font-size:0.8125rem;font-variant-numeric:tabular-nums;'
+        f'background:var(--bg-surface,#FFFFFF);border:1px solid var(--border-hairline,#DDE2E8);color:var(--text-primary,#111827);padding:2px 8px;border-radius:4px;">{f_lbl}: {formula}</span>'
         '</div>'
-        f'<div style="font-size:13px;color:#334155;margin-top:4px;line-height:1.45;">{desc}</div>'
-        f'<div style="font-size:12px;color:#64748B;margin-top:4px;"><b>{i_lbl}:</b> {interp}</div>'
+        f'<div style="font-size:0.9375rem;color:var(--text-primary,#111827);margin-top:4px;line-height:1.5;max-width:68ch;">{desc}</div>'
+        f'<div style="font-size:0.8125rem;color:var(--text-muted,#4B5563);margin-top:4px;"><b>{i_lbl}:</b> {interp}</div>'
         f'{sensor_note}'
         '</div>'
     )
@@ -11677,8 +11833,8 @@ def main() -> None:
     # =======================================================================
     # GLAVNI DEL APLIKACIJE: KOMPAKTEN NASLOVNI PAS + 5-DELOVNA NAVIGACIJA
     # =======================================================================
-    active_polygon_badge = (
-        f'<span class="geo-badge">✂️ {t("polygon_clip_badge")}</span>'
+    active_polygon_meta = (
+        f'<span class="geo-meta-item"><span class="geo-meta-accent">{t("polygon_clip_badge")}</span></span>'
         if (aoi_polygon_4326 is not None or st.session_state.get("search_polygon_4326") is not None)
         else ""
     )
@@ -11686,15 +11842,15 @@ def main() -> None:
     header_html = (
         f'<div class="geo-header">'
         f'<div class="geo-header-left">'
-        f'<div class="geo-header-title">{t("app_title")}</div>'
+        f'<h1 class="geo-header-title">{t("app_title")}</h1>'
         f'<div class="geo-header-sub">{t("app_subtitle_short")}</div>'
         f"</div>"
-        f'<div class="geo-badges">'
-        f'<span class="geo-badge">🛰️ {sensor_cfg["short_name"]}</span>'
-        f'<span class="geo-badge geo-badge-slate">📐 {format_crs_label(target_crs, short=True)}</span>'
-        f'<span class="geo-badge geo-badge-slate">{selected_resolution} m</span>'
-        f'<span class="geo-badge geo-badge-slate">{area_pill_val}</span>'
-        f"{active_polygon_badge}"
+        f'<div class="geo-meta-bar">'
+        f'<span class="geo-meta-item"><span class="geo-meta-accent">{sensor_cfg["short_name"]}</span></span>'
+        f'<span class="geo-meta-item"><span class="geo-meta-strong">{format_crs_label(target_crs, short=True)}</span></span>'
+        f'<span class="geo-meta-item">{selected_resolution} m</span>'
+        f'<span class="geo-meta-item"><span class="geo-meta-strong">{area_pill_val}</span></span>'
+        f"{active_polygon_meta}"
         f"</div>"
         f"</div>"
     )
