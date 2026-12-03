@@ -11828,6 +11828,9 @@ def main() -> None:
                 key="sidebar_nasa_earthdata_token",
             )
 
+    ws1_use_gee_auto, ws1_needs_gee_prompt = should_use_gee_for_ws1(sensor, area_km2)
+    if ws1_use_gee_auto and bbox_4326 is not None and aoi_error is None:
+        aoi_valid = True
     can_search = (bbox_4326 is not None) and aoi_valid and dates_valid and (aoi_error is None)
 
     # =======================================================================
@@ -11942,11 +11945,20 @@ def main() -> None:
     # WORKSPACE 1: POSNETKI, ANALIZE IN RELIEF (MERGED WS 1 + WS 2)
     # =======================================================================
     if active_ws == "ws_explore":
-        ws1_use_gee_auto, ws1_needs_gee_prompt = should_use_gee_for_ws1(sensor, area_km2)
         has_scenes = bool(search_performed and items and not summary_df.empty)
+        _gee_scene_res = st.session_state.get("ws1_scene_gee_tile_res")
+        has_gee_scene = bool(
+            ws1_use_gee_auto and isinstance(_gee_scene_res, dict) and _gee_scene_res.get("tile_url")
+        )
+        has_ws1_output = has_scenes or has_gee_scene
         _ws1_loc_lbl = str(st.session_state.get("active_location_label") or f"{center_lat:.3f}°, {center_lon:.3f}°")
         _ws1_scene_word = "posnetkov" if lang == "sl" else "scenes"
-        if has_scenes:
+        if has_gee_scene:
+            _ws1_exp_lbl = (
+                f"{t('ws1_aoi_panel_empty')} · {_ws1_loc_lbl} "
+                f"({area_km2:.1f} km²) · {sensor_cfg['short_name']} · GEE ({_gee_scene_res['n_scenes']} {_ws1_scene_word})"
+            )
+        elif has_scenes:
             _ws1_exp_lbl = (
                 f"{t('ws1_aoi_panel_empty')} · {_ws1_loc_lbl} "
                 f"({area_km2:.1f} km²) · {active_sensor_cfg['short_name']} · {len(items)} {_ws1_scene_word}"
@@ -11957,6 +11969,26 @@ def main() -> None:
         def _run_ws1_scene_search() -> None:
             if bbox_4326 is None:
                 st.warning(t("t3_no_aoi_warn"))
+                return
+            if ws1_use_gee_auto:
+                with st.spinner(
+                    t("ws1_gee_spinner", lang=lang, sensor=sensor_cfg["short_name"], area=area_km2)
+                ):
+                    try:
+                        _vm_def = "VV" if sensor == SENSOR_S1 else "RGB"
+                        _res_g = gee_build_composite_and_tiles(
+                            bbox_4326,
+                            sensor=sensor,
+                            start_date=st.session_state.get("search_start_date", start_date),
+                            end_date=st.session_state.get("search_end_date", end_date),
+                            max_cloud_pct=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                            vis_mode=_vm_def,
+                            polygon_geojson=aoi_polygon_4326,
+                        )
+                        st.session_state["ws1_scene_gee_tile_res"] = _res_g
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"GEE: {exc}")
                 return
             with st.spinner(t("spinner_search", sensor=sensor_cfg["short_name"])):
                 try:
@@ -11978,11 +12010,11 @@ def main() -> None:
                 except Exception as exc:
                     st.error(t("search_error", err=exc))
 
-        map_expanded = (not has_scenes) or (
+        map_expanded = (not has_ws1_output) or (
             aoi_mode_key == "draw" and st.session_state.get("drawn_polygon_4326") is None
         )
         with st.expander(_ws1_exp_lbl, expanded=map_expanded):
-            if not has_scenes:
+            if not has_ws1_output:
                 st.info(t("onboarding_info"))
             _render_interactive_aoi_section(
                 aoi_mode_key=aoi_mode_key,
@@ -12059,12 +12091,17 @@ def main() -> None:
                     )
                 )
 
-            # 1-klik gumb za iskanje posnetkov neposredno pod zemljevidom AOI
+            # 1-klik gumb za iskanje posnetkov (ali takojšen GEE mozaik za velika območja)
+            _ws1_btn_lbl = (
+                t("ws1_gee_btn_composite", lang=lang, vis="VV" if sensor == SENSOR_S1 else "RGB")
+                if ws1_use_gee_auto
+                else t("btn_search")
+            )
             search_clicked = st.button(
-                t("btn_search"),
+                _ws1_btn_lbl,
                 type="primary",
                 width="stretch",
-                disabled=(not can_search) or ws1_needs_gee_prompt or ws1_use_gee_auto,
+                disabled=(not can_search) or ws1_needs_gee_prompt,
                 key="ws1_search_btn",
             )
             if search_clicked:
