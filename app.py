@@ -300,14 +300,22 @@ from relief import (
     extract_transect_profile,
     load_copernicus_dem as load_relief_dem,
 )
+import gee_engine as _gee_mod
+
+if not (hasattr(_gee_mod, "gee_build_composite_and_tiles") and hasattr(_gee_mod, "gee_compute_spectral_index_map")):
+    _gee_mod = importlib.reload(_gee_mod)
+
 from gee_engine import (
     GEE_SUPPORTED_INDICES,
     disconnect_gee,
     ensure_gee_initialized,
+    gee_build_composite_and_tiles,
+    gee_compute_spectral_index_map,
     gee_run_temporal_analysis,
     get_gee_status,
     init_gee,
     is_gee_ready,
+    select_gee_ws1_scale_m,
 )
 
 for _m_name in _LOCAL_MODULES_ORDER:
@@ -3403,8 +3411,22 @@ def _stretch_channel(
     if finite_vals.size == 0:
         return np.zeros_like(arr, dtype=np.float32)
 
+    eff_gamma = float(gamma)
     if use_percentile_stretch:
-        p_low, p_high = np.percentile(finite_vals, [2.0, 98.0])
+        is_opt_refl = bool(
+            float(np.percentile(finite_vals, 99.0)) <= 1.25 and float(finite_vals.min()) >= -0.05
+        )
+        bright_frac = float(np.mean(finite_vals > 0.45)) if is_opt_refl else 0.0
+        if is_opt_refl and bright_frac > 0.10:
+            p_low, p_high = np.percentile(finite_vals, [1.0, 95.0])
+            land_vals = finite_vals[finite_vals <= 0.45]
+            if land_vals.size >= max(16, int(0.20 * finite_vals.size)):
+                land_p98 = float(np.percentile(land_vals, 98.0))
+                p_high = min(float(p_high), max(land_p98 * 1.20, 0.25))
+            if abs(eff_gamma - 1.0) < 1e-6:
+                eff_gamma = 1.25
+        else:
+            p_low, p_high = np.percentile(finite_vals, [2.0, 98.0])
         if p_high <= p_low:
             p_low, p_high = float(finite_vals.min()), float(finite_vals.max())
     else:
@@ -3412,8 +3434,8 @@ def _stretch_channel(
 
     denom = max(float(p_high - p_low), 1e-6)
     stretched = np.clip((arr - np.float32(p_low)) / np.float32(denom), 0.0, 1.0)
-    if gamma != 1.0 and gamma > 0:
-        stretched = np.power(np.clip(stretched, 0.0, 1.0), np.float32(1.0 / gamma))
+    if eff_gamma != 1.0 and eff_gamma > 0:
+        stretched = np.power(np.clip(stretched, 0.0, 1.0), np.float32(1.0 / eff_gamma))
     return stretched.astype(np.float32, copy=False)
 
 
@@ -4413,9 +4435,317 @@ def _resolve_active_aoi_state(
     return aoi_mode_key, bbox_4326, bbox_3794, aoi_polygon_4326, center_lat, center_lon, aoi_error, loc_label
 
 
+STAC_MAX_OPTICAL_KM2: float = 250.0
+LARGE_AOI_MIN_RADIUS_CAP_M: int = 250_000
+
+
 def _is_gee_engine_active() -> bool:
     """Return True only when GEE is connected AND the user selected the GEE processing engine."""
     return bool(is_gee_ready() and st.session_state.get("processing_engine", "pc") == "gee")
+
+
+def _get_effective_max_radius_m(sensor: str, resolution_m: float) -> int:
+    """Unlock large AOI radii (up to 250,000 m for all sensors, 1,500,000 m when GEE is active)."""
+    if _is_gee_engine_active() or is_gee_ready():
+        return 1_500_000
+    dyn = int(get_dynamic_aoi_limits(sensor, resolution_m)["max_radius_m"])
+    return max(LARGE_AOI_MIN_RADIUS_CAP_M, dyn)
+
+
+def should_use_gee_for_ws1(sensor: str, area_km2: float) -> tuple[bool, bool]:
+    """Return ``(use_gee_auto, needs_gee_prompt)`` for Workspace 1 optical/SAR operations.
+
+    - MODIS 500 m works natively via STAC without the 250 km² optical cap.
+    - When ``area_km2 > STAC_MAX_OPTICAL_KM2`` for Sentinel-2 / Landsat / Sentinel-1:
+      * If GEE is connected (``is_gee_ready()``), automatically route to GEE cloud tiles.
+      * Otherwise, block local STAC OOM download and prompt user to connect GEE (or reduce radius / use MODIS).
+    - When ``area_km2 <= STAC_MAX_OPTICAL_KM2``: use fast Planetary Computer STAC unless user toggled GEE engine.
+    """
+    s_norm = str(sensor or SENSOR_S2).strip().lower()
+    if s_norm.startswith("modis"):
+        return (False, False)
+    if float(area_km2 or 0.0) > STAC_MAX_OPTICAL_KM2:
+        if is_gee_ready():
+            return (True, False)
+        return (False, True)
+    return (_is_gee_engine_active(), False)
+
+
+def _render_ws1_gee_tile_map(
+    *,
+    tile_url: str,
+    layer_name: str,
+    bounds_4326: list[list[float]] | None,
+    center_lat: float,
+    center_lon: float,
+    aoi_polygon_4326: dict[str, Any] | None,
+    opacity: float,
+    map_key: str,
+    lang: str = "sl",
+) -> None:
+    """Render a native Google Earth Engine XYZ TileLayer inside a smooth Folium Leaflet map."""
+    fmap = folium.Map(
+        location=[float(center_lat), float(center_lon)],
+        zoom_start=9,
+        tiles=None,
+        control_scale=True,
+        prefer_canvas=True,
+    )
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri World Imagery",
+        name="🛰️ Satelitska podlaga (Esri)" if lang == "sl" else "🛰️ Satellite Basemap (Esri)",
+        overlay=False,
+        control=True,
+    ).add_to(fmap)
+    folium.TileLayer(
+        tiles="OpenStreetMap",
+        name="🗺️ Osnovna karta (OSM)" if lang == "sl" else "🗺️ Base Map (OSM)",
+        overlay=False,
+        control=True,
+    ).add_to(fmap)
+    folium.TileLayer(
+        tiles=tile_url,
+        attr="Google Earth Engine",
+        name=layer_name,
+        overlay=True,
+        control=True,
+        opacity=float(max(0.0, min(1.0, opacity))),
+    ).add_to(fmap)
+    if aoi_polygon_4326 is not None:
+        folium.GeoJson(
+            data={"type": "Feature", "geometry": aoi_polygon_4326, "properties": {}},
+            name="📐 Meja AOI" if lang == "sl" else "📐 AOI Boundary",
+            style_function=lambda _f: {
+                "color": "#0EA5E9",
+                "weight": 2.2,
+                "dashArray": "6 4",
+                "fillOpacity": 0.0,
+            },
+        ).add_to(fmap)
+    elif bounds_4326 and len(bounds_4326) == 2:
+        folium.Rectangle(
+            bounds=bounds_4326,
+            color="#0EA5E9",
+            weight=2.2,
+            dash_array="6 4",
+            fill=False,
+            tooltip="AOI",
+        ).add_to(fmap)
+    if bounds_4326 and len(bounds_4326) == 2:
+        try:
+            fmap.fit_bounds(bounds_4326)
+        except Exception:
+            pass
+    try:
+        folium_plugins.Fullscreen(position="topleft").add_to(fmap)
+    except Exception:
+        pass
+    folium.LayerControl(collapsed=False).add_to(fmap)
+    st_folium(
+        fmap,
+        height=500,
+        use_container_width=True,
+        returned_objects=[],
+        key=map_key,
+    )
+
+
+def _render_ws1_gee_composite_panel(
+    *,
+    sensor: str,
+    bbox_4326: list[float] | None,
+    aoi_polygon_4326: dict[str, Any] | None,
+    center_lat: float,
+    center_lon: float,
+    area_km2: float,
+    start_date: date,
+    end_date: date,
+    max_cloud_cover: float,
+    lang: str,
+    key_prefix: str,
+) -> None:
+    """Render seamless GEE median composite XYZ tile workflow for large AOIs in Workspace 1."""
+    st.success(t("ws1_gee_auto_badge", lang=lang))
+    is_sar = sensor == SENSOR_S1
+    vis_opts = ["VV", "VH", "SAR_RGB"] if is_sar else ["RGB", "NIR", "SWIR"]
+    vis_labels = {
+        "RGB": "RGB (Naravne barve)" if lang == "sl" else "RGB (True Color)",
+        "NIR": "NIR (Lažne barve / Vegetacija)" if lang == "sl" else "NIR (False Color / Vegetation)",
+        "SWIR": "SWIR (Kmetijstvo / Požari)" if lang == "sl" else "SWIR (Agriculture / Geology)",
+        "VV": "SAR VV (dB)",
+        "VH": "SAR VH (dB)",
+        "SAR_RGB": "SAR VV / VH / VV-VH RGB",
+    }
+    vis_mode = _touch_selector(
+        t("composite_select_label"),
+        options=vis_opts,
+        default=vis_opts[0],
+        format_func=lambda k: vis_labels.get(k, k),
+        key=f"{key_prefix}_gee_vis_mode",
+        use_pills=True,
+    )
+    state_key = f"{key_prefix}_gee_tile_res"
+    if st.button(
+        t("ws1_gee_btn_composite", lang=lang, vis=vis_mode),
+        type="primary",
+        width="stretch",
+        disabled=(bbox_4326 is None),
+        key=f"{key_prefix}_gee_run_btn",
+    ):
+        with st.spinner(
+            t("ws1_gee_spinner", lang=lang, sensor=SENSOR_META[sensor]["short_name"], area=area_km2)
+        ):
+            try:
+                res = gee_build_composite_and_tiles(
+                    bbox_4326,
+                    sensor=sensor,
+                    start_date=start_date,
+                    end_date=end_date,
+                    max_cloud_pct=float(max_cloud_cover),
+                    vis_mode=str(vis_mode),
+                    polygon_geojson=aoi_polygon_4326,
+                )
+                st.session_state[state_key] = res
+            except Exception as exc:
+                st.error(f"GEE: {exc}")
+
+    res_show = st.session_state.get(state_key)
+    if isinstance(res_show, dict) and res_show.get("tile_url"):
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Senzor" if lang == "sl" else "Sensor", SENSOR_META.get(res_show["sensor"], {}).get("short_name", res_show["sensor"]))
+        c2.metric("Posnetki v mozaiku" if lang == "sl" else "Scenes in Mosaic", f"{res_show['n_scenes']}")
+        c3.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{res_show['scale_m']} m")
+        c4.metric("Površina AOI" if lang == "sl" else "AOI Area", f"{res_show['area_km2']:,.1f} km²")
+
+        op_pct = st.slider(
+            "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
+            min_value=10,
+            max_value=100,
+            value=95,
+            step=5,
+            key=f"{key_prefix}_gee_op_slider",
+        )
+        _render_ws1_gee_tile_map(
+            tile_url=res_show["tile_url"],
+            layer_name=f"🌍 GEE {res_show['vis_mode']} ({res_show['start_date']} → {res_show['end_date']})",
+            bounds_4326=res_show.get("bounds_4326"),
+            center_lat=center_lat,
+            center_lon=center_lon,
+            aoi_polygon_4326=aoi_polygon_4326,
+            opacity=float(op_pct) / 100.0,
+            map_key=f"{key_prefix}_gee_map_{res_show['vis_mode']}_{res_show['n_scenes']}_{op_pct}",
+            lang=lang,
+        )
+
+
+def _render_ws1_gee_index_panel(
+    *,
+    sensor: str,
+    bbox_4326: list[float] | None,
+    aoi_polygon_4326: dict[str, Any] | None,
+    center_lat: float,
+    center_lon: float,
+    area_km2: float,
+    start_date: date,
+    end_date: date,
+    max_cloud_cover: float,
+    lang: str,
+) -> None:
+    """Render seamless GEE server-side spectral index XYZ tile + exact statistics for large AOIs."""
+    st.success(t("ws1_gee_auto_badge", lang=lang))
+    if sensor == SENSOR_S1:
+        st.info(
+            "Optični spektralni indeksi zahtevajo optični senzor (Sentinel-2 ali Landsat). Za SAR uporabite zavihek Posnetek."
+            if lang == "sl"
+            else "Optical spectral indices require an optical sensor (Sentinel-2 or Landsat). Use the Scene tab for SAR."
+        )
+        return
+    gee_idx_opts = [c for c in ("NDVI", "EVI", "SAVI", "NDMI", "NDRE", "NDWI", "MNDWI", "NDSI", "NDBI", "BSI", "NBR") if c in GEE_SUPPORTED_INDICES]
+    chosen_idx = _touch_selector(
+        t("index_select_label"),
+        options=gee_idx_opts,
+        default="NDVI",
+        key="ws1_gee_idx_select",
+        use_pills=True,
+    )
+    _render_index_info_card(chosen_idx, lang=lang, active_sensor=sensor)
+    if st.button(
+        t("ws1_gee_btn_index", lang=lang, idx=chosen_idx),
+        type="primary",
+        width="stretch",
+        disabled=(bbox_4326 is None),
+        key="ws1_gee_idx_run_btn",
+    ):
+        with st.spinner(
+            t("ws1_gee_spinner", lang=lang, sensor=SENSOR_META[sensor]["short_name"], area=area_km2)
+        ):
+            try:
+                idx_res = gee_compute_spectral_index_map(
+                    bbox_4326,
+                    sensor=sensor,
+                    index_name=str(chosen_idx),
+                    start_date=start_date,
+                    end_date=end_date,
+                    max_cloud_pct=float(max_cloud_cover),
+                    polygon_geojson=aoi_polygon_4326,
+                )
+                st.session_state["ws1_gee_idx_res"] = idx_res
+            except Exception as exc:
+                st.error(f"GEE: {exc}")
+
+    idx_show = st.session_state.get("ws1_gee_idx_res")
+    if isinstance(idx_show, dict) and idx_show.get("tile_url"):
+        st_d = idx_show.get("stats") or {}
+        def _fv(k: str) -> str:
+            v = st_d.get(k)
+            return f"{float(v):.3f}" if (v is not None and np.isfinite(float(v))) else "—"
+
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric(t("m_mean"), _fv("mean"))
+        m2.metric(t("m_median"), _fv("median"))
+        m3.metric("P10 / P90", f"{_fv('p10')} / {_fv('p90')}")
+        m4.metric("Min / Max", f"{_fv('min')} / {_fv('max')}")
+        m5.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{idx_show['scale_m']} m ({idx_show['n_scenes']} posn.)")
+
+        st.markdown(
+            build_horizontal_colorbar_html(
+                cmap_name=str(idx_show.get("cmap", "RdYlGn")),
+                vmin=float(idx_show.get("vmin", -0.2)),
+                vmax=float(idx_show.get("vmax", 0.9)),
+                label=f"{idx_show['index_name']} (GEE · {idx_show['start_date']} → {idx_show['end_date']})",
+            ),
+            unsafe_allow_html=True,
+        )
+        op_i = st.slider(
+            "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
+            min_value=10,
+            max_value=100,
+            value=85,
+            step=5,
+            key="ws1_gee_idx_op_slider",
+        )
+        _render_ws1_gee_tile_map(
+            tile_url=idx_show["tile_url"],
+            layer_name=f"🌍 GEE {idx_show['index_name']} ({idx_show['start_date']} → {idx_show['end_date']})",
+            bounds_4326=idx_show.get("bounds_4326"),
+            center_lat=center_lat,
+            center_lon=center_lon,
+            aoi_polygon_4326=aoi_polygon_4326,
+            opacity=float(op_i) / 100.0,
+            map_key=f"ws1_gee_idx_map_{idx_show['index_name']}_{idx_show['n_scenes']}_{op_i}",
+            lang=lang,
+        )
+        cb_rows = idx_show.get("class_breakdown") or []
+        if cb_rows:
+            cb_df = pd.DataFrame(
+                {
+                    ("Razred indeksa" if lang == "sl" else "Index Class"): [r["range"] for r in cb_rows],
+                    ("Površina [ha]" if lang == "sl" else "Area [ha]"): [r["area_ha"] for r in cb_rows],
+                    ("Delež [%]" if lang == "sl" else "Share [%]"): [r["pct"] for r in cb_rows],
+                }
+            )
+            st.dataframe(cb_df, width="stretch", hide_index=True)
 
 
 def _sync_ws1_radius(source_key: str = "ws1_map_radius_slider") -> None:
@@ -4423,7 +4753,7 @@ def _sync_ws1_radius(source_key: str = "ws1_map_radius_slider") -> None:
     if val is not None:
         cur_sensor = str(st.session_state.get("selected_sensor", SENSOR_S2))
         cur_res = float(st.session_state.get("selected_resolution", SENSOR_META.get(cur_sensor, {}).get("default_res", 10)))
-        max_r = 1_500_000 if _is_gee_engine_active() else int(get_dynamic_aoi_limits(cur_sensor, cur_res)["max_radius_m"])
+        max_r = _get_effective_max_radius_m(cur_sensor, cur_res)
         clamped = max(500, min(int(val), max_r))
         st.session_state["map_radius_m"] = clamped
         st.session_state["ws1_map_radius_slider"] = clamped
@@ -4628,8 +4958,8 @@ def _render_interactive_aoi_section(
                 )
             )
             ram_lims_aoi = get_dynamic_aoi_limits(cur_sensor_ws1, cur_res_ws1)
-            max_rad_m = 1_500_000 if _is_gee_engine_active() else int(ram_lims_aoi["max_radius_m"])
-            max_area_lim = 9_000_000.0 if _is_gee_engine_active() else float(ram_lims_aoi["max_area_km2"])
+            max_rad_m = _get_effective_max_radius_m(cur_sensor_ws1, cur_res_ws1)
+            max_area_lim = 9_000_000.0 if (_is_gee_engine_active() or is_gee_ready()) else max(250_000.0, float(ram_lims_aoi["max_area_km2"]))
             if aoi_mode_key in ("map", "preset"):
                 cur_rad = max(500, min(int(st.session_state.get("map_radius_m", 2000)), max_rad_m))
                 st.session_state["map_radius_m"] = cur_rad
@@ -5451,6 +5781,7 @@ def _render_tab1_scene_viewer_fragment(
     )
     if active_sensor in MODIS_SENSORS:
         st.caption(t("modis_ocean_gee_hint", lang=lang))
+        st.caption(t("modis_tile_seam_gee_note", lang=lang))
 
     tif_bytes = st.session_state.get("loaded_tif_bytes")
     if tif_bytes:
@@ -11053,7 +11384,7 @@ def main() -> None:
         st.session_state.get("selected_resolution", sensor_cfg["default_res"])
     )
     _ram_lims_main = get_dynamic_aoi_limits(sensor, _cur_res_main)
-    _max_rad_main = 1_500_000 if _is_gee_engine_active() else int(_ram_lims_main["max_radius_m"])
+    _max_rad_main = _get_effective_max_radius_m(sensor, _cur_res_main)
     if int(st.session_state.get("map_radius_m", 2000)) > _max_rad_main:
         st.session_state["map_radius_m"] = _max_rad_main
     if int(st.session_state.get("ws1_map_radius_slider", 2000)) > _max_rad_main:
@@ -11455,6 +11786,7 @@ def main() -> None:
     # WORKSPACE 1: POSNETKI, ANALIZE IN RELIEF (MERGED WS 1 + WS 2)
     # =======================================================================
     if active_ws == "ws_explore":
+        ws1_use_gee_auto, ws1_needs_gee_prompt = should_use_gee_for_ws1(sensor, area_km2)
         has_scenes = bool(search_performed and items and not summary_df.empty)
         _ws1_loc_lbl = str(st.session_state.get("active_location_label") or f"{center_lat:.3f}°, {center_lon:.3f}°")
         _ws1_scene_word = "posnetkov" if lang == "sl" else "scenes"
@@ -11559,12 +11891,24 @@ def main() -> None:
                         args=("ws1_max_cloud",),
                     )
 
+            if ws1_use_gee_auto:
+                st.success(t("ws1_gee_auto_badge", lang=lang))
+            elif ws1_needs_gee_prompt:
+                st.warning(
+                    t(
+                        "ws1_gee_required_hint",
+                        lang=lang,
+                        area=area_km2,
+                        sensor=sensor_cfg["short_name"],
+                    )
+                )
+
             # 1-klik gumb za iskanje posnetkov neposredno pod zemljevidom AOI
             search_clicked = st.button(
                 t("btn_search"),
                 type="primary",
                 width="stretch",
-                disabled=not can_search,
+                disabled=(not can_search) or ws1_needs_gee_prompt or ws1_use_gee_auto,
                 key="ws1_search_btn",
             )
             if search_clicked:
@@ -11583,7 +11927,30 @@ def main() -> None:
         # PODZAVIHEK 1.1: POSNETEK (RGB / NIR / SWIR / SAR)
         # -------------------------------------------------------------------
         with ws1_scene_tab:
-            if not has_scenes:
+            if ws1_use_gee_auto:
+                _render_ws1_gee_composite_panel(
+                    sensor=sensor,
+                    bbox_4326=bbox_4326,
+                    aoi_polygon_4326=aoi_polygon_4326,
+                    center_lat=center_lat,
+                    center_lon=center_lon,
+                    area_km2=area_km2,
+                    start_date=st.session_state.get("search_start_date", start_date),
+                    end_date=st.session_state.get("search_end_date", end_date),
+                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                    lang=lang,
+                    key_prefix="ws1_scene",
+                )
+            elif ws1_needs_gee_prompt:
+                st.warning(
+                    t(
+                        "ws1_gee_required_hint",
+                        lang=lang,
+                        area=area_km2,
+                        sensor=sensor_cfg["short_name"],
+                    )
+                )
+            elif not has_scenes:
                 if search_performed:
                     st.warning(t("no_scenes_warn"))
                 else:
@@ -11819,7 +12186,29 @@ def main() -> None:
         # PODZAVIHEK 1.2: SPEKTRALNI INDEKSI, NDSI SNEG, LST °C, SAR & RABA TAL
         # -------------------------------------------------------------------
         with ws2_idx_tab:
-            if not search_performed or not items or summary_df.empty:
+            if ws1_use_gee_auto:
+                _render_ws1_gee_index_panel(
+                    sensor=sensor,
+                    bbox_4326=bbox_4326,
+                    aoi_polygon_4326=aoi_polygon_4326,
+                    center_lat=center_lat,
+                    center_lon=center_lon,
+                    area_km2=area_km2,
+                    start_date=st.session_state.get("search_start_date", start_date),
+                    end_date=st.session_state.get("search_end_date", end_date),
+                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                    lang=lang,
+                )
+            elif ws1_needs_gee_prompt:
+                st.warning(
+                    t(
+                        "ws1_gee_required_hint",
+                        lang=lang,
+                        area=area_km2,
+                        sensor=sensor_cfg["short_name"],
+                    )
+                )
+            elif not search_performed or not items or summary_df.empty:
                 st.subheader(t("t2_sar_header") if active_sensor == SENSOR_S1 else t("t2_header"))
                 st.info(t("need_search_first"))
                 if st.button(
@@ -12462,7 +12851,30 @@ def main() -> None:
             st.markdown(f"#### {t('comp_header')}")
             st.caption(t("comp_caption"))
 
-            if active_sensor == SENSOR_S1:
+            if ws1_use_gee_auto:
+                _render_ws1_gee_composite_panel(
+                    sensor=sensor,
+                    bbox_4326=bbox_4326,
+                    aoi_polygon_4326=aoi_polygon_4326,
+                    center_lat=center_lat,
+                    center_lon=center_lon,
+                    area_km2=area_km2,
+                    start_date=st.session_state.get("search_start_date", start_date),
+                    end_date=st.session_state.get("search_end_date", end_date),
+                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                    lang=lang,
+                    key_prefix="ws1_comp",
+                )
+            elif ws1_needs_gee_prompt:
+                st.warning(
+                    t(
+                        "ws1_gee_required_hint",
+                        lang=lang,
+                        area=area_km2,
+                        sensor=sensor_cfg["short_name"],
+                    )
+                )
+            elif active_sensor == SENSOR_S1:
                 st.info(t("ws2_comp_sar_info"))
             elif not search_performed or not items or summary_df.empty:
                 st.info(t("need_search_first"))

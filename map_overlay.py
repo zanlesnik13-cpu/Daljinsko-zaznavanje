@@ -162,8 +162,22 @@ def _stretch_channel_01(
     if finite_vals.size == 0:
         return np.zeros_like(arr, dtype=np.float32)
 
+    eff_gamma = float(gamma)
     if use_percentile_stretch:
-        p_low, p_high = np.percentile(finite_vals, [2.0, 98.0])
+        is_opt_refl = bool(
+            optical_reflectance or (float(np.percentile(finite_vals, 99.0)) <= 1.25 and float(finite_vals.min()) >= -0.05)
+        )
+        bright_frac = float(np.mean(finite_vals > 0.45)) if is_opt_refl else 0.0
+        if is_opt_refl and bright_frac > 0.10:
+            p_low, p_high = np.percentile(finite_vals, [1.0, 95.0])
+            land_vals = finite_vals[finite_vals <= 0.45]
+            if land_vals.size >= max(16, int(0.20 * finite_vals.size)):
+                land_p98 = float(np.percentile(land_vals, 98.0))
+                p_high = min(float(p_high), max(land_p98 * 1.20, 0.25))
+            if abs(eff_gamma - 1.0) < 1e-6:
+                eff_gamma = 1.25
+        else:
+            p_low, p_high = np.percentile(finite_vals, [2.0, 98.0])
         if p_high <= p_low:
             p_low, p_high = float(finite_vals.min()), float(finite_vals.max())
     else:
@@ -171,8 +185,8 @@ def _stretch_channel_01(
 
     denom = max(float(p_high - p_low), 1e-6)
     stretched = np.clip((arr_clean - np.float32(p_low)) / np.float32(denom), 0.0, 1.0)
-    if gamma != 1.0 and gamma > 0.0:
-        stretched = np.power(np.clip(stretched, 0.0, 1.0), np.float32(1.0 / gamma))
+    if eff_gamma != 1.0 and eff_gamma > 0.0:
+        stretched = np.power(np.clip(stretched, 0.0, 1.0), np.float32(1.0 / eff_gamma))
     return stretched.astype(np.float32, copy=False)
 
 

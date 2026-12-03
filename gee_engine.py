@@ -71,6 +71,7 @@ GEE_SUPPORTED_INDICES: tuple[str, ...] = (
     "BSI",
     "NBR",
     "BAI",
+    "NDRE",
 )
 
 GEE_INDEX_VIS: dict[str, dict[str, Any]] = {
@@ -81,6 +82,14 @@ GEE_INDEX_VIS: dict[str, dict[str, Any]] = {
         "cmap": "RdYlGn",
         "delta_cmap": "RdYlGn",
         "delta_lim": 0.5,
+    },
+    "NDRE": {
+        "min": -0.2,
+        "max": 0.8,
+        "palette": ["a50026", "d73027", "f46d43", "fdae61", "fee08b", "d9ef8b", "a6d96a", "66bd63", "1a9850", "006837"],
+        "cmap": "RdYlGn",
+        "delta_cmap": "RdYlGn",
+        "delta_lim": 0.45,
     },
     "EVI": {
         "min": -0.2,
@@ -563,6 +572,10 @@ def gee_compute_index(image: Any, index_code: str) -> Any:
         ).clamp(-1.0, 1.0).rename("BSI")
     if code == "NBR":
         return image.normalizedDifference(["nir", "swir22"]).rename("NBR")
+    if code == "NDRE":
+        b_names = image.bandNames()
+        re_band = ee.Algorithms.If(b_names.contains("rededge1"), "rededge1", "red")
+        return image.normalizedDifference(["nir", re_band]).rename("NDRE")
     if code == "BAI":
         return image.expression(
             "1.0 / (pow(0.1 - RED, 2) + pow(0.06 - NIR, 2) + 1e-4)",
@@ -579,22 +592,24 @@ def _build_gap_free_median(
     cloud_prop: str,
     mask_fn: Callable[[Any], Any],
     raw_prep_fn: Callable[[Any], Any] | None = None,
+    max_cloud_pct: float = 30.0,
 ) -> Any:
     """Build a two-tier cloud-filtered gap-free ``.median()`` composite across ALL tiles.
 
     NEVER calls global ``.sort().limit(...)`` across the AOI, which would select all scenes
     from a single corner MGRS/WRS-2 tile and leave the rest of a multi-tile AOI black.
 
-    - Tier 1: Cloud-masked median of scenes with ``cloud_prop < 30%`` across all tiles.
+    - Tier 1: Cloud-masked median of scenes with ``cloud_prop < max_cloud_pct`` across all tiles.
     - Tier 2: Cloud-masked median of scenes with ``cloud_prop < 75%`` across all tiles.
     - Tier 3 (optional): Unmasked median of scenes with ``cloud_prop < 40%`` to eliminate
       any rare residual single-pixel cloud holes in tough tropical years.
     """
-    tier1 = col.filter(ee.Filter.lt(cloud_prop, 30)).map(mask_fn).median()
-    tier2 = col.filter(ee.Filter.lt(cloud_prop, 75)).map(mask_fn).median()
+    t1_thr = max(10.0, min(85.0, float(max_cloud_pct)))
+    tier1 = col.filter(ee.Filter.lt(cloud_prop, t1_thr)).map(mask_fn).median()
+    tier2 = col.filter(ee.Filter.lt(cloud_prop, max(75.0, t1_thr))).map(mask_fn).median()
     composite = tier1.unmask(tier2)
     if raw_prep_fn is not None:
-        raw_fallback = col.filter(ee.Filter.lt(cloud_prop, 40)).map(raw_prep_fn).median()
+        raw_fallback = col.filter(ee.Filter.lt(cloud_prop, max(40.0, t1_thr))).map(raw_prep_fn).median()
         composite = composite.unmask(raw_fallback)
     return composite
 
@@ -616,11 +631,15 @@ def _gee_s2_composite_lazy(
     region: Any,
     start_iso: str,
     end_iso: str,
+    max_cloud_pct: float = 30.0,
 ) -> tuple[Any, Any]:
     """Pure server-side lazy S2 composite (NO .getInfo(), NO global .limit(); two-tier gap-free median)."""
     def _scale_s2(img: Any) -> Any:
         return (
-            img.select(["B2", "B3", "B4", "B8", "B11", "B12"], ["blue", "green", "red", "nir", "swir16", "swir22"])
+            img.select(
+                ["B2", "B3", "B4", "B5", "B8", "B11", "B12"],
+                ["blue", "green", "red", "rededge1", "nir", "swir16", "swir22"],
+            )
             .multiply(0.0001)
             .clamp(0.0, 1.0)
         )
@@ -641,8 +660,10 @@ def _gee_s2_composite_lazy(
         .filterBounds(region)
         .filterDate(start_iso, end_iso)
     )
-    filtered_cnt = col.filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 75)).size()
-    composite = _build_gap_free_median(col, "CLOUDY_PIXEL_PERCENTAGE", _prep_s2, raw_prep_fn=_scale_s2)
+    filtered_cnt = col.filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", max(75.0, float(max_cloud_pct)))).size()
+    composite = _build_gap_free_median(
+        col, "CLOUDY_PIXEL_PERCENTAGE", _prep_s2, raw_prep_fn=_scale_s2, max_cloud_pct=max_cloud_pct
+    )
     return composite.clip(region), filtered_cnt
 
 
@@ -1524,3 +1545,308 @@ def gee_run_temporal_analysis(
         "actual_resolution_m": reduce_scale,
         "actual_aoi_area_km2": actual_aoi_area_km2,
     }
+
+
+# ---------------------------------------------------------------------------
+# Workspace 1 Large-Area Server-Side Tiles & Spectral Index Analysis
+# ---------------------------------------------------------------------------
+def select_gee_ws1_scale_m(area_km2: float) -> int:
+    """Auto-select crisp, fast GEE analysis scale for Workspace 1 based on AOI area (km²)."""
+    a = max(0.0, float(area_km2 or 0.0))
+    if a < 1_000.0:
+        return 30
+    if a < 10_000.0:
+        return 60
+    if a < 50_000.0:
+        return 120
+    return 250
+
+
+def _bbox_area_km2(bbox_wgs84: Sequence[float]) -> float:
+    """Approximate geodetic area in km² for a WGS84 ``[west, south, east, north]`` bbox."""
+    w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
+    mid_lat = math.radians(0.5 * (s + n))
+    dx_km = abs(e - w) * 111.320 * max(0.05, math.cos(mid_lat))
+    dy_km = abs(n - s) * 110.574
+    return max(0.01, dx_km * dy_km)
+
+
+def _gee_region_from_aoi(
+    bbox_wgs84: Sequence[float],
+    polygon_geojson: Mapping[str, Any] | None = None,
+) -> Any:
+    """Build an ``ee.Geometry`` from GeoJSON polygon (if valid) or WGS84 bbox."""
+    if isinstance(polygon_geojson, Mapping) and polygon_geojson.get("type") and polygon_geojson.get("coordinates"):
+        try:
+            return ee.Geometry(dict(polygon_geojson))
+        except Exception:
+            pass
+    w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
+    return ee.Geometry.Rectangle([w, s, e, n], proj="EPSG:4326", geodesic=False)
+
+
+def _gee_s1_composite_lazy(
+    region: Any,
+    start_iso: str,
+    end_iso: str,
+) -> tuple[Any, Any]:
+    """Pure server-side Sentinel-1 GRD IW median composite (VV, VH, VV-VH)."""
+    col = (
+        ee.ImageCollection("COPERNICUS/S1_GRD")
+        .filterBounds(region)
+        .filterDate(start_iso, end_iso)
+        .filter(ee.Filter.eq("instrumentMode", "IW"))
+        .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
+    )
+    cnt = col.size()
+    vv_med = col.select("VV").median().rename("VV")
+    vh_col = col.filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VH"))
+    vh_med = vh_col.select("VH").median().rename("VH")
+    diff_med = vv_med.subtract(vh_med).rename("VV_VH")
+    composite = ee.Image.cat([vv_med, vh_med, diff_med]).clip(region)
+    return composite, cnt
+
+
+def _build_ws1_sensor_composite_lazy(
+    region: Any,
+    sensor: str,
+    start_iso: str,
+    end_iso: str,
+    max_cloud_pct: float = 20.0,
+) -> tuple[Any, Any, str]:
+    """Return ``(composite_ee_img, scene_count_ee_num, sensor_norm)`` for Workspace 1 GEE calls."""
+    s_low = str(sensor or "sentinel-2-l2a").strip().lower()
+    if "s1" in s_low or "sentinel-1" in s_low or "sar" in s_low:
+        img, cnt = _gee_s1_composite_lazy(region, start_iso, end_iso)
+        return img, cnt, "sentinel-1-rtc"
+    if "landsat" in s_low:
+        img, cnt, _ = _gee_landsat_composite_lazy(region, start_iso, end_iso)
+        return img, cnt, "landsat-c2-l2"
+    if "modis" in s_low:
+        img, cnt = _gee_modis_composite_lazy(region, start_iso, end_iso)
+        return img, cnt, "modis-09A1-061"
+    img, cnt = _gee_s2_composite_lazy(region, start_iso, end_iso, max_cloud_pct=max_cloud_pct)
+    return img, cnt, "sentinel-2-l2a"
+
+
+def _iso_date_str(d: Any) -> str:
+    if isinstance(d, (date, datetime)):
+        return d.strftime("%Y-%m-%d")
+    return str(d)[:10]
+
+
+def gee_build_composite_and_tiles(
+    bbox_wgs84: Sequence[float],
+    sensor: str = "sentinel-2-l2a",
+    start_date: Any = None,
+    end_date: Any = None,
+    max_cloud_pct: float = 20.0,
+    vis_mode: str = "RGB",
+    polygon_geojson: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a seamless cloud-free GEE median composite and return a native Leaflet XYZ Tile URL."""
+    if not is_gee_ready():
+        raise RuntimeError(
+            "Google Earth Engine ni povezan. Povežite GEE v stranski vrstici."
+        )
+
+    today = date.today()
+    s_iso = _iso_date_str(start_date or (today - timedelta(days=90)))
+    e_iso = _iso_date_str(end_date or today)
+    if s_iso >= e_iso:
+        e_iso = (datetime.strptime(s_iso, "%Y-%m-%d").date() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    area_km2 = _bbox_area_km2(bbox_wgs84)
+    scale_m = select_gee_ws1_scale_m(area_km2)
+    region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
+    composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
+        region, sensor, s_iso, e_iso, max_cloud_pct=max_cloud_pct
+    )
+
+    vm = str(vis_mode or "RGB").strip().upper()
+    if sensor_norm == "sentinel-1-rtc":
+        if vm in ("VH", "SAR_VH"):
+            vis_params: dict[str, Any] = {"bands": ["VH"], "min": -28.0, "max": -5.0}
+        elif vm in ("RGB", "SAR_RGB", "FALSE_COLOR", "VV_VH"):
+            vis_params = {"bands": ["VV", "VH", "VV_VH"], "min": [-20.0, -26.0, 0.0], "max": [0.0, -6.0, 14.0]}
+        else:
+            vis_params = {"bands": ["VV"], "min": -22.0, "max": 0.0}
+    else:
+        if vm in ("NIR", "FALSE_COLOR", "NIR_RED_GREEN", "CIR"):
+            vis_params = {"bands": ["nir", "red", "green"], "min": 0.02, "max": 0.45, "gamma": 1.12}
+        elif vm in ("SWIR", "SWIR_AGRICULTURE", "SWIR_NIR_RED", "SWIR_URBAN"):
+            vis_params = {"bands": ["swir16", "nir", "red"], "min": 0.02, "max": 0.45, "gamma": 1.12}
+        else:
+            vis_params = {"bands": ["red", "green", "blue"], "min": 0.02, "max": 0.30, "gamma": 1.18}
+
+    n_scenes = int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
+    if n_scenes <= 0:
+        raise ValueError(
+            f"Za izbrano obdobje ({s_iso} → {e_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
+        )
+
+    map_id = _gee_call_with_retry(lambda: composite.getMapId(vis_params))
+    tile_url = str(map_id["tile_fetcher"].url_format)
+
+    w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
+    return {
+        "engine": "gee",
+        "tile_url": tile_url,
+        "n_scenes": n_scenes,
+        "start_date": s_iso,
+        "end_date": e_iso,
+        "scale_m": int(scale_m),
+        "area_km2": round(float(area_km2), 1),
+        "sensor": sensor_norm,
+        "vis_mode": vm,
+        "vis_params": vis_params,
+        "bounds_4326": [[s, w], [n, e]],
+    }
+
+
+def gee_compute_spectral_index_map(
+    bbox_wgs84: Sequence[float],
+    sensor: str = "sentinel-2-l2a",
+    index_name: str = "NDVI",
+    start_date: Any = None,
+    end_date: Any = None,
+    max_cloud_pct: float = 20.0,
+    polygon_geojson: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute a server-side spectral index on a cloud-free GEE composite and return XYZ tiles + exact stats."""
+    if not is_gee_ready():
+        raise RuntimeError(
+            "Google Earth Engine ni povezan. Povežite GEE v stranski vrstici."
+        )
+
+    idx_code = str(index_name or "NDVI").strip().upper()
+    if idx_code not in GEE_SUPPORTED_INDICES:
+        idx_code = "NDVI"
+
+    today = date.today()
+    s_iso = _iso_date_str(start_date or (today - timedelta(days=90)))
+    e_iso = _iso_date_str(end_date or today)
+    if s_iso >= e_iso:
+        e_iso = (datetime.strptime(s_iso, "%Y-%m-%d").date() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    area_km2 = _bbox_area_km2(bbox_wgs84)
+    scale_m = select_gee_ws1_scale_m(area_km2)
+    region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
+    composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
+        region, sensor, s_iso, e_iso, max_cloud_pct=max_cloud_pct
+    )
+    if sensor_norm == "sentinel-1-rtc":
+        raise ValueError("Spektralni optični indeksi zahtevajo optični senzor (Sentinel-2, Landsat ali MODIS).")
+
+    n_scenes = int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
+    if n_scenes <= 0:
+        raise ValueError(
+            f"Za izbrano obdobje ({s_iso} → {e_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
+        )
+
+    idx_img = gee_compute_index(composite, idx_code).clip(region)
+    vis_meta = get_gee_index_vis(idx_code)
+    vmin = float(vis_meta["min"])
+    vmax = float(vis_meta["max"])
+    palette = list(vis_meta["palette"])
+    vis_params = {"min": vmin, "max": vmax, "palette": palette}
+
+    map_id = _gee_call_with_retry(lambda: idx_img.getMapId(vis_params))
+    tile_url = str(map_id["tile_fetcher"].url_format)
+
+    # Combined server-side summary statistics in a single reduceRegion call
+    combined_reducer = (
+        ee.Reducer.mean()
+        .combine(ee.Reducer.median(), sharedInputs=True)
+        .combine(ee.Reducer.minMax(), sharedInputs=True)
+        .combine(ee.Reducer.stdDev(), sharedInputs=True)
+        .combine(ee.Reducer.percentile([10, 90]), sharedInputs=True)
+    )
+    raw_stats = _gee_call_with_retry(
+        lambda: idx_img.reduceRegion(
+            reducer=combined_reducer,
+            geometry=region,
+            scale=scale_m,
+            bestEffort=True,
+            maxPixels=1_000_000_000,
+        ).getInfo()
+    ) or {}
+
+    def _sget(suffix: str) -> float:
+        for k in (f"{idx_code}_{suffix}", suffix):
+            if k in raw_stats and raw_stats[k] is not None:
+                try:
+                    return round(float(raw_stats[k]), 4)
+                except (TypeError, ValueError):
+                    pass
+        return float("nan")
+
+    stats = {
+        "mean": _sget("mean"),
+        "median": _sget("median"),
+        "min": _sget("min"),
+        "max": _sget("max"),
+        "std": _sget("stdDev"),
+        "p10": _sget("p10"),
+        "p90": _sget("p90"),
+    }
+
+    # 4-class area breakdown (ha & %) via single server-side pixelArea sum
+    q1 = vmin + 0.25 * (vmax - vmin)
+    q2 = vmin + 0.50 * (vmax - vmin)
+    q3 = vmin + 0.75 * (vmax - vmin)
+    px_ha = ee.Image.pixelArea().divide(10_000.0)
+    cls_stack = ee.Image.cat(
+        [
+            px_ha.updateMask(idx_img.lt(q1)).rename("c1"),
+            px_ha.updateMask(idx_img.gte(q1).And(idx_img.lt(q2))).rename("c2"),
+            px_ha.updateMask(idx_img.gte(q2).And(idx_img.lt(q3))).rename("c3"),
+            px_ha.updateMask(idx_img.gte(q3)).rename("c4"),
+        ]
+    )
+    cls_raw = _gee_call_with_retry(
+        lambda: cls_stack.reduceRegion(
+            reducer=ee.Reducer.sum(),
+            geometry=region,
+            scale=max(scale_m, 60),
+            bestEffort=True,
+            maxPixels=1_000_000_000,
+        ).getInfo()
+    ) or {}
+    c_ha = [max(0.0, float(cls_raw.get(f"c{i}") or 0.0)) for i in (1, 2, 3, 4)]
+    tot_ha = max(sum(c_ha), 1e-6)
+    class_labels = [
+        f"< {q1:.2f}",
+        f"{q1:.2f} – {q2:.2f}",
+        f"{q2:.2f} – {q3:.2f}",
+        f"≥ {q3:.2f}",
+    ]
+    class_breakdown = [
+        {
+            "range": class_labels[i],
+            "area_ha": round(c_ha[i], 1),
+            "pct": round(100.0 * c_ha[i] / tot_ha, 1),
+        }
+        for i in range(4)
+    ]
+
+    w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
+    return {
+        "engine": "gee",
+        "tile_url": tile_url,
+        "index_name": idx_code,
+        "n_scenes": n_scenes,
+        "scale_m": int(scale_m),
+        "area_km2": round(float(area_km2), 1),
+        "start_date": s_iso,
+        "end_date": e_iso,
+        "sensor": sensor_norm,
+        "vmin": vmin,
+        "vmax": vmax,
+        "cmap": str(vis_meta.get("cmap", "RdYlGn")),
+        "palette": palette,
+        "stats": stats,
+        "class_breakdown": class_breakdown,
+        "bounds_4326": [[s, w], [n, e]],
+    }
+
