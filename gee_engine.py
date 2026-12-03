@@ -19,12 +19,13 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import re
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -1629,10 +1630,48 @@ def _build_ws1_sensor_composite_lazy(
     return img, cnt, "sentinel-2-l2a"
 
 
-def _iso_date_str(d: Any) -> str:
-    if isinstance(d, (date, datetime)):
-        return d.strftime("%Y-%m-%d")
-    return str(d)[:10]
+def _coerce_date(d: Any, fallback: date) -> date:
+    if isinstance(d, datetime):
+        return d.date()
+    if isinstance(d, date):
+        return d
+    if d is None:
+        return fallback
+    try:
+        return datetime.strptime(str(d).strip()[:10], "%Y-%m-%d").date()
+    except Exception:
+        return fallback
+
+
+def _normalize_gee_date_window(
+    start_date: Any,
+    end_date: Any,
+    *,
+    min_days: int = 14,
+    expand_to_days: int = 30,
+) -> tuple[str, str, str, bool]:
+    """Return ``(start_iso, end_excl_iso, end_display_iso, was_expanded)`` for GEE ``filterDate``.
+
+    Google Earth Engine treats ``filterDate(start, end)`` as half-open ``[start, end)``:
+    - Always advances the exclusive upper bound by ``+1 day`` so ``start_date == end_date`` is never empty.
+    - If the window is shorter than ``min_days`` for a cloud-free median composite, expands lookback to ``expand_to_days``.
+    """
+    today = date.today()
+    e_d = _coerce_date(end_date, today)
+    s_d = _coerce_date(start_date, e_d - timedelta(days=90))
+    if s_d > e_d:
+        s_d, e_d = e_d, s_d
+    end_excl = e_d + timedelta(days=1)
+    was_expanded = False
+    if (end_excl - s_d).days < int(min_days):
+        s_d = end_excl - timedelta(days=max(int(min_days), int(expand_to_days)))
+        was_expanded = True
+    return (
+        s_d.strftime("%Y-%m-%d"),
+        end_excl.strftime("%Y-%m-%d"),
+        e_d.strftime("%Y-%m-%d"),
+        was_expanded,
+    )
 
 
 def gee_build_composite_and_tiles(
@@ -1650,17 +1689,15 @@ def gee_build_composite_and_tiles(
             "Google Earth Engine ni povezan. Povežite GEE v stranski vrstici."
         )
 
-    today = date.today()
-    s_iso = _iso_date_str(start_date or (today - timedelta(days=90)))
-    e_iso = _iso_date_str(end_date or today)
-    if s_iso >= e_iso:
-        e_iso = (datetime.strptime(s_iso, "%Y-%m-%d").date() + timedelta(days=1)).strftime("%Y-%m-%d")
+    s_iso, e_excl_iso, e_disp_iso, window_expanded = _normalize_gee_date_window(
+        start_date, end_date, min_days=14, expand_to_days=30
+    )
 
     area_km2 = _bbox_area_km2(bbox_wgs84)
     scale_m = select_gee_ws1_scale_m(area_km2)
     region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
     composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
-        region, sensor, s_iso, e_iso, max_cloud_pct=max_cloud_pct
+        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct
     )
 
     vm = str(vis_mode or "RGB").strip().upper()
@@ -1682,7 +1719,7 @@ def gee_build_composite_and_tiles(
     n_scenes = int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
     if n_scenes <= 0:
         raise ValueError(
-            f"Za izbrano obdobje ({s_iso} → {e_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
+            f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
         )
 
     map_id = _gee_call_with_retry(lambda: composite.getMapId(vis_params))
@@ -1694,7 +1731,8 @@ def gee_build_composite_and_tiles(
         "tile_url": tile_url,
         "n_scenes": n_scenes,
         "start_date": s_iso,
-        "end_date": e_iso,
+        "end_date": e_disp_iso,
+        "window_expanded": window_expanded,
         "scale_m": int(scale_m),
         "area_km2": round(float(area_km2), 1),
         "sensor": sensor_norm,
@@ -1723,17 +1761,15 @@ def gee_compute_spectral_index_map(
     if idx_code not in GEE_SUPPORTED_INDICES:
         idx_code = "NDVI"
 
-    today = date.today()
-    s_iso = _iso_date_str(start_date or (today - timedelta(days=90)))
-    e_iso = _iso_date_str(end_date or today)
-    if s_iso >= e_iso:
-        e_iso = (datetime.strptime(s_iso, "%Y-%m-%d").date() + timedelta(days=1)).strftime("%Y-%m-%d")
+    s_iso, e_excl_iso, e_disp_iso, window_expanded = _normalize_gee_date_window(
+        start_date, end_date, min_days=14, expand_to_days=30
+    )
 
     area_km2 = _bbox_area_km2(bbox_wgs84)
     scale_m = select_gee_ws1_scale_m(area_km2)
     region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
     composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
-        region, sensor, s_iso, e_iso, max_cloud_pct=max_cloud_pct
+        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct
     )
     if sensor_norm == "sentinel-1-rtc":
         raise ValueError("Spektralni optični indeksi zahtevajo optični senzor (Sentinel-2, Landsat ali MODIS).")
@@ -1741,7 +1777,7 @@ def gee_compute_spectral_index_map(
     n_scenes = int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
     if n_scenes <= 0:
         raise ValueError(
-            f"Za izbrano obdobje ({s_iso} → {e_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
+            f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
         )
 
     idx_img = gee_compute_index(composite, idx_code).clip(region)
@@ -1839,7 +1875,8 @@ def gee_compute_spectral_index_map(
         "scale_m": int(scale_m),
         "area_km2": round(float(area_km2), 1),
         "start_date": s_iso,
-        "end_date": e_iso,
+        "end_date": e_disp_iso,
+        "window_expanded": window_expanded,
         "sensor": sensor_norm,
         "vmin": vmin,
         "vmax": vmax,

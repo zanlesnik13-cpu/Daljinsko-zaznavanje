@@ -344,26 +344,24 @@ st.markdown(
     """<style>
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 :root {
-    /* Architectural Cartographic Surface & Ink Tokens */
     --bg-page: #F5F6F8;
     --bg-surface: #FFFFFF;
     --bg-subtle: #ECEFF3;
     --border-hairline: #DDE2E8;
     --text-primary: #111827;
     --text-muted: #4B5563;
-    --accent: #0F4C81;
-    --accent-hover: #0B3A63;
-    --accent-soft: #EBF2F8;
-    /* Semantic Data-Status Colors (strictly non-decorative) */
+    --accent: #2563EB;
+    --accent-hover: #1E40AF;
+    --accent-soft: #E0EEFF;
+    --accent-text: #1D4ED8;
+    --nav-active-bg: #1E3A5F;
     --status-ok: #15803D;
     --status-warn: #B45309;
     --status-err: #B91C1C;
-    /* Strict 3-Size Body Typographic Scale + Masthead Wordmark */
     --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --text-heading: 1.25rem;
     --text-body: 0.9375rem;
     --text-sm: 0.8125rem;
-    /* Legacy token aliases preserved for inline HTML compatibility */
     --geo-teal: var(--accent);
     --geo-teal-dark: var(--accent-hover);
     --geo-teal-soft: var(--accent-soft);
@@ -373,7 +371,7 @@ st.markdown(
     --geo-surface: var(--bg-surface);
     --geo-surface-alt: var(--bg-subtle);
     --geo-bg: var(--bg-page);
-    --geo-radius: 6px;
+    --geo-radius: 8px;
 }
 html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], section.main, [data-testid="stChatMessageContainer"] {
     overflow-anchor: none !important;
@@ -381,397 +379,81 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], section.
     color: var(--text-primary);
     background-color: var(--bg-page);
 }
-[data-testid="stAppViewContainer"] {
-    background-color: var(--bg-page);
-}
-.block-container {
-    padding-top: 2.4rem !important;
-    padding-bottom: 2.25rem !important;
-    max-width: 1440px;
-}
-/* Body & Heading Typographic Hierarchy */
-[data-testid="stMain"] p,
-[data-testid="stMain"] li,
-[data-testid="stMain"] label {
-    font-size: var(--text-body);
-    line-height: 1.55;
-}
-[data-testid="stMain"] p {
-    max-width: 68ch;
-}
-[data-testid="stMain"] h2 {
-    font-size: var(--text-heading) !important;
-    font-weight: 600 !important;
-    letter-spacing: -0.02em !important;
-    color: var(--text-primary) !important;
-    margin-top: 1.1rem !important;
-    margin-bottom: 0.45rem !important;
-}
-[data-testid="stMain"] h3,
-[data-testid="stMain"] h4 {
-    font-size: var(--text-body) !important;
-    font-weight: 600 !important;
-    letter-spacing: -0.01em !important;
-    color: var(--text-primary) !important;
-    margin-top: 0.75rem !important;
-    margin-bottom: 0.35rem !important;
-}
-[data-testid="stCaptionContainer"] p,
-.stCaption p {
-    font-size: var(--text-sm) !important;
-    color: var(--text-muted) !important;
-    line-height: 1.45 !important;
-    max-width: 72ch;
-}
-/* Tabular numerals for precision readouts, metrics, and tables */
-table,
-[data-testid="stDataFrame"],
-[data-testid="stMetricValue"],
-.geo-meta-bar,
-.sb-status-val,
-.coord-box {
-    font-variant-numeric: tabular-nums;
-}
-/* Single-line Architectural Masthead (no hero box, no decorative pill chips) */
-.geo-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    flex-wrap: wrap;
-    gap: 0.55rem 1.5rem;
-    background: transparent;
-    border-bottom: 1px solid var(--border-hairline);
-    padding: 0.15rem 0 0.85rem 0;
-    margin-bottom: 0.9rem;
-}
-.geo-header-left {
-    min-width: 240px;
-    flex: 1 1 auto;
-}
-.geo-header-title {
-    font-family: var(--font-sans) !important;
-    font-size: 1.75rem !important;
-    font-weight: 700 !important;
-    color: var(--text-primary) !important;
-    letter-spacing: -0.03em !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    line-height: 1.15 !important;
-}
-.geo-header-sub {
-    font-size: var(--text-sm);
-    font-weight: 400;
-    color: var(--text-muted);
-    margin: 0.25rem 0 0 0;
-    line-height: 1.35;
-}
-.geo-meta-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.2rem 0;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    color: var(--text-muted);
-    line-height: 1.3;
-    padding-bottom: 0.12rem;
-}
-.geo-meta-item {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 0.3rem;
-    padding: 0 0.72rem;
-    border-left: 1px solid var(--border-hairline);
-    white-space: nowrap;
-}
-.geo-meta-item:first-child {
-    border-left: none;
-    padding-left: 0;
-}
-.geo-meta-item:last-child {
-    padding-right: 0;
-}
-.geo-meta-strong {
-    color: var(--text-primary);
-    font-weight: 600;
-}
-.geo-meta-accent {
-    color: var(--accent);
-    font-weight: 600;
-}
-/* Inline RAM status indicator in Sidebar (semantic only) */
-.ram-pill {
-    font-size: var(--text-sm);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    border-radius: var(--geo-radius);
-    padding: 0.42rem 0.65rem;
-    margin: 0.4rem 0 0.5rem 0;
-    line-height: 1.38;
-}
-.ram-pill-ok {
-    color: var(--status-ok);
-    background-color: #F0FDF4;
-    border: 1px solid #BBF7D0;
-}
-.ram-pill-warn {
-    color: var(--status-warn);
-    background-color: #FFFBEB;
-    border: 1px solid #FDE68A;
-}
-.ram-pill-err {
-    color: var(--status-err);
-    background-color: #FEF2F2;
-    border: 1px solid #FECACA;
-}
-/* Precision Geodetic Coordinate Readout (tabular-nums, no 3rd font) */
-.coord-box {
-    font-family: var(--font-sans);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    color: var(--text-primary);
-    background-color: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    border-left: 3px solid var(--accent);
-    border-radius: var(--geo-radius);
-    padding: 0.5rem 0.7rem;
-    margin: 0.35rem 0 0.5rem 0;
-}
-.coord-box strong {
-    color: var(--accent);
-    font-weight: 600;
-}
-/* Clean Structural Framing — Eliminate Nested Card-in-Card Cages */
-div[data-testid="stVerticalBlockBorderWrapper"] {
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border-hairline) !important;
-    border-radius: var(--geo-radius) !important;
-    box-shadow: none !important;
-}
-div[data-testid="stExpander"] {
-    border: 1px solid var(--border-hairline) !important;
-    border-radius: var(--geo-radius) !important;
-    background-color: var(--bg-surface) !important;
-    box-shadow: none !important;
-}
-div[data-testid="stExpander"] div[data-testid="stVerticalBlockBorderWrapper"] {
-    border: none !important;
-    background-color: transparent !important;
-    padding: 0 !important;
-    box-shadow: none !important;
-}
-div[data-testid="stExpander"] summary {
-    font-size: var(--text-body) !important;
-    font-weight: 600 !important;
-    color: var(--text-primary) !important;
-}
+[data-testid="stAppViewContainer"] { background-color: var(--bg-page); }
+.block-container { padding-top: 2.3rem !important; padding-bottom: 2.25rem !important; max-width: 1440px; }
+[data-testid="stMain"] p, [data-testid="stMain"] li, [data-testid="stMain"] label { font-size: var(--text-body); line-height: 1.55; }
+[data-testid="stMain"] p { max-width: 68ch; }
+[data-testid="stMain"] h2 { font-size: var(--text-heading) !important; font-weight: 600 !important; letter-spacing: -0.02em !important; color: var(--text-primary) !important; margin-top: 1.1rem !important; margin-bottom: 0.45rem !important; }
+[data-testid="stMain"] h3, [data-testid="stMain"] h4 { font-size: var(--text-body) !important; font-weight: 600 !important; letter-spacing: -0.01em !important; color: var(--text-primary) !important; margin-top: 0.75rem !important; margin-bottom: 0.35rem !important; }
+[data-testid="stCaptionContainer"] p, .stCaption p { font-size: var(--text-sm) !important; color: var(--text-muted) !important; line-height: 1.45 !important; max-width: 72ch; }
+table, [data-testid="stDataFrame"], [data-testid="stMetricValue"], .geo-meta-bar, .sb-status-val, .coord-box { font-variant-numeric: tabular-nums; }
+/* Single-line Architectural Masthead */
+.geo-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 0.55rem 1.5rem; background: transparent; border-bottom: 1px solid var(--border-hairline); padding: 0.15rem 0 0.85rem 0; margin-bottom: 0.85rem; }
+.geo-header-left { min-width: 240px; flex: 1 1 auto; }
+.geo-header-title { font-family: var(--font-sans) !important; font-size: 1.75rem !important; font-weight: 700 !important; color: var(--text-primary) !important; letter-spacing: -0.03em !important; margin: 0 !important; padding: 0 !important; line-height: 1.15 !important; }
+.geo-header-sub { font-size: var(--text-sm); font-weight: 400; color: var(--text-muted); margin: 0.25rem 0 0 0; line-height: 1.35; }
+.geo-meta-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0; font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); line-height: 1.3; padding-bottom: 0.12rem; }
+.geo-meta-item { display: inline-flex; align-items: baseline; gap: 0.3rem; padding: 0 0.72rem; border-left: 1px solid var(--border-hairline); white-space: nowrap; }
+.geo-meta-item:first-child { border-left: none; padding-left: 0; }
+.geo-meta-item:last-child { padding-right: 0; }
+.geo-meta-strong { color: var(--text-primary); font-weight: 600; }
+.geo-meta-accent { color: var(--accent-text); font-weight: 600; }
+/* Top 5-Workspace Segmented Navigation Bar */
+.st-key-top_workspace_nav { margin-bottom: 0.35rem; }
+.st-key-top_workspace_nav [data-testid="stButtonGroup"] { background-color: #EEF2F6; border: 1px solid #DDE3EA; border-radius: 10px; padding: 4px 5px; display: inline-flex; width: 100%; }
+.st-key-top_workspace_nav [data-testid="stButtonGroup"] > div { flex-wrap: wrap !important; gap: 4px !important; width: 100%; }
+.st-key-top_workspace_nav [data-testid="stBaseButton-pills"], .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_control"] { background-color: transparent !important; border: 1px solid transparent !important; color: #475569 !important; font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 500 !important; border-radius: 7px !important; padding: 0.44rem 0.95rem !important; min-height: 2.4rem !important; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important; }
+.st-key-top_workspace_nav [data-testid="stBaseButton-pills"]:hover, .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_control"]:hover { background-color: #E2E8F0 !important; color: #0F172A !important; border-color: transparent !important; }
+.st-key-top_workspace_nav [data-testid="stBaseButton-pillsActive"], .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_controlActive"] { background-color: var(--nav-active-bg) !important; border: 1px solid var(--nav-active-bg) !important; color: #FFFFFF !important; font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 600 !important; border-radius: 7px !important; padding: 0.44rem 0.95rem !important; min-height: 2.4rem !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16) !important; }
+.st-key-top_workspace_nav [data-testid="stBaseButton-pillsActive"] p, .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_controlActive"] p { color: #FFFFFF !important; font-weight: 600 !important; }
+/* Filter & Mode Pills Across Entire App (Unmistakable Active State) */
+[data-testid="stButtonGroup"] > div { flex-wrap: wrap !important; }
+[data-testid="stBaseButton-pills"], [data-testid="stBaseButton-segmented_control"] { font-family: var(--font-sans) !important; font-size: var(--text-sm) !important; font-weight: 500 !important; border-radius: 7px !important; border: 1px solid #CBD5E1 !important; background-color: #FFFFFF !important; color: #334155 !important; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important; }
+[data-testid="stBaseButton-pills"]:hover, [data-testid="stBaseButton-segmented_control"]:hover { border-color: #94A3B8 !important; background-color: #F8FAFC !important; color: #0F172A !important; }
+[data-testid="stBaseButton-pillsActive"], [data-testid="stBaseButton-segmented_controlActive"] { font-family: var(--font-sans) !important; font-size: var(--text-sm) !important; font-weight: 600 !important; border-radius: 7px !important; border: 1.5px solid #2563EB !important; background-color: #E0EEFF !important; color: #1D4ED8 !important; }
+[data-testid="stBaseButton-pillsActive"] p, [data-testid="stBaseButton-segmented_controlActive"] p { color: #1D4ED8 !important; font-weight: 600 !important; }
+/* Semantic RAM Status Indicator */
+.ram-pill { font-size: var(--text-sm); font-weight: 500; font-variant-numeric: tabular-nums; border-radius: var(--geo-radius); padding: 0.42rem 0.65rem; margin: 0.4rem 0 0.5rem 0; line-height: 1.38; }
+.ram-pill-ok { color: var(--status-ok); background-color: #F0FDF4; border: 1px solid #BBF7D0; }
+.ram-pill-warn { color: var(--status-warn); background-color: #FFFBEB; border: 1px solid #FDE68A; }
+.ram-pill-err { color: var(--status-err); background-color: #FEF2F2; border: 1px solid #FECACA; }
+/* Geodetic Coordinate Readout */
+.coord-box { font-family: var(--font-sans); font-size: var(--text-sm); line-height: 1.5; color: var(--text-primary); background-color: var(--bg-subtle); border: 1px solid var(--border-hairline); border-left: 3px solid var(--accent); border-radius: var(--geo-radius); padding: 0.5rem 0.7rem; margin: 0.35rem 0 0.5rem 0; }
+.coord-box strong { color: var(--accent-text); font-weight: 600; }
+/* Structural Framing — Zero Nested Card Cages */
+div[data-testid="stVerticalBlockBorderWrapper"] { background-color: var(--bg-surface); border: 1px solid var(--border-hairline) !important; border-radius: var(--geo-radius) !important; box-shadow: none !important; }
+div[data-testid="stExpander"] { border: 1px solid var(--border-hairline) !important; border-radius: var(--geo-radius) !important; background-color: var(--bg-surface) !important; box-shadow: none !important; }
+div[data-testid="stExpander"] div[data-testid="stVerticalBlockBorderWrapper"] { border: none !important; background-color: transparent !important; padding: 0 !important; box-shadow: none !important; }
+div[data-testid="stExpander"] summary { font-size: var(--text-body) !important; font-weight: 600 !important; color: var(--text-primary) !important; }
 /* Precision KPI Metrics */
-div[data-testid="stMetric"] {
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--geo-radius);
-    padding: 0.65rem 0.9rem;
-    box-shadow: none;
-}
-div[data-testid="stMetric"] label {
-    color: var(--text-muted);
-    font-size: var(--text-sm) !important;
-    font-weight: 500 !important;
-}
-div[data-testid="stMetric"] [data-testid="stMetricValue"] {
-    color: var(--text-primary);
-    font-family: var(--font-sans) !important;
-    font-variant-numeric: tabular-nums;
-    font-size: var(--text-heading) !important;
-    font-weight: 600 !important;
-    letter-spacing: -0.02em;
-}
-/* Sidebar Surface & Clean Sentence-Case Headings */
-section[data-testid="stSidebar"] {
-    background-color: var(--bg-subtle);
-    border-right: 1px solid var(--border-hairline);
-}
-section[data-testid="stSidebar"] .block-container {
-    padding-top: 1.1rem !important;
-}
-section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3 {
-    color: var(--text-primary);
-    font-size: var(--text-body);
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    margin-bottom: 0.3rem;
-}
-/* Controls & Buttons — Crisp Architectural Hover & One Primary CTA Hierarchy */
-.stButton > button,
-.stDownloadButton > button {
-    min-height: 2.55rem;
-    font-family: var(--font-sans);
-    font-size: var(--text-body);
-    font-weight: 500;
-    border-radius: var(--geo-radius);
-    border: 1px solid var(--border-hairline);
-    background-color: var(--bg-surface);
-    color: var(--text-primary);
-    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.stButton > button:hover {
-    background-color: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent);
-}
-.stButton > button[kind="primary"] {
-    background-color: var(--accent);
-    border-color: var(--accent);
-    color: #FFFFFF;
-    font-weight: 600;
-}
-.stButton > button[kind="primary"]:hover {
-    background-color: var(--accent-hover);
-    border-color: var(--accent-hover);
-    color: #FFFFFF;
-}
-.stDownloadButton > button {
-    background-color: var(--bg-surface);
-    color: var(--accent);
-    border-color: var(--border-hairline);
-    font-weight: 500;
-}
-.stDownloadButton > button:hover {
-    background-color: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent-hover);
-}
-/* Connected Architectural Pills & Segmented Controls */
-[data-testid="stButtonGroup"] > div {
-    flex-wrap: wrap !important;
-}
-[data-testid="stButtonGroup"] button {
-    font-family: var(--font-sans) !important;
-    font-size: var(--text-sm) !important;
-    font-weight: 500 !important;
-    border-radius: var(--geo-radius) !important;
-    border: 1px solid var(--border-hairline) !important;
-    background-color: var(--bg-surface) !important;
-    color: var(--text-muted) !important;
-    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
-}
-[data-testid="stButtonGroup"] button:hover {
-    border-color: var(--accent) !important;
-    color: var(--accent) !important;
-    background-color: var(--accent-soft) !important;
-}
-[data-testid="stButtonGroup"] button[aria-pressed="true"],
-[data-testid="stButtonGroup"] button[kind="pillsActive"],
-[data-testid="stButtonGroup"] button[kind="segmented_controlActive"] {
-    background-color: var(--accent-soft) !important;
-    border-color: var(--accent) !important;
-    color: var(--accent) !important;
-    font-weight: 600 !important;
-}
-/* Clean Architectural Tabs */
-button[data-baseweb="tab"] {
-    font-family: var(--font-sans) !important;
-    font-size: var(--text-body) !important;
-    font-weight: 500 !important;
-    color: var(--text-muted) !important;
-    min-height: 2.5rem;
-    padding: 0.45rem 0.95rem;
-    transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-button[data-baseweb="tab"][aria-selected="true"] {
-    color: var(--accent) !important;
-    font-weight: 600 !important;
-}
-/* Sidebar Active Context Panel (sentence case, tabular-nums, flat surface) */
-.sb-status-card {
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--geo-radius);
-    padding: 0.7rem 0.85rem;
-    margin: 0.35rem 0 0.6rem 0;
-}
-.sb-status-title {
-    font-size: var(--text-sm);
-    font-weight: 600;
-    text-transform: none;
-    letter-spacing: -0.01em;
-    color: var(--text-primary);
-    margin-bottom: 0.45rem;
-    padding-bottom: 0.35rem;
-    border-bottom: 1px solid var(--border-hairline);
-}
-.sb-status-grid {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.28rem 0.65rem;
-    align-items: baseline;
-    font-size: var(--text-sm);
-    line-height: 1.4;
-}
-.sb-status-key {
-    color: var(--text-muted);
-    font-weight: 400;
-    white-space: nowrap;
-}
-.sb-status-val {
-    color: var(--text-primary);
-    font-family: var(--font-sans);
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    text-align: right;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.sb-env-badge {
-    display: inline-block;
-    margin-top: 0.5rem;
-    padding: 0.18rem 0.5rem;
-    border-radius: 4px;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    background-color: var(--bg-subtle);
-    color: var(--text-muted);
-    border: 1px solid var(--border-hairline);
-}
-.sb-env-badge-hi {
-    background-color: var(--accent-soft);
-    color: var(--accent);
-    border-color: rgba(15, 76, 129, 0.28);
-}
-/* Tablet / Mobile Responsive Polish */
-@media (max-width: 768px) {
-    .block-container {
-        padding-top: 1.5rem !important;
-        padding-left: 0.85rem !important;
-        padding-right: 0.85rem !important;
-    }
-    .geo-header-title {
-        font-size: 1.45rem !important;
-    }
-    .geo-meta-item {
-        padding: 0 0.5rem;
-    }
-}
-/* Accessibility: Reduced Motion */
-@media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-        transition: none !important;
-        animation: none !important;
-    }
-}
-/* Prevent virtual keyboard cursor in select dropdowns on tablets */
-[data-baseweb="select"] input {
-    caret-color: transparent !important;
-    cursor: pointer !important;
-}
+div[data-testid="stMetric"] { background-color: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--geo-radius); padding: 0.65rem 0.9rem; box-shadow: none; }
+div[data-testid="stMetric"] label { color: var(--text-muted); font-size: var(--text-sm) !important; font-weight: 500 !important; }
+div[data-testid="stMetric"] [data-testid="stMetricValue"] { color: var(--text-primary); font-family: var(--font-sans) !important; font-variant-numeric: tabular-nums; font-size: var(--text-heading) !important; font-weight: 600 !important; letter-spacing: -0.02em; }
+/* Sidebar */
+section[data-testid="stSidebar"] { background-color: var(--bg-subtle); border-right: 1px solid var(--border-hairline); }
+section[data-testid="stSidebar"] .block-container { padding-top: 1.1rem !important; }
+section[data-testid="stSidebar"] h2, section[data-testid="stSidebar"] h3 { color: var(--text-primary); font-size: var(--text-body); font-weight: 600; letter-spacing: -0.01em; margin-bottom: 0.3rem; }
+/* Buttons: Calm Utility Secondary & Modern Steel-Cobalt Primary */
+.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button { min-height: 2.5rem; font-family: var(--font-sans); font-size: var(--text-body); font-weight: 500; border-radius: 8px; border: 1px solid #CBD5E1; background-color: #F1F5F9; color: #0F172A; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+.stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover { background-color: #E2E8F0; border-color: #94A3B8; color: #0F172A; }
+.stButton > button[kind="primary"], [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] { background-color: #2563EB !important; border-color: #2563EB !important; color: #FFFFFF !important; font-weight: 600 !important; }
+.stButton > button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover { background-color: #1E40AF !important; border-color: #1E40AF !important; color: #FFFFFF !important; }
+.stDownloadButton > button { background-color: #FFFFFF; color: #1D4ED8; border-color: #CBD5E1; font-weight: 500; }
+.stDownloadButton > button:hover { background-color: #E0EEFF; border-color: #2563EB; color: #1E40AF; }
+/* Subtabs */
+button[data-baseweb="tab"] { font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 500 !important; color: #475569 !important; min-height: 2.5rem; padding: 0.45rem 0.95rem; transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+button[data-baseweb="tab"][aria-selected="true"] { color: #1D4ED8 !important; font-weight: 600 !important; }
+/* Sidebar Active Context Panel */
+.sb-status-card { background-color: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--geo-radius); padding: 0.7rem 0.85rem; margin: 0.35rem 0 0.6rem 0; }
+.sb-status-title { font-size: var(--text-sm); font-weight: 600; text-transform: none; letter-spacing: -0.01em; color: var(--text-primary); margin-bottom: 0.45rem; padding-bottom: 0.35rem; border-bottom: 1px solid var(--border-hairline); }
+.sb-status-grid { display: grid; grid-template-columns: auto 1fr; gap: 0.28rem 0.65rem; align-items: baseline; font-size: var(--text-sm); line-height: 1.4; }
+.sb-status-key { color: var(--text-muted); font-weight: 400; white-space: nowrap; }
+.sb-status-val { color: var(--text-primary); font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-env-badge { display: inline-block; margin-top: 0.5rem; padding: 0.18rem 0.5rem; border-radius: 4px; font-size: var(--text-sm); font-weight: 500; background-color: var(--bg-subtle); color: var(--text-muted); border: 1px solid var(--border-hairline); }
+.sb-env-badge-hi { background-color: var(--accent-soft); color: var(--accent-text); border-color: rgba(37, 99, 235, 0.30); }
+@media (max-width: 768px) { .block-container { padding-top: 1.5rem !important; padding-left: 0.85rem !important; padding-right: 0.85rem !important; } .geo-header-title { font-size: 1.45rem !important; } .geo-meta-item { padding: 0 0.5rem; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+[data-baseweb="select"] input { caret-color: transparent !important; cursor: pointer !important; }
 </style>""",
     unsafe_allow_html=True,
 )
@@ -4722,7 +4404,6 @@ def _render_ws1_gee_composite_panel(
     key_prefix: str,
 ) -> None:
     """Render seamless GEE median composite XYZ tile workflow for large AOIs in Workspace 1."""
-    st.success(t("ws1_gee_auto_badge", lang=lang))
     is_sar = sensor == SENSOR_S1
     vis_opts = ["VV", "VH", "SAR_RGB"] if is_sar else ["RGB", "NIR", "SWIR"]
     vis_labels = {
@@ -4809,7 +4490,6 @@ def _render_ws1_gee_index_panel(
     lang: str,
 ) -> None:
     """Render seamless GEE server-side spectral index XYZ tile + exact statistics for large AOIs."""
-    st.success(t("ws1_gee_auto_badge", lang=lang))
     if sensor == SENSOR_S1:
         st.info(
             "Optični spektralni indeksi zahtevajo optični senzor (Sentinel-2 ali Landsat). Za SAR uporabite zavihek Posnetek."
@@ -5028,7 +4708,7 @@ def _render_interactive_aoi_section(
                 with c_go:
                     place_search_clicked = st.form_submit_button(
                         t("btn_place_search_short"),
-                        type="primary",
+                        type="secondary",
                         width="stretch",
                     )
 
@@ -5055,7 +4735,7 @@ def _render_interactive_aoi_section(
                 with c_btn:
                     d96_jump_clicked = st.form_submit_button(
                         t("btn_jump_coords"),
-                        type="primary",
+                        type="secondary",
                         width="stretch",
                     )
 
@@ -5085,7 +4765,7 @@ def _render_interactive_aoi_section(
                 with c_btn:
                     wgs_jump_clicked = st.form_submit_button(
                         t("btn_jump_coords"),
-                        type="primary",
+                        type="secondary",
                         width="stretch",
                     )
 
@@ -11711,7 +11391,7 @@ def main() -> None:
         _sync_logged_in_profile_prefs()
 
         today = date.today()
-        _clamp_session_date("sidebar_start_date", today - timedelta(days=30), HISTORICAL_MIN_DATE, today)
+        _clamp_session_date("sidebar_start_date", today - timedelta(days=90), HISTORICAL_MIN_DATE, today)
         _clamp_session_date("sidebar_end_date", today, HISTORICAL_MIN_DATE, today)
         col_d1, col_d2 = st.columns(2)
         with col_d1:
