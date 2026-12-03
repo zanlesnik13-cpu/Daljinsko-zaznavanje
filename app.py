@@ -987,20 +987,20 @@ def _render_index_info_card(
     elif meta.get("landsat_only") and active_sensor not in (SENSOR_LANDSAT, SENSOR_MODIS_LST):
         sensor_note = f'<div style="margin-top:5px;font-size:12px;color:#B45309;">{t("idx_ls_only_badge", lang=lang)}</div>'
 
-    st.markdown(
-        f"""<div style="background:#F8FAFC;border:1px solid rgba(15,23,42,0.08);border-left:3px solid #0F766E;
-        border-radius:10px;padding:10px 14px;margin:6px 0 10px 0;">
-          <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;">
-            <span style="font-size:14px;font-weight:700;color:#0F172A;">{meta['code']} — {name}</span>
-            <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
-              background:#E2E8F0;color:#0F172A;padding:2px 8px;border-radius:999px;">{f_lbl}: {formula}</span>
-          </div>
-          <div style="font-size:13px;color:#334155;margin-top:4px;line-height:1.45;">{desc}</div>
-          <div style="font-size:12px;color:#64748B;margin-top:4px;"><b>{i_lbl}:</b> {interp}</div>
-          {sensor_note}
-        </div>""",
-        unsafe_allow_html=True,
+    card_html = (
+        '<div style="background:#F8FAFC;border:1px solid rgba(15,23,42,0.08);border-left:3px solid #0F766E;'
+        'border-radius:10px;padding:10px 14px;margin:6px 0 10px 0;">'
+        '<div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;">'
+        f'<span style="font-size:14px;font-weight:700;color:#0F172A;">{meta["code"]} — {name}</span>'
+        '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;'
+        f'background:#E2E8F0;color:#0F172A;padding:2px 8px;border-radius:999px;">{f_lbl}: {formula}</span>'
+        '</div>'
+        f'<div style="font-size:13px;color:#334155;margin-top:4px;line-height:1.45;">{desc}</div>'
+        f'<div style="font-size:12px;color:#64748B;margin-top:4px;"><b>{i_lbl}:</b> {interp}</div>'
+        f'{sensor_note}'
+        '</div>'
     )
+    st.markdown(card_html, unsafe_allow_html=True)
 
 
 def _render_all_indices_guide_expander(lang: str) -> None:
@@ -4411,17 +4411,20 @@ def _is_gee_engine_active() -> bool:
     return bool(is_gee_ready() and st.session_state.get("processing_engine", "pc") == "gee")
 
 
-def _sync_ws1_radius() -> None:
-    val = st.session_state.get("ws1_map_radius_slider")
+def _sync_ws1_radius(source_key: str = "ws1_map_radius_slider") -> None:
+    val = st.session_state.get(source_key)
     if val is not None:
         cur_sensor = str(st.session_state.get("selected_sensor", SENSOR_S2))
         cur_res = float(st.session_state.get("selected_resolution", SENSOR_META.get(cur_sensor, {}).get("default_res", 10)))
         max_r = 1_500_000 if _is_gee_engine_active() else int(get_dynamic_aoi_limits(cur_sensor, cur_res)["max_radius_m"])
-        st.session_state["map_radius_m"] = min(int(val), max_r)
+        clamped = max(500, min(int(val), max_r))
+        st.session_state["map_radius_m"] = clamped
+        st.session_state["ws1_map_radius_slider"] = clamped
+        st.session_state["ws2_aoi_map_radius_slider"] = clamped
 
 
-def _sync_ws1_aoi_mode() -> None:
-    val = st.session_state.get("ws1_aoi_mode_ctrl")
+def _sync_ws1_aoi_mode(source_key: str = "ws1_aoi_mode_ctrl") -> None:
+    val = st.session_state.get(source_key)
     if val in WS1_AOI_MODE_KEYS:
         st.session_state["sidebar_aoi_mode"] = val
 
@@ -4431,11 +4434,12 @@ def _apply_slovenia_preset_ws1(preset_name: str) -> None:
     if spec is None:
         return
     max_r = int(get_ram_limits()["max_radius_m"])
-    clamped_r = min(int(spec["radius_m"]), max_r)
+    clamped_r = max(500, min(int(spec["radius_m"]), max_r))
     st.session_state["map_lat"] = float(spec["lat"])
     st.session_state["map_lon"] = float(spec["lon"])
     st.session_state["map_radius_m"] = clamped_r
     st.session_state["ws1_map_radius_slider"] = clamped_r
+    st.session_state["ws2_aoi_map_radius_slider"] = clamped_r
     st.session_state["active_location_label"] = preset_name
     st.session_state["map_zoom"] = 12
     st.session_state["live_map_zoom"] = 12
@@ -4453,8 +4457,13 @@ def _render_interactive_aoi_section(
     bbox_4326: list[float] | None,
     aoi_polygon_4326: dict[str, Any] | None,
     lang: str,
+    key_prefix: str = "main",
+    show_sensor_row: bool = True,
+    show_continental_presets: bool = True,
 ) -> None:
-    """Izriše enotno vrstico (Senzor | Podlaga | Kraj / D96/TM / WGS84 | Način AOI) in 600 px zemljevid AOI."""
+    """Izriše enotno vrstico (Senzor | Podlaga | Kraj / D96/TM / WGS84 | Način AOI) in 470 px zemljevid AOI."""
+    kp = str(key_prefix or "main").strip()
+    ws_kp = "ws1" if kp == "main" else kp
     prev_basemap = str(st.session_state.get("map_basemap", "satellite"))
     if prev_basemap not in BASEMAP_KEYS:
         prev_basemap = "satellite"
@@ -4470,24 +4479,33 @@ def _render_interactive_aoi_section(
 
     with st.container(border=True):
         # Vrstica 1: Satelitski senzor + Podlaga zemljevida (dotiku prijazni gumbi brez tipkovnice)
-        col_sensor, col_bm = st.columns([1.35, 1.0], vertical_alignment="bottom")
-        with col_sensor:
-            _touch_selector(
-                t("sensor_select_label"),
-                options=SENSOR_KEYS,
-                default=str(st.session_state.get("selected_sensor", SENSOR_S2)),
-                format_func=lambda s, _lang=lang: t(SENSOR_META[s]["pill_key"], lang=_lang),
-                key="main_bar_sensor_select",
-                on_change=_sync_sensor_state,
-                args=("main_bar_sensor_select",),
-            )
-        with col_bm:
+        if show_sensor_row:
+            col_sensor, col_bm = st.columns([1.35, 1.0], vertical_alignment="bottom")
+            with col_sensor:
+                _touch_selector(
+                    t("sensor_select_label"),
+                    options=SENSOR_KEYS,
+                    default=str(st.session_state.get("selected_sensor", SENSOR_S2)),
+                    format_func=lambda s, _lang=lang: t(SENSOR_META[s]["pill_key"], lang=_lang),
+                    key=f"{kp}_bar_sensor_select",
+                    on_change=_sync_sensor_state,
+                    args=(f"{kp}_bar_sensor_select",),
+                )
+            with col_bm:
+                selected_basemap = _touch_selector(
+                    t("basemap_selector_label"),
+                    options=BASEMAP_KEYS,
+                    default=prev_basemap,
+                    format_func=lambda k, _lang=lang: t(BASEMAP_SPECS[k]["short_label_key"], lang=_lang),
+                    key=f"{kp}_map_basemap_ctrl",
+                )
+        else:
             selected_basemap = _touch_selector(
                 t("basemap_selector_label"),
                 options=BASEMAP_KEYS,
                 default=prev_basemap,
                 format_func=lambda k, _lang=lang: t(BASEMAP_SPECS[k]["short_label_key"], lang=_lang),
-                key="main_map_basemap_ctrl",
+                key=f"{kp}_map_basemap_ctrl",
             )
 
         # Vrstica 2: Preklopnik načina iskanja (Kraj / D96/TM / WGS84) + obrazec za takojšen skok
@@ -4496,7 +4514,7 @@ def _render_interactive_aoi_section(
             options=LOC_MODE_KEYS,
             default=str(st.session_state.get("loc_search_mode", "place")),
             format_func=lambda k, _lang=lang: t(LOC_MODE_I18N[k], lang=_lang),
-            key="main_loc_search_mode_ctrl",
+            key=f"{kp}_loc_search_mode_ctrl",
             label_visibility="collapsed",
         )
         st.session_state["loc_search_mode"] = loc_mode
@@ -4504,7 +4522,7 @@ def _render_interactive_aoi_section(
         center_sig = f"{round(center_lat, 5)}_{round(center_lon, 5)}"
 
         if loc_mode == "place":
-            with st.form("main_place_search_form", border=False):
+            with st.form(f"{kp}_place_search_form", border=False):
                 c_in, c_go = st.columns([3.4, 1.0], vertical_alignment="bottom")
                 with c_in:
                     place_query = st.text_input(
@@ -4512,7 +4530,7 @@ def _render_interactive_aoi_section(
                         value="",
                         placeholder=t("place_search_placeholder_smart"),
                         label_visibility="collapsed",
-                        key="main_place_search_input",
+                        key=f"{kp}_place_search_input",
                     )
                 with c_go:
                     place_search_clicked = st.form_submit_button(
@@ -4523,7 +4541,7 @@ def _render_interactive_aoi_section(
 
         elif loc_mode == "d96":
             e_cur, n_cur = transform_coords(center_lon, center_lat, EPSG_WGS84, EPSG_D96TM)
-            with st.form("main_d96_jump_form", border=False):
+            with st.form(f"{kp}_d96_jump_form", border=False):
                 c_e, c_n, c_btn = st.columns([1.2, 1.2, 1.15], vertical_alignment="bottom")
                 with c_e:
                     e_jump = st.number_input(
@@ -4531,7 +4549,7 @@ def _render_interactive_aoi_section(
                         value=round(float(e_cur), 1),
                         step=100.0,
                         format="%.1f",
-                        key=f"main_d96_e_{center_sig}",
+                        key=f"{kp}_d96_e_{center_sig}",
                     )
                 with c_n:
                     n_jump = st.number_input(
@@ -4539,7 +4557,7 @@ def _render_interactive_aoi_section(
                         value=round(float(n_cur), 1),
                         step=100.0,
                         format="%.1f",
-                        key=f"main_d96_n_{center_sig}",
+                        key=f"{kp}_d96_n_{center_sig}",
                     )
                 with c_btn:
                     d96_jump_clicked = st.form_submit_button(
@@ -4549,7 +4567,7 @@ def _render_interactive_aoi_section(
                     )
 
         else:
-            with st.form("main_wgs84_jump_form", border=False):
+            with st.form(f"{kp}_wgs84_jump_form", border=False):
                 c_lat, c_lon, c_btn = st.columns([1.2, 1.2, 1.15], vertical_alignment="bottom")
                 with c_lat:
                     lat_jump = st.number_input(
@@ -4559,7 +4577,7 @@ def _render_interactive_aoi_section(
                         value=round(float(center_lat), 6),
                         step=0.005,
                         format="%.6f",
-                        key=f"main_wgs84_lat_{center_sig}",
+                        key=f"{kp}_wgs84_lat_{center_sig}",
                     )
                 with c_lon:
                     lon_jump = st.number_input(
@@ -4569,7 +4587,7 @@ def _render_interactive_aoi_section(
                         value=round(float(center_lon), 6),
                         step=0.005,
                         format="%.6f",
-                        key=f"main_wgs84_lon_{center_sig}",
+                        key=f"{kp}_wgs84_lon_{center_sig}",
                     )
                 with c_btn:
                     wgs_jump_clicked = st.form_submit_button(
@@ -4579,16 +4597,19 @@ def _render_interactive_aoi_section(
                     )
 
         # Vrstica 3: Kompakten nadzor AOI (Klik+radij / Risanje / Prednastavitve SLO / GeoJSON)
+        aoi_mode_widget_key = f"{ws_kp}_aoi_mode_ctrl"
+        rad_slider_key = f"{ws_kp}_map_radius_slider"
         c_aoi_mode, c_aoi_ctrl = st.columns([1.45, 1.25], vertical_alignment="bottom")
         with c_aoi_mode:
-            st.session_state["ws1_aoi_mode_ctrl"] = aoi_mode_key
+            st.session_state[aoi_mode_widget_key] = aoi_mode_key
             _touch_selector(
                 t("ws1_aoi_mode_label"),
                 options=WS1_AOI_MODE_KEYS,
                 default=aoi_mode_key,
                 format_func=lambda k, _lang=lang: t(WS1_AOI_MODE_I18N[k], lang=_lang),
-                key="ws1_aoi_mode_ctrl",
+                key=aoi_mode_widget_key,
                 on_change=_sync_ws1_aoi_mode,
+                args=(aoi_mode_widget_key,),
                 use_pills=True,
             )
         with c_aoi_ctrl:
@@ -4605,25 +4626,21 @@ def _render_interactive_aoi_section(
             if aoi_mode_key in ("map", "preset"):
                 cur_rad = max(500, min(int(st.session_state.get("map_radius_m", 2000)), max_rad_m))
                 st.session_state["map_radius_m"] = cur_rad
-                if "ws1_map_radius_slider" not in st.session_state:
-                    st.session_state["ws1_map_radius_slider"] = cur_rad
-                else:
-                    st.session_state["ws1_map_radius_slider"] = max(
-                        500, min(int(st.session_state["ws1_map_radius_slider"]), max_rad_m)
-                    )
+                st.session_state[rad_slider_key] = cur_rad
                 rad_step = 5000 if max_rad_m >= 100_000 else (1000 if max_rad_m >= 25_000 else 250)
                 st.slider(
                     t("radius_label"),
                     min_value=500,
                     max_value=max_rad_m,
                     step=rad_step,
-                    key="ws1_map_radius_slider",
+                    key=rad_slider_key,
                     on_change=_sync_ws1_radius,
+                    args=(rad_slider_key,),
                     help=t("radius_help"),
                 )
             elif aoi_mode_key == "draw":
                 if st.session_state.get("drawn_polygon_4326") is not None:
-                    if st.button(t("btn_clear_polygon"), width="stretch", key="ws1_btn_clear_drawn_poly"):
+                    if st.button(t("btn_clear_polygon"), width="stretch", key=f"{ws_kp}_btn_clear_drawn_poly"):
                         st.session_state["drawn_polygon_4326"] = None
                         st.session_state["draw_map_version"] = int(st.session_state["draw_map_version"]) + 1
                         st.rerun()
@@ -4635,7 +4652,7 @@ def _render_interactive_aoi_section(
                     type=["geojson", "json"],
                     help=t("geojson_upload_help"),
                     label_visibility="collapsed",
-                    key="ws1_geojson_uploader",
+                    key=f"{ws_kp}_geojson_uploader",
                 )
                 if uploaded_geojson is not None:
                     try:
@@ -4665,34 +4682,37 @@ def _render_interactive_aoi_section(
 
         if aoi_mode_key == "preset":
             preset_opts = list(SLOVENIA_PRESETS.keys())
-            cur_preset = st.session_state.get("ws1_preset_select")
+            preset_key = f"{ws_kp}_preset_select"
+            last_preset_key = f"__{ws_kp}_last_applied_preset"
+            cur_preset = st.session_state.get(preset_key)
             if cur_preset not in preset_opts:
                 cur_preset = preset_opts[0]
             chosen_preset = _touch_selector(
                 t("preset_select_label"),
                 options=preset_opts,
                 default=cur_preset,
-                key="ws1_preset_select",
+                key=preset_key,
                 use_pills=True,
                 label_visibility="collapsed",
             )
-            if chosen_preset != st.session_state.get("__ws1_last_applied_preset"):
-                st.session_state["__ws1_last_applied_preset"] = chosen_preset
+            if chosen_preset != st.session_state.get(last_preset_key):
+                st.session_state[last_preset_key] = chosen_preset
                 _apply_slovenia_preset_ws1(chosen_preset)
                 st.rerun()
             st.caption(t(SLOVENIA_PRESETS[chosen_preset]["desc_key"]))
 
-        with st.expander(t("continental_presets_header"), expanded=False):
-            cp_cols = st.columns(3)
-            for cp_col, (cp_key, cp_spec) in zip(cp_cols, CONTINENTAL_POLAR_PRESETS.items()):
-                with cp_col:
-                    st.button(
-                        t(cp_spec["label_key"]),
-                        width="stretch",
-                        key=f"ws1_continental_preset_{cp_key}",
-                        on_click=_apply_continental_preset,
-                        args=(cp_key,),
-                    )
+        if show_continental_presets:
+            with st.expander(t("continental_presets_header"), expanded=False):
+                cp_cols = st.columns(3)
+                for cp_col, (cp_key, cp_spec) in zip(cp_cols, CONTINENTAL_POLAR_PRESETS.items()):
+                    with cp_col:
+                        st.button(
+                            t(cp_spec["label_key"]),
+                            width="stretch",
+                            key=f"{ws_kp}_continental_preset_{cp_key}",
+                            on_click=_apply_continental_preset,
+                            args=(cp_key,),
+                        )
 
     if selected_basemap != prev_basemap:
         st.session_state["map_basemap"] = selected_basemap
@@ -4739,7 +4759,7 @@ def _render_interactive_aoi_section(
 
     jump_ver = int(st.session_state.get("map_jump_version", 0))
 
-    # Način 1: Interaktivno risanje poligona / pravokotnika na 600 px zemljevidu
+    # Način 1: Interaktivno risanje poligona / pravokotnika na 470 px zemljevidu
     if aoi_mode_key == "draw":
         st.caption(t("draw_main_hint"))
         draw_zoom = int(st.session_state.get("map_zoom", 11))
@@ -4758,7 +4778,7 @@ def _render_interactive_aoi_section(
             height=470,
             use_container_width=True,
             returned_objects=["last_active_drawing", "all_drawings", "zoom"],
-            key=f"aoi_draw_map_{draw_ver}_{jump_ver}_{selected_basemap}",
+            key=f"{kp}_aoi_draw_map_{draw_ver}_{jump_ver}_{selected_basemap}",
         )
         if isinstance(draw_out, dict) and draw_out.get("zoom") is not None:
             try:
@@ -4813,7 +4833,7 @@ def _render_interactive_aoi_section(
             height=470,
             use_container_width=True,
             returned_objects=returned_objs,
-            key=f"main_interactive_aoi_map_{jump_ver}_{selected_basemap}",
+            key=f"{kp}_interactive_aoi_map_{jump_ver}_{selected_basemap}",
         )
         if isinstance(map_out, dict):
             raw_zoom = map_out.get("zoom")
@@ -12821,9 +12841,41 @@ def main() -> None:
             )
 
     # =======================================================================
-    # WORKSPACE 3: ČASOVNE VRSTE, SPREMEMBE, TIMELAPSE & NARAVNE NESREČE
+    # WORKSPACE 2: ČASOVNE VRSTE, SPREMEMBE, TIMELAPSE & NARAVNE NESREČE
     # =======================================================================
     elif active_ws == "ws_temporal":
+        # --- Zložljiv izbirnik območja (AOI), dvosmerno sinhroniziran z Delovnim prostorom 1 ---
+        _ws2_loc_lbl = str(
+            st.session_state.get("active_location_label") or f"{center_lat:.3f}°, {center_lon:.3f}°"
+        )
+        _ws2_aoi_exp_lbl = f"{t('ws2_aoi_expander_prefix')} · {_ws2_loc_lbl} ({area_km2:.1f} km²)"
+        with st.expander(_ws2_aoi_exp_lbl, expanded=(bbox_4326 is None)):
+            _render_interactive_aoi_section(
+                aoi_mode_key=aoi_mode_key,
+                center_lat=center_lat,
+                center_lon=center_lon,
+                bbox_3794=bbox_3794,
+                bbox_4326=bbox_4326,
+                aoi_polygon_4326=aoi_polygon_4326,
+                lang=lang,
+                key_prefix="ws2_aoi",
+                show_sensor_row=False,
+                show_continental_presets=False,
+            )
+
+        # Če je uporabnik spremenil AOI po zadnjem iskanju posnetkov, jasno opozorimo na osvežitev
+        _searched_bbox = st.session_state.get("search_bbox_4326")
+        _ws2_aoi_stale = False
+        if search_performed and bbox_4326 is not None and isinstance(_searched_bbox, (list, tuple)) and len(_searched_bbox) == 4:
+            try:
+                _ws2_aoi_stale = any(
+                    abs(float(a) - float(b)) > 1e-4 for a, b in zip(bbox_4326, _searched_bbox)
+                )
+            except (TypeError, ValueError):
+                _ws2_aoi_stale = False
+        if _ws2_aoi_stale:
+            st.info(t("ws2_aoi_stale_hint"))
+
         # --- Vgrajena nadzorna kartica za senzor, datume, hitre gumbe in osvežitev ---
         with st.container(border=True):
             st.markdown(f"**{t('t3_ctrl_header')}**")
