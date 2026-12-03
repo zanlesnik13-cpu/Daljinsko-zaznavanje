@@ -7616,7 +7616,7 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
 
     # 1. Single-Day vs. Multi-Day Date Picker Mode + Instant GPS Week (WWWW) & DOY (DDD) Badge
     ep_min_d = date(2015, 1, 1)
-    ep_max_d = date.today() + timedelta(days=30)
+    ep_max_d = date.today() + timedelta(days=365)
     ep_def_start = _clamp_session_date("ws5_ephem_start_date", default_date, ep_min_d, ep_max_d)
     ep_def_end = _clamp_session_date("ws5_ephem_end_date", ep_def_start, ep_min_d, ep_max_d)
     if ep_def_end < ep_def_start:
@@ -7671,6 +7671,11 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
         if ep_end < ep_start:
             ep_start, ep_end = ep_end, ep_start
 
+    # Always compute live GPS week & DOY directly from the current widget return values
+    if isinstance(ep_start, datetime):
+        ep_start = ep_start.date()
+    if isinstance(ep_end, datetime):
+        ep_end = ep_end.date()
     n_sel_days = (ep_end - ep_start).days + 1
     if n_sel_days > 31:
         st.warning(
@@ -7682,10 +7687,10 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
     cal_s = date_to_gnss_calendar(ep_start)
     cal_e = date_to_gnss_calendar(ep_end)
     cal_span_txt = (
-        f"GPS teden <b>{cal_s['gps_week_str']}</b> (dan {cal_s['gps_dow']}) · DOY <b>{cal_s['doy_str']}</b> "
+        f"<b>{cal_s['date']}</b> · GPS teden <b>{cal_s['gps_week_str']}</b> (dan {cal_s['gps_dow']}) · DOY <b>{cal_s['doy_str']}</b> "
         f"(1 {'dan' if lang == 'sl' else 'day'}) · MJD {cal_s['mjd']}"
         if ep_start == ep_end
-        else f"GPS teden <b>{cal_s['gps_week_str']}–{cal_e['gps_week_str']}</b> · DOY <b>{cal_s['doy_str']}–{cal_e['doy_str']}</b> ({min(n_sel_days, 31)} {'dni' if lang == 'sl' else 'days'})"
+        else f"<b>{cal_s['date']} → {cal_e['date']}</b> · GPS teden <b>{cal_s['gps_week_str']}–{cal_e['gps_week_str']}</b> · DOY <b>{cal_s['doy_str']}–{cal_e['doy_str']}</b> ({min(n_sel_days, 31)} {'dni' if lang == 'sl' else 'days'})"
     )
     era_note = (
         "IGS20 (dolga imena RINEX3/SP3)"
@@ -15456,17 +15461,20 @@ def main() -> None:
         st.subheader(t("gnss_header"))
         st.caption(t("gnss_intro"))
 
-        # Inicializiraj GNSS stojišče (samo prvič iz aktivnega AOI, nato popolnoma neodvisno v Delovnem prostoru 5!)
+        # Inicializiraj GNSS stojišče (samo prvič iz aktivnega AOI, nato popolnoma neodvisno v Delovnem prostoru 4!)
         if "gnss_sta_lat" not in st.session_state or "gnss_sta_lon" not in st.session_state:
             st.session_state["gnss_sta_lat"] = round(float(center_lat), 6)
             st.session_state["gnss_sta_lon"] = round(float(center_lon), 6)
         if "gnss_sta_h_override" not in st.session_state:
             st.session_state["gnss_sta_h_override"] = None
+        if "gnss_map_ver" not in st.session_state:
+            st.session_state["gnss_map_ver"] = 0
 
         g_lat_cur = float(st.session_state["gnss_sta_lat"])
         g_lon_cur = float(st.session_state["gnss_sta_lon"])
+        g_loc_cur = str(st.session_state.get("gnss_location_name") or "").strip()
 
-        # 1. Transparent Ephemeris Provenance Banner + 1-click Refresh Orbits
+        # 1. Instant Non-Blocking Ephemeris & Space Weather Status Strip (ZERO blocking HTTP calls on mount!)
         tle_refresh_clicked = False
         ep_col1, ep_col2 = st.columns([4.4, 1.1], vertical_alignment="center")
         with ep_col2:
@@ -15475,42 +15483,128 @@ def main() -> None:
                 width="stretch",
                 key="ws5_gnss_refresh_tle_btn",
             )
-        tle_cat_now = fetch_gnss_tle_catalog(
-            GNSS_CONSTELLATIONS,
-            force_refresh=bool(tle_refresh_clicked),
-        )
-        sat_cnts = tle_cat_now.get("satellite_counts") or {}
-        ep_src_lbl = (
-            tle_cat_now.get("source_name_en", tle_cat_now.get("source_name", ""))
-            if lang == "en"
-            else tle_cat_now.get("source_name", "")
-        )
-        ep_utc_lbl = str(tle_cat_now.get("ephemeris_epoch_utc") or "—")
-        sat_summary_txt = ", ".join(
-            f"{c} ({int(sat_cnts.get(c, 0))})" for c in GNSS_CONSTELLATIONS
-        )
-        ep_bg = "#ECFDF5" if tle_cat_now.get("source_kind") != "nominal_walker" else "#FFFBEB"
-        ep_bd = "#A7F3D0" if tle_cat_now.get("source_kind") != "nominal_walker" else "#FDE68A"
-        ep_fg = "#065F46" if tle_cat_now.get("source_kind") != "nominal_walker" else "#92400E"
-        # Live NOAA Kp-Index Geomagnetic Space Weather Pill (visible right in the top status strip!)
-        kp_info = fetch_noaa_kp_index()
-        kp_lvl = str(kp_info.get("level", "quiet"))
-        kp_lbl = kp_info.get("label_en" if lang == "en" else "label_sl", "")
-        kp_bg_pill = "#DCFCE7" if kp_lvl == "quiet" else ("#FEF3C7" if kp_lvl == "unsettled" else "#FEE2E2")
-        kp_fg_pill = "#166534" if kp_lvl == "quiet" else ("#92400E" if kp_lvl == "unsettled" else "#991B1B")
+        if tle_refresh_clicked:
+            with st.spinner("Posodabljam CelesTrak TLE tirnice in NOAA Kp..." if lang == "sl" else "Refreshing CelesTrak TLE & NOAA Kp..."):
+                st.session_state["ws5_tle_catalog_cache"] = fetch_gnss_tle_catalog(
+                    GNSS_CONSTELLATIONS, force_refresh=True
+                )
+                st.session_state["ws5_kp_info_cache"] = fetch_noaa_kp_index()
+
+        tle_cat_cached = st.session_state.get("ws5_tle_catalog_cache")
+        kp_cached = st.session_state.get("ws5_kp_info_cache")
+        if not isinstance(kp_cached, dict):
+            _prev_g_res = st.session_state.get("tab7_gnss_result")
+            if isinstance(_prev_g_res, dict) and isinstance(_prev_g_res.get("kp_info"), dict):
+                kp_cached = _prev_g_res["kp_info"]
+
+        if isinstance(tle_cat_cached, dict) and tle_cat_cached.get("satellite_counts"):
+            sat_cnts = tle_cat_cached.get("satellite_counts") or {}
+            ep_src_lbl = (
+                tle_cat_cached.get("source_name_en", tle_cat_cached.get("source_name", ""))
+                if lang == "en"
+                else tle_cat_cached.get("source_name", "")
+            )
+            ep_utc_lbl = str(tle_cat_cached.get("ephemeris_epoch_utc") or "—")
+            sat_summary_txt = ", ".join(
+                f"{c} ({int(sat_cnts.get(c, 0))})" for c in GNSS_CONSTELLATIONS
+            )
+            ep_bg = "#ECFDF5" if tle_cat_cached.get("source_kind") != "nominal_walker" else "#FFFBEB"
+            ep_bd = "#A7F3D0" if tle_cat_cached.get("source_kind") != "nominal_walker" else "#FDE68A"
+            ep_fg = "#065F46" if tle_cat_cached.get("source_kind") != "nominal_walker" else "#92400E"
+            ep_status_body = (
+                f'<b>📡 {"Vir efemerid" if lang == "sl" else "Ephemeris Source"}:</b> {html.escape(str(ep_src_lbl))} · '
+                f'<b>{"Epoha tirnic" if lang == "sl" else "Orbit Epoch"}:</b> {html.escape(ep_utc_lbl)} · '
+                f'<b>{"Aktivni sateliti" if lang == "sl" else "Active Satellites"}:</b> {html.escape(sat_summary_txt)}'
+            )
+        else:
+            ep_bg, ep_bd, ep_fg = "#F8FAFC", "#CBD5E1", "#334155"
+            ep_status_body = (
+                f'<b>📡 {"Vir efemerid" if lang == "sl" else "Ephemeris Source"}:</b> '
+                f'CelesTrak SGP4 (GPS, GLONASS, Galileo, BeiDou) · '
+                f'{"Tirnice in NOAA Kp se naložijo ob zagonu izračuna" if lang == "sl" else "Orbits & NOAA Kp load on calculation"}'
+            )
+
+        kp_pill_html = ""
+        if isinstance(kp_cached, dict):
+            kp_lvl = str(kp_cached.get("level", "quiet"))
+            kp_lbl = kp_cached.get("label_en" if lang == "en" else "label_sl", "")
+            kp_bg_pill = "#DCFCE7" if kp_lvl == "quiet" else ("#FEF3C7" if kp_lvl == "unsettled" else "#FEE2E2")
+            kp_fg_pill = "#166534" if kp_lvl == "quiet" else ("#92400E" if kp_lvl == "unsettled" else "#991B1B")
+            kp_pill_html = (
+                f' · <span style="background:{kp_bg_pill};color:{kp_fg_pill};font-weight:700;'
+                f'padding:2px 8px;border-radius:999px;white-space:nowrap;">'
+                f'{kp_cached.get("emoji", "🟢")} NOAA Kp = {kp_cached.get("kp", 2.0)} · {html.escape(str(kp_lbl))}</span>'
+            )
 
         with ep_col1:
             st.markdown(
                 f'<div style="background:{ep_bg};border:1px solid {ep_bd};border-radius:10px;'
                 f'padding:8px 12px;font-size:12.5px;color:{ep_fg};line-height:1.5;">'
-                f'<b>📡 {"Vir efemerid" if lang == "sl" else "Ephemeris Source"}:</b> {html.escape(str(ep_src_lbl))} · '
-                f'<b>{"Epoha tirnic" if lang == "sl" else "Orbit Epoch"}:</b> {html.escape(ep_utc_lbl)} · '
-                f'<b>{"Aktivni sateliti" if lang == "sl" else "Active Satellites"}:</b> {html.escape(sat_summary_txt)} · '
-                f'<span style="background:{kp_bg_pill};color:{kp_fg_pill};font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap;">'
-                f'{kp_info.get("emoji", "🟢")} NOAA Kp = {kp_info.get("kp", 2.0)} · {html.escape(str(kp_lbl))}</span>'
+                f'{ep_status_body}{kp_pill_html}'
                 f'</div>',
                 unsafe_allow_html=True,
             )
+
+        def _render_gnss_station_map(map_height: int = 440, key_suffix: str = "map") -> None:
+            from folium.plugins import Fullscreen as _GnssFullscreen
+
+            _m_ver = int(st.session_state.get("gnss_map_ver", 0))
+            _pin_lbl = f"{g_loc_cur} ({g_lat_cur:.5f}°, {g_lon_cur:.5f}°)" if g_loc_cur else f"GNSS ({g_lat_cur:.5f}°, {g_lon_cur:.5f}°)"
+            m_gnss = folium.Map(
+                location=[g_lat_cur, g_lon_cur],
+                zoom_start=14,
+                tiles=None,
+                control_scale=True,
+                scrollWheelZoom=True,
+            )
+            _GnssFullscreen(position="topleft").add_to(m_gnss)
+            folium.TileLayer(
+                tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                attr="Esri World Imagery",
+                name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
+                max_zoom=19,
+            ).add_to(m_gnss)
+            folium.TileLayer(
+                tiles="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+                attr="OpenStreetMap",
+                name="OpenStreetMap",
+                max_zoom=19,
+                show=False,
+            ).add_to(m_gnss)
+            folium.Marker(
+                location=[g_lat_cur, g_lon_cur],
+                tooltip=_pin_lbl,
+                popup=_pin_lbl,
+                icon=folium.Icon(color="red", icon="crosshairs", prefix="fa"),
+            ).add_to(m_gnss)
+            folium.Circle(
+                location=[g_lat_cur, g_lon_cur],
+                radius=100,
+                color="#0F766E",
+                weight=2,
+                fill=True,
+                fill_opacity=0.10,
+            ).add_to(m_gnss)
+            folium.LayerControl(position="topright").add_to(m_gnss)
+            gnss_map_evt = st_folium(
+                m_gnss,
+                height=map_height,
+                width=None,
+                returned_objects=["last_clicked"],
+                key=f"ws5_gnss_station_picker_{key_suffix}_{_m_ver}",
+            )
+            if isinstance(gnss_map_evt, dict) and gnss_map_evt.get("last_clicked"):
+                lc = gnss_map_evt["last_clicked"]
+                n_lat = round(float(lc["lat"]), 6)
+                n_lon = round(float(lc["lng"]), 6)
+                if abs(n_lat - g_lat_cur) > 1e-6 or abs(n_lon - g_lon_cur) > 1e-6:
+                    st.session_state["gnss_sta_lat"] = n_lat
+                    st.session_state["gnss_sta_lon"] = n_lon
+                    st.session_state["gnss_location_name"] = ""
+                    st.session_state["gnss_sta_h_override"] = None
+                    st.session_state["tab7_gnss_result"] = None
+                    st.session_state["gnss_map_ver"] = _m_ver + 1
+                    st.rerun()
 
         # 2. Direct Map Picker & Multi-CRS Coordinate Input Panel
         with st.container(border=True):
@@ -15533,90 +15627,51 @@ def main() -> None:
             )
 
             if gnss_in_mode == "map":
-                from folium.plugins import Fullscreen as _GnssFullscreen
-
                 st.caption(
                     "Kliknite poljubno točko na satelitskem zemljevidu za neposredno izbiro GNSS stojišča."
                     if lang == "sl"
                     else "Click any point on the satellite map to set the GNSS station directly."
                 )
-                m_gnss = folium.Map(
-                    location=[g_lat_cur, g_lon_cur],
-                    zoom_start=14,
-                    tiles=None,
-                    control_scale=True,
-                    scrollWheelZoom=True,
-                )
-                _GnssFullscreen(position="topleft").add_to(m_gnss)
-                folium.TileLayer(
-                    tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                    attr="Esri World Imagery",
-                    name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
-                    max_zoom=19,
-                ).add_to(m_gnss)
-                folium.TileLayer(
-                    tiles="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-                    attr="OpenStreetMap",
-                    name="OpenStreetMap",
-                    max_zoom=19,
-                    show=False,
-                ).add_to(m_gnss)
-                folium.Marker(
-                    location=[g_lat_cur, g_lon_cur],
-                    tooltip=f"GNSS ({g_lat_cur:.5f}°, {g_lon_cur:.5f}°)",
-                    icon=folium.Icon(color="red", icon="crosshairs", prefix="fa"),
-                ).add_to(m_gnss)
-                folium.Circle(
-                    location=[g_lat_cur, g_lon_cur],
-                    radius=100,
-                    color="#0F766E",
-                    weight=2,
-                    fill=True,
-                    fill_opacity=0.10,
-                ).add_to(m_gnss)
-                folium.LayerControl(position="topright").add_to(m_gnss)
-                gnss_map_evt = st_folium(
-                    m_gnss,
-                    height=470,
-                    width=None,
-                    returned_objects=["last_clicked"],
-                    key="ws5_gnss_station_picker_map",
-                )
-                if isinstance(gnss_map_evt, dict) and gnss_map_evt.get("last_clicked"):
-                    lc = gnss_map_evt["last_clicked"]
-                    n_lat = round(float(lc["lat"]), 6)
-                    n_lon = round(float(lc["lng"]), 6)
-                    if abs(n_lat - g_lat_cur) > 1e-6 or abs(n_lon - g_lon_cur) > 1e-6:
-                        st.session_state["gnss_sta_lat"] = n_lat
-                        st.session_state["gnss_sta_lon"] = n_lon
-                        st.session_state["gnss_sta_h_override"] = None
-                        st.rerun()
+                _render_gnss_station_map(map_height=450, key_suffix="map")
 
             elif gnss_in_mode == "search":
-                sc1, sc2 = st.columns([3.5, 1.0], vertical_alignment="bottom")
-                with sc1:
-                    gnss_q = st.text_input(
-                        "Kraj ali vrh (npr. Ravne na Koroškem, Triglav, Ljubljana)"
-                        if lang == "sl"
-                        else "Place or peak (e.g. Ravne na Koroškem, Triglav, Ljubljana)",
-                        key="ws5_gnss_place_query",
-                    )
-                with sc2:
-                    btn_gnss_geo = st.button(
-                        "🔍 Najdi" if lang == "sl" else "🔍 Find",
-                        width="stretch",
-                        key="ws5_gnss_place_btn",
-                    )
+                with st.form("ws5_gnss_search_form", border=False):
+                    sc1, sc2 = st.columns([4.0, 1.0], vertical_alignment="bottom")
+                    with sc1:
+                        gnss_q = st.text_input(
+                            "Kraj ali vrh (npr. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)"
+                            if lang == "sl"
+                            else "Place or peak (e.g. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)",
+                            placeholder="Vpišite kraj in pritisnite Enter..." if lang == "sl" else "Enter place name and press Enter...",
+                            key="ws5_gnss_place_query",
+                        )
+                    with sc2:
+                        btn_gnss_geo = st.form_submit_button(
+                            "🔍 Poišči kraj" if lang == "sl" else "🔍 Find place",
+                            type="secondary",
+                            use_container_width=True,
+                        )
                 if btn_gnss_geo and str(gnss_q or "").strip():
                     geo_hit = geocode_place(str(gnss_q).strip(), lang=lang)
                     if geo_hit:
-                        st.session_state["gnss_sta_lat"] = round(float(geo_hit[0]), 6)
-                        st.session_state["gnss_sta_lon"] = round(float(geo_hit[1]), 6)
+                        new_lat = round(float(geo_hit[0]), 6)
+                        new_lon = round(float(geo_hit[1]), 6)
+                        place_short = str(geo_hit[2]).split(",")[0].strip() or str(gnss_q).strip()
+                        st.session_state["gnss_sta_lat"] = new_lat
+                        st.session_state["gnss_sta_lon"] = new_lon
+                        st.session_state["gnss_location_name"] = place_short
                         st.session_state["gnss_sta_h_override"] = None
-                        st.success(f"📍 {geo_hit[2]}")
+                        st.session_state["tab7_gnss_result"] = None
+                        st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
+                        st.session_state["_pending_toast_msg"] = (
+                            f"📍 Stojišče premaknjeno: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
+                            if lang == "sl"
+                            else f"📍 Station moved: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
+                        )
                         st.rerun()
                     else:
                         st.warning("Kraja ni bilo mogoče najti." if lang == "sl" else "Place not found.")
+                _render_gnss_station_map(map_height=410, key_suffix="search")
 
             elif gnss_in_mode == "d96tm":
                 cur_all = convert_from_wgs84_all(g_lat_cur, g_lon_cur)
@@ -15746,10 +15801,11 @@ def main() -> None:
                     h_txt = f"{float(res_obj['summary']['station_elev_m']):.1f} m (Copernicus DEM)"
                 else:
                     h_txt = "auto (Copernicus DEM)"
+                loc_prefix = f"<b>{html.escape(g_loc_cur)}</b> · " if g_loc_cur else ""
                 return (
                     f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;'
                     f'padding:8px 12px;margin:8px 0 10px 0;font-size:12.5px;color:#0F172A;line-height:1.45;">'
-                    f'📍 <b>WGS84:</b> {ro["lat"]:.6f}°, {ro["lon"]:.6f}° ({ro["lat_dms"]}, {ro["lon_dms"]}) · '
+                    f'📍 {loc_prefix}<b>WGS84:</b> {ro["lat"]:.6f}°, {ro["lon"]:.6f}° ({ro["lat_dms"]}, {ro["lon_dms"]}) · '
                     f'{metric_ro} · <b>H:</b> {html.escape(h_txt)}'
                     f'</div>'
                 )
@@ -15853,67 +15909,122 @@ def main() -> None:
             )
 
         if btn_run_gnss:
-            gnss_prog = st.progress(0.0)
-            gnss_status = st.empty()
+            _gnss_st_title = (
+                "Izračun vidnosti GNSS satelitov in modela ovir..."
+                if lang == "sl"
+                else "Computing GNSS satellite visibility and obstruction model..."
+            )
+            with st.status(_gnss_st_title, expanded=True) as _gnss_status:
+                _shown_steps: set[int] = set()
 
-            def _on_gnss_prog(frac: float, msg: str) -> None:
-                gnss_prog.progress(min(max(float(frac), 0.0), 1.0))
-                gnss_status.caption(msg)
+                def _emit_step(step_no: int) -> None:
+                    if step_no in _shown_steps:
+                        return
+                    _shown_steps.add(step_no)
+                    if step_no == 1:
+                        _gnss_status.write(
+                            "1/3 Prenos satelitskih tirnic (GPS, GLONASS, Galileo, BeiDou)..."
+                            if lang == "sl"
+                            else "1/3 Fetching satellite orbits (GPS, GLONASS, Galileo, BeiDou)..."
+                        )
+                    elif step_no == 2:
+                        _gnss_status.write(
+                            "2/3 Pridobivanje reliefa (Copernicus DEM) in pokrovnosti tal (ESA WorldCover 10 m)..."
+                            if lang == "sl"
+                            else "2/3 Loading terrain (Copernicus DEM) and land cover (ESA WorldCover 10 m)..."
+                        )
+                    elif step_no == 3:
+                        _gnss_status.write(
+                            "3/3 Izračun 360° horizonta, Skyplota, DOP oken in ocene večpotnosti..."
+                            if lang == "sl"
+                            else "3/3 Computing 360° horizon, Skyplot, DOP windows & multipath estimate..."
+                        )
 
-            try:
-                g_lat_run = float(st.session_state["gnss_sta_lat"])
-                g_lon_run = float(st.session_state["gnss_sta_lon"])
-                g_crs_run, _ = get_best_metric_crs(g_lat_run, g_lon_run, mode=str(crs_mode))
-                gnss_out = run_gnss_mission_plan(
-                    lat_deg=g_lat_run,
-                    lon_deg=g_lon_run,
-                    plan_date=gnss_date,
-                    constellations=gnss_consts or list(GNSS_CONSTELLATIONS),
-                    cutoff_deg=float(gnss_cutoff),
-                    ant_height_m=float(gnss_ant_h),
-                    station_height_override_m=st.session_state.get("gnss_sta_h_override"),
-                    canopy_h_m=float(gnss_canopy_h),
-                    building_h_m=float(gnss_bldg_h),
-                    use_dem=bool(gnss_use_dem),
-                    use_s2_obstacles=bool(gnss_use_s2),
-                    force_refresh_tle=bool(tle_refresh_clicked),
-                    tz_name=str(gnss_tz),
-                    step_minutes=15,
-                    session_start_hour=int(gnss_sess_hours[0]),
-                    session_end_hour=int(gnss_sess_hours[1]),
-                    target_epsg=g_crs_run,
-                    progress_cb=_on_gnss_prog,
-                )
-                st.session_state["tab7_gnss_result"] = gnss_out
-                gnss_coord_ro_slot.markdown(
-                    _build_gnss_coord_strip_html(gnss_out),
-                    unsafe_allow_html=True,
-                )
-                gnss_prog.empty()
-                gnss_status.empty()
-                gc.collect()
-            except Exception as exc:
-                gnss_prog.empty()
-                gnss_status.empty()
-                st.error(t("gnss_error", err=exc))
+                def _on_gnss_prog(frac: float, msg: str) -> None:
+                    f_val = float(frac)
+                    if f_val < 0.25:
+                        _emit_step(1)
+                    elif f_val < 0.65:
+                        _emit_step(2)
+                    else:
+                        _emit_step(3)
 
-        # Live NOAA Kp-Index Geomagnetic Space Weather Pill
-        kp_info = fetch_noaa_kp_index()
-        kp_lvl = str(kp_info.get("level", "quiet"))
-        kp_bg = "#ECFDF5" if kp_lvl == "quiet" else ("#FFFBEB" if kp_lvl == "unsettled" else "#FEF2F2")
-        kp_bd = "#A7F3D0" if kp_lvl == "quiet" else ("#FDE68A" if kp_lvl == "unsettled" else "#FECACA")
-        kp_fg = "#065F46" if kp_lvl == "quiet" else ("#92400E" if kp_lvl == "unsettled" else "#991B1B")
-        kp_lbl = kp_info.get("label_en" if lang == "en" else "label_sl", "")
-        kp_desc = kp_info.get("desc_en" if lang == "en" else "desc_sl", "")
-        st.markdown(
-            f'<div style="background:{kp_bg};border:1px solid {kp_bd};border-radius:10px;'
-            f'padding:8px 12px;margin:8px 0 6px 0;font-size:12.5px;color:{kp_fg};line-height:1.45;">'
-            f'<b>☀️ {"Vesmirske razmere (NOAA Kp-indeks)" if lang == "sl" else "Space Weather (NOAA Kp-index)"}:</b> '
-            f'{kp_info.get("emoji", "🟢")} <b>Kp = {kp_info.get("kp", 2.0)}</b> — <b>{html.escape(str(kp_lbl))}</b> · '
-            f'{html.escape(str(kp_desc))}'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
+                try:
+                    _emit_step(1)
+                    g_lat_run = float(st.session_state["gnss_sta_lat"])
+                    g_lon_run = float(st.session_state["gnss_sta_lon"])
+                    g_crs_run, _ = get_best_metric_crs(g_lat_run, g_lon_run, mode=str(crs_mode))
+                    gnss_out = run_gnss_mission_plan(
+                        lat_deg=g_lat_run,
+                        lon_deg=g_lon_run,
+                        plan_date=gnss_date,
+                        constellations=gnss_consts or list(GNSS_CONSTELLATIONS),
+                        cutoff_deg=float(gnss_cutoff),
+                        ant_height_m=float(gnss_ant_h),
+                        station_height_override_m=st.session_state.get("gnss_sta_h_override"),
+                        canopy_h_m=float(gnss_canopy_h),
+                        building_h_m=float(gnss_bldg_h),
+                        use_dem=bool(gnss_use_dem),
+                        use_s2_obstacles=bool(gnss_use_s2),
+                        force_refresh_tle=bool(tle_refresh_clicked),
+                        tz_name=str(gnss_tz),
+                        step_minutes=15,
+                        session_start_hour=int(gnss_sess_hours[0]),
+                        session_end_hour=int(gnss_sess_hours[1]),
+                        target_epsg=g_crs_run,
+                        progress_cb=_on_gnss_prog,
+                    )
+                    _emit_step(3)
+                    # Cache TLE catalog & live NOAA Kp for instant status strip on subsequent renders
+                    if isinstance(gnss_out.get("tle_catalog"), dict):
+                        st.session_state["ws5_tle_catalog_cache"] = gnss_out["tle_catalog"]
+                    elif isinstance(gnss_out.get("ephemeris_meta"), dict):
+                        st.session_state["ws5_tle_catalog_cache"] = gnss_out["ephemeris_meta"]
+                    kp_live = gnss_out.get("kp_info") or fetch_noaa_kp_index()
+                    if isinstance(kp_live, dict):
+                        gnss_out["kp_info"] = kp_live
+                        st.session_state["ws5_kp_info_cache"] = kp_live
+                    st.session_state["tab7_gnss_result"] = gnss_out
+                    gnss_coord_ro_slot.markdown(
+                        _build_gnss_coord_strip_html(gnss_out),
+                        unsafe_allow_html=True,
+                    )
+                    _gnss_status.update(
+                        label=(
+                            "Izračun GNSS vidnosti in ovir zaključen"
+                            if lang == "sl"
+                            else "GNSS visibility & obstruction calculation complete"
+                        ),
+                        state="complete",
+                        expanded=False,
+                    )
+                    gc.collect()
+                except Exception as exc:
+                    _gnss_status.update(
+                        label="Napaka pri izračunu GNSS" if lang == "sl" else "GNSS calculation error",
+                        state="error",
+                        expanded=False,
+                    )
+                    st.error(t("gnss_error", err=exc))
+
+        # Cached NOAA Kp-Index Geomagnetic Space Weather Pill (non-blocking on mount!)
+        kp_info = st.session_state.get("ws5_kp_info_cache")
+        if isinstance(kp_info, dict):
+            kp_lvl = str(kp_info.get("level", "quiet"))
+            kp_bg = "#ECFDF5" if kp_lvl == "quiet" else ("#FFFBEB" if kp_lvl == "unsettled" else "#FEF2F2")
+            kp_bd = "#A7F3D0" if kp_lvl == "quiet" else ("#FDE68A" if kp_lvl == "unsettled" else "#FECACA")
+            kp_fg = "#065F46" if kp_lvl == "quiet" else ("#92400E" if kp_lvl == "unsettled" else "#991B1B")
+            kp_lbl = kp_info.get("label_en" if lang == "en" else "label_sl", "")
+            kp_desc = kp_info.get("desc_en" if lang == "en" else "desc_sl", "")
+            st.markdown(
+                f'<div style="background:{kp_bg};border:1px solid {kp_bd};border-radius:10px;'
+                f'padding:8px 12px;margin:8px 0 6px 0;font-size:12.5px;color:{kp_fg};line-height:1.45;">'
+                f'<b>☀️ {"Vesmirske razmere (NOAA Kp-indeks)" if lang == "sl" else "Space Weather (NOAA Kp-index)"}:</b> '
+                f'{kp_info.get("emoji", "🟢")} <b>Kp = {kp_info.get("kp", 2.0)}</b> — <b>{html.escape(str(kp_lbl))}</b> · '
+                f'{html.escape(str(kp_desc))}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
         gnss_res: dict[str, Any] | None = st.session_state.get("tab7_gnss_result")
         has_gnss_sim = isinstance(gnss_res, dict) and gnss_res.get("timeline_df") is not None

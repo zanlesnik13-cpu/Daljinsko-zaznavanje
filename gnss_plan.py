@@ -2341,7 +2341,7 @@ def _classify_kp(kp_val: float, obs_utc: str, *, live: bool) -> dict[str, Any]:
 def _fetch_noaa_kp_uncached() -> dict[str, Any]:
     for url in (NOAA_KP_URL, NOAA_KP_FALLBACK_URL):
         try:
-            resp = requests.get(url, timeout=6, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
+            resp = requests.get(url, timeout=2.5, headers={"User-Agent": "DaljinskoZaznavanje-GNSS/2.0"})
             resp.raise_for_status()
             data = resp.json()
             if isinstance(data, list) and len(data) >= 1:
