@@ -82,26 +82,26 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "geojson_crs_error": "Koordinate v GeoJSON datoteki niso v WGS84 (EPSG:4326, stopinje).",
         "geojson_empty_error": "GeoJSON datoteka ne vsebuje nobene veljavne geometrije.",
         "geojson_type_error": "Nepodprt GeoJSON tip: {gtype}.",
-        # Sidebar geodetic & RAM section
-        "sec_geodetic": "3. Geodetske in RAM nastavitve",
+        # Sidebar geodetic section
+        "sec_geodetic": "3. Geodetske nastavitve",
         "metric_area_km2": "Površina [km²]",
         "metric_area_ha": "Površina [ha]",
         "aoi_too_large": (
-            "Območje ({area:,.1f} km²) presega omejitev 4000 km² "
-            "(zaščita 16 GB RAM na Hugging Face Spaces). Zmanjšajte radij ali poligon."
+            "Območje ({area:,.1f} km²) presega največjo dovoljeno velikost (4000 km²). "
+            "Zmanjšajte radij ali poligon."
         ),
         "aoi_large_warn": (
-            "Zelo veliko območje ({area:,.1f} km²): za hitro in stabilno delovanje znotraj 16 GB RAM "
+            "Zelo veliko območje ({area:,.1f} km²): za hitro in tekočo obdelavo "
             "priporočamo ločljivost **{res} m**."
         ),
         "bbox_expander": "Koordinatni okvir (D96/TM in WGS84)",
         "res_label": "Prostorska ločljivost obdelave [m]:",
         "res_recommended": "{r} m (priporočeno)",
         "res_plain": "{r} m",
-        "res_help": "Groba ločljivost (20 m / 30 m / 60 m) bistveno zmanjša porabo pomnilnika pri večjih območjih.",
+        "res_help": "Groba ločljivost (20 m / 30 m / 60 m) pospeši obdelavo pri večjih območjih.",
         "res_finer_warn": (
             "Izbrana ločljivost ({sel} m) je finejša od priporočene ({rec} m) za {area:,.1f} km² — "
-            "nalaganje lahko porabi več RAM-a."
+            "nalaganje lahko traja nekoliko dlje."
         ),
         "output_crs_label": "Izhodni koordinatni sistem (CRS):",
         "crs_d96_label": "EPSG:3794 (D96/TM — Slovenija)",
@@ -229,9 +229,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "help_download_index_tif": "Enokanalni float32 LZW GeoTIFF za {idx} v {crs}.",
         # Tab 3: Time Series & Change Detection
         "t3_sec_a_header": "A. Veččasovna analiza (časovna vrsta)",
-        "t3_sec_a_caption": "Pomnilniško varna sekvenčna obdelava (1 epoha naenkrat; epohe z < 10 % veljavnih pikslov se preskočijo).",
+        "t3_sec_a_caption": "Samodejna časovna analiza izbranih posnetkov (posnetki z manj kot 10 % jasnih pikslov se izločijo).",
         "t3_epochs_slider": "Največje število epoh za obdelavo:",
-        "t3_epochs_help": "Omejitev števila posnetkov ohranja hiter odziv aplikacije in nizko porabo RAM-a.",
+        "t3_epochs_help": "Omejitev števila posnetkov pospeši izračun časovne vrste.",
         "btn_compute_ts": "📈 Izračunaj časovno vrsto",
         "ts_progress": "Obdelujem epoho {cur}/{tot} ({date}) ...",
         "ts_error": "Napaka pri izračunu časovne vrste: {err}",
@@ -270,7 +270,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "swipe_hint": "Povlecite navpični drsnik levo ali desno (z miško ali prstom) za neposredno primerjavo stanja t₁ (levo) in t₂ (desno).",
         # Tab 3: Visual Timelapse
         "t3_sec_c_header": "🎬 Vizualni pregled sprememb skozi čas (Timelapse)",
-        "t3_sec_c_caption": "Pomnilniško varno generiranje animacije GIF (en posnetek naenkrat, maks. širina 700 px) in ročni drsnik po datumih.",
+        "t3_sec_c_caption": "Izdelava animacije GIF skozi izbrano časovno obdobje z ročnim drsnikom po datumih.",
         "tl_need_two_scenes": "Za izdelavo vizualnega Timelapse-a sta potrebna vsaj 2 najdena posnetka.",
         "tl_layer_label": "Vizualni sloj za Timelapse:",
         "tl_frames_label": "Število posnetkov (sličic):",
@@ -319,13 +319,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "basemap_topo_short": "🗺️ Topografska",
         "basemap_osm_short": "🛣️ OSM",
         "btn_place_search_short": "🔍 Poišči",
-        "ram_status_ok": "🟢 RAM OK ({area:,.1f} km² · {res} m)",
+        "ram_status_ok": "🟢 Območje pripravljeno ({area:,.1f} km² · {res} m)",
         "ram_status_warn": "🟡 Veliko območje ({area:,.1f} km²) — priporočena ločljivost {rec} m",
         "ram_status_finer": "🟡 Izbrana {sel} m < priporočena {rec} m ({area:,.1f} km²)",
         "ram_status_err": "🔴 Območje ({area:,.1f} km²) presega največjo dovoljeno velikost ({max_area:,.0f} km²)",
-        "aoi_clamped_info": "ℹ️ Območje je bilo samodejno omejeno na največjo dovoljeno velikost za razpoložljiv RAM ({max_area:,.0f} km²).",
-        "ram_auto_res_note": "⚡ Ločljivost samodejno prilagojena na {res} m za stabilno obdelavo v 1 GB RAM.",
-        "sidebar_geo_details_expander": "⚙️ Podrobnosti CRS, okvira in RAM zaščite",
+        "aoi_clamped_info": "ℹ️ Območje je bilo samodejno prilagojeno največji dovoljeni velikosti ({max_area:,.0f} km²).",
+        "ram_auto_res_note": "⚡ Ločljivost samodejno prilagojena na {res} m za hitro in stabilno obdelavo.",
+        "sidebar_geo_details_expander": "⚙️ Podrobnosti CRS in koordinatnega okvira",
         "crs_short_d96": "D96/TM (3794)",
         "crs_short_utm": "UTM 33N (32633)",
         # Part 2: Tab 2 sub-tabs & Cloud-Free Median Composite
@@ -334,8 +334,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "t2_subtab_tools": "🔍 Spektralni podpis & Raba tal",
         "comp_header": "☁️ Brezoblačni mediani mozaik obdobja (Cloud-Free Composite)",
         "comp_caption": (
-            "Vzporedno (4 niti, 16 GB RAM) združi do N najmanj oblačnih datumov, izloči oblake in sence "
-            "(SCL / QA_PIXEL) ter izračuna pikselsko mediano vseh jasnih opazovanj."
+            "Združi najmanj oblačne posnetke izbranega obdobja, samodejno izloči oblake in sence "
+            "ter ustvari enoten brezoblačni prikaz."
         ),
         "comp_mode_label": "Sloj brezoblačnega mozaika:",
         "comp_mode_rgb_nir": "Naravne barve (RGB) & Lažne barve (NIR: B04-B03-B02-B08)",
@@ -866,8 +866,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ws1_aoi_panel_empty": "Območje (AOI), senzor in iskanje posnetkov",
         "ws2_aoi_expander_prefix": "Območje analize (AOI)",
         "ws2_aoi_stale_hint": "🔄 Območje spremenjeno — kliknite »🔍 Osveži posnetke za časovno analizo« za posodobitev kataloga.",
-        "ws1_gee_auto_badge": "🌍 Veliko območje (> 250 km²) — samodejna obdelava v oblaku prek Google Earth Engine (brez omejitve RAM)",
-        "ws1_gee_required_hint": "⚠️ Izbrano območje ({area:.0f} km²) presega lokalno omejitev RAM za {sensor} (> 250 km²). V stranski vrstici povežite **Google Earth Engine (GEE)** za brezšivno obdelavo velikih območij, ALI zmanjšajte radij na ≤ 8 km / preklopite na **MODIS (500 m)**.",
+        "ws1_gee_auto_badge": "🌍 Veliko območje (> 250 km²) — samodejna obdelava v oblaku prek Google Earth Engine",
+        "ws1_gee_required_hint": "⚠️ Izbrano območje ({area:.0f} km²) presega lokalni prag za {sensor} (> 250 km²). V stranski vrstici povežite **Google Earth Engine (GEE)** za hitro obdelavo velikih območij, ALI zmanjšajte radij na ≤ 8 km / preklopite na **MODIS (500 m)**.",
         "ws1_gee_btn_composite": "🌍 Generiraj brezšivni GEE mozaik ({vis})",
         "ws1_gee_btn_index": "🌍 Izračunaj spektralni indeks {idx} v GEE",
         "ws1_gee_spinner": "Obdelujem v oblaku Google Earth Engine ({sensor} · {area:.0f} km²)…",
@@ -896,8 +896,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ws1_aoi_mode_geojson": "📂 GeoJSON",
         "ws2_comp_sar_info": "Brezoblačni optični mediani mozaik je na voljo za optična senzorja Sentinel-2 L2A in Landsat C2 L2 (Sentinel-1 SAR prodira skozi oblake).",
         "ws2_tools_divider": "Spektralni podpis & Raba tal (za izbrani posnetek)",
-        "sb_env_codespaces": "⚡ GitHub Codespaces (High RAM)",
-        "sb_env_hf_spaces": "🤗 Hugging Face Spaces (16 GB)",
+        "sb_env_codespaces": "⚡ GitHub Codespaces",
+        "sb_env_hf_spaces": "🤗 Hugging Face Spaces",
         "sb_env_streamlit_cloud": "☁️ Streamlit Cloud (1 GB)",
         "sb_env_local": "☁️ Cloud / Lokalno",
         "t1_empty_nodata_warn": "⚠️ Posnetek {date} nima veljavnih pikslov nad izbranim AOI ({pct:.1f} % veljavnih — prazen/nodata pas). Izberite drug datum na seznamu.",
@@ -1053,7 +1053,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gee_sidebar_expander": "🌍 Google Earth Engine (Opcijsko)",
         "gee_status_connected": "🟢 GEE aktiven ({project})",
         "gee_status_disconnected": "⚪ GEE ni povezan — privzeto Planetary Computer",
-        "gee_tooltip": "Opcijsko: omogoča strežniško obdelavo velikih območij (Amazonija, Grenlandija, Antarktika) v visoki ločljivosti brez omejitev RAM-a.",
+        "gee_tooltip": "Opcijsko: omogoča hitro strežniško obdelavo zelo velikih območij (regije, države, ledeniki) v visoki ločljivosti.",
         "gee_project_label": "GEE Project ID",
         "gee_project_placeholder": "npr. moj-gee-projekt",
         "gee_sa_json_label": "Service Account JSON (samo za to sejo)",
@@ -1067,7 +1067,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gee_engine_gee": "🌍 Google Earth Engine (Velika območja)",
         "gee_ai_badge": "🌍 Pogon: Google Earth Engine",
         "gee_ws3_run_btn": "🌍 Zaženi GEE časovno vrsto & Δ spremembe",
-        "gee_ws3_active_hint": "🌍 **Google Earth Engine aktiven:** Obdelava poteka na Googlovih strežnikih (dovoljen radij do 1.500 km za Landsat/Sentinel-2/MODIS brez lokalnih RAM omejitev).",
+        "gee_ws3_active_hint": "🌍 **Google Earth Engine aktiven:** Obdelava poteka neposredno na Googlovih strežnikih (dovoljen radij do 1.500 km za Landsat/Sentinel-2/MODIS).",
         "modis_ocean_gee_hint": "ℹ️ MOD09A1/MYD09A1 je kopenski/ledeniški produkt (odprti ocean je prozorno zamaskiran). Za visoko ločljivost (10–30 m) na velikih območjih lahko v stranski vrstici vklopite Google Earth Engine (GEE).",
         "ai_replay_saved_note": "☁️ Ta shranjen pogovor vsebuje besedilno poročilo. Satelitski posnetki in interaktivne karte niso shranjeni v JSON zaradi velikosti.",
         "ai_replay_btn": "🛰️ Ponovno naloži vizualne analize (brez AI)",
@@ -1177,26 +1177,26 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "geojson_crs_error": "GeoJSON coordinates are not in WGS84 (EPSG:4326 degrees).",
         "geojson_empty_error": "GeoJSON file contains no valid geometry.",
         "geojson_type_error": "Unsupported GeoJSON type: {gtype}.",
-        # Sidebar geodetic & RAM section
-        "sec_geodetic": "3. Geodetic & RAM Controls",
+        # Sidebar geodetic section
+        "sec_geodetic": "3. Geodetic Controls",
         "metric_area_km2": "Area [km²]",
         "metric_area_ha": "Area [ha]",
         "aoi_too_large": (
-            "AOI area ({area:,.1f} km²) exceeds the 4000 km² limit "
-            "(Hugging Face Spaces 16 GB RAM safeguard). Reduce the radius or polygon."
+            "AOI area ({area:,.1f} km²) exceeds the 4000 km² limit. "
+            "Reduce the radius or polygon."
         ),
         "aoi_large_warn": (
-            "Very large AOI ({area:,.1f} km²): for fast & stable processing within 16 GB RAM, "
+            "Very large AOI ({area:,.1f} km²): for fast & smooth processing, "
             "recommended resolution is **{res} m**."
         ),
         "bbox_expander": "Bounding Box Coordinates (D96/TM & WGS84)",
         "res_label": "Processing resolution [m]:",
         "res_recommended": "{r} m (recommended)",
         "res_plain": "{r} m",
-        "res_help": "Coarser resolutions (20 m / 30 m / 60 m) significantly reduce RAM usage on large AOIs.",
+        "res_help": "Coarser resolutions (20 m / 30 m / 60 m) speed up processing on large AOIs.",
         "res_finer_warn": (
             "Selected resolution ({sel} m) is finer than recommended ({rec} m) for {area:,.1f} km² — "
-            "loading may use more RAM."
+            "loading may take a bit longer."
         ),
         "output_crs_label": "Output Coordinate Reference System (CRS):",
         "crs_d96_label": "EPSG:3794 (D96/TM — Slovenia)",
@@ -1324,9 +1324,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "help_download_index_tif": "Single-band float32 LZW GeoTIFF of {idx} in {crs}.",
         # Tab 3: Time Series & Change Detection
         "t3_sec_a_header": "A. Multi-Temporal Time Series",
-        "t3_sec_a_caption": "Memory-safe sequential processing (1 epoch at a time; epochs with < 10% valid pixels are skipped).",
+        "t3_sec_a_caption": "Automated time-series analysis of selected acquisitions (scenes with < 10% valid pixels are skipped).",
         "t3_epochs_slider": "Maximum epochs to process:",
-        "t3_epochs_help": "Limits total epochs streamed to keep runtime responsive and RAM bounded.",
+        "t3_epochs_help": "Limits total epochs to keep time-series processing fast.",
         "btn_compute_ts": "📈 Compute Time Series",
         "ts_progress": "Processing epoch {cur}/{tot} ({date}) ...",
         "ts_error": "Error extracting time series: {err}",
@@ -1365,7 +1365,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "swipe_hint": "Drag the vertical divider left or right (mouse or touch) to directly compare t₁ (left) against t₂ (right).",
         # Tab 3: Visual Timelapse
         "t3_sec_c_header": "🎬 Visual Change Timelapse (GIF & Date Scrubber)",
-        "t3_sec_c_caption": "Memory-safe animated GIF generation (1 frame in RAM at a time, max width 700 px) with frame-by-frame date scrubbing.",
+        "t3_sec_c_caption": "Generates an animated GIF across the selected date range with a frame-by-frame date scrubber.",
         "tl_need_two_scenes": "At least 2 scenes are required to create a visual timelapse.",
         "tl_layer_label": "Visual layer for timelapse:",
         "tl_frames_label": "Number of frames:",
@@ -1414,13 +1414,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "basemap_topo_short": "🗺️ Topo",
         "basemap_osm_short": "🛣️ OSM",
         "btn_place_search_short": "🔍 Find",
-        "ram_status_ok": "🟢 RAM OK ({area:,.1f} km² · {res} m)",
+        "ram_status_ok": "🟢 Area ready ({area:,.1f} km² · {res} m)",
         "ram_status_warn": "🟡 Large AOI ({area:,.1f} km²) — recommended resolution {rec} m",
         "ram_status_finer": "🟡 Selected {sel} m < recommended {rec} m ({area:,.1f} km²)",
-        "ram_status_err": "🔴 AOI ({area:,.1f} km²) exceeds the {max_area:,.0f} km² RAM limit",
-        "aoi_clamped_info": "ℹ️ The AOI was automatically clamped to the maximum allowed size for available RAM ({max_area:,.0f} km²).",
-        "ram_auto_res_note": "⚡ Resolution automatically adjusted to {res} m for stable processing within 1 GB RAM.",
-        "sidebar_geo_details_expander": "⚙️ CRS, Bounding Box & RAM Guard Details",
+        "ram_status_err": "🔴 AOI ({area:,.1f} km²) exceeds the {max_area:,.0f} km² limit",
+        "aoi_clamped_info": "ℹ️ The AOI was automatically clamped to the maximum allowed size ({max_area:,.0f} km²).",
+        "ram_auto_res_note": "⚡ Resolution automatically adjusted to {res} m for fast and smooth processing.",
+        "sidebar_geo_details_expander": "⚙️ CRS & Bounding Box Details",
         "crs_short_d96": "D96/TM (3794)",
         "crs_short_utm": "UTM 33N (32633)",
         # Part 2: Tab 2 sub-tabs & Cloud-Free Median Composite
@@ -1429,8 +1429,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "t2_subtab_tools": "🔍 Spectral Signature & Land Cover",
         "comp_header": "☁️ Cloud-Free Temporal Median Composite",
         "comp_caption": (
-            "Streams up to N least-cloudy dates in parallel (4 threads, 16 GB RAM), masks clouds & shadows "
-            "(SCL / QA_PIXEL), and computes the pixel-wise median across all clear observations."
+            "Combines the clearest scenes across the selected date range, automatically masks clouds and shadows, "
+            "and produces a unified cloud-free composite."
         ),
         "comp_mode_label": "Cloud-free composite layer:",
         "comp_mode_rgb_nir": "True Color (RGB) & False Color (NIR: B04-B03-B02-B08)",
@@ -1961,8 +1961,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ws1_aoi_panel_empty": "Area of interest (AOI), sensor & scene search",
         "ws2_aoi_expander_prefix": "Analysis area of interest (AOI)",
         "ws2_aoi_stale_hint": "🔄 Area of interest changed — click '🔍 Refresh Scenes for Time-Series Analysis' to update the catalog.",
-        "ws1_gee_auto_badge": "🌍 Large area (> 250 km²) — automatic cloud processing via Google Earth Engine (no RAM limit)",
-        "ws1_gee_required_hint": "⚠️ Selected area ({area:.0f} km²) exceeds the local RAM threshold for {sensor} (> 250 km²). Connect **Google Earth Engine (GEE)** in the sidebar for seamless large-area cloud processing, OR reduce radius to ≤ 8 km / switch to **MODIS (500 m)**.",
+        "ws1_gee_auto_badge": "🌍 Large area (> 250 km²) — automatic cloud processing via Google Earth Engine",
+        "ws1_gee_required_hint": "⚠️ Selected area ({area:.0f} km²) exceeds the local threshold for {sensor} (> 250 km²). Connect **Google Earth Engine (GEE)** in the sidebar for fast large-area cloud processing, OR reduce radius to ≤ 8 km / switch to **MODIS (500 m)**.",
         "ws1_gee_btn_composite": "🌍 Build Seamless GEE Composite ({vis})",
         "ws1_gee_btn_index": "🌍 Compute {idx} Spectral Index in GEE",
         "ws1_gee_spinner": "Processing in Google Earth Engine cloud ({sensor} · {area:.0f} km²)…",
@@ -1991,8 +1991,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ws1_aoi_mode_geojson": "📂 GeoJSON",
         "ws2_comp_sar_info": "Cloud-free optical median composite applies to optical sensors Sentinel-2 L2A and Landsat C2 L2 (Sentinel-1 SAR penetrates clouds).",
         "ws2_tools_divider": "Spectral Signature & Land Cover (for selected scene)",
-        "sb_env_codespaces": "⚡ GitHub Codespaces (High RAM)",
-        "sb_env_hf_spaces": "🤗 Hugging Face Spaces (16 GB)",
+        "sb_env_codespaces": "⚡ GitHub Codespaces",
+        "sb_env_hf_spaces": "🤗 Hugging Face Spaces",
         "sb_env_streamlit_cloud": "☁️ Streamlit Cloud (1 GB)",
         "sb_env_local": "☁️ Cloud / Local",
         "t1_empty_nodata_warn": "⚠️ Scene {date} has no valid pixels over the selected AOI ({pct:.1f}% valid — empty/nodata swath). Please choose another acquisition date.",
@@ -2148,7 +2148,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gee_sidebar_expander": "🌍 Google Earth Engine (Optional)",
         "gee_status_connected": "🟢 GEE active ({project})",
         "gee_status_disconnected": "⚪ GEE not connected — Planetary Computer default",
-        "gee_tooltip": "Optional: enables server-side processing of huge regions (Amazon, Greenland, Antarctica) at high resolution without RAM limits.",
+        "gee_tooltip": "Optional: enables fast server-side processing of large regions (countries, mountain ranges, glaciers) at high resolution.",
         "gee_project_label": "GEE Project ID",
         "gee_project_placeholder": "e.g. my-gee-project",
         "gee_sa_json_label": "Service Account JSON (session-only)",
@@ -2162,7 +2162,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "gee_engine_gee": "🌍 Google Earth Engine (Large Regions)",
         "gee_ai_badge": "🌍 Engine: Google Earth Engine",
         "gee_ws3_run_btn": "🌍 Run GEE Time Series & Δ Change",
-        "gee_ws3_active_hint": "🌍 **Google Earth Engine active:** Processing runs on Google's servers (radius up to 1,500 km unlocked for Landsat/Sentinel-2/MODIS without local RAM limits).",
+        "gee_ws3_active_hint": "🌍 **Google Earth Engine active:** Processing runs directly on Google's servers (radius up to 1,500 km unlocked for Landsat/Sentinel-2/MODIS).",
         "modis_ocean_gee_hint": "ℹ️ MOD09A1/MYD09A1 is a land/ice-sheet product (open ocean is masked transparent). For high-resolution (10–30 m) continental analysis, enable optional Google Earth Engine (GEE) in the Sidebar.",
         "ai_replay_saved_note": "☁️ This saved conversation contains the text report. Satellite imagery and interactive maps are omitted from JSON to keep cloud saves compact.",
         "ai_replay_btn": "🛰️ Reload visual analyses (no AI)",

@@ -1608,6 +1608,44 @@ def _gee_s1_composite_lazy(
     return composite, cnt
 
 
+def _extract_collection_date_meta(
+    col: Any,
+    fallback_start: str,
+    fallback_end: str,
+) -> dict[str, Any]:
+    """Extract exact ``latest_scene_date``, ``earliest_scene_date``, and top-3 ``recent_scene_dates``."""
+    try:
+        if col is None:
+            raise ValueError("empty collection")
+        ts_raw = _gee_call_with_retry(
+            lambda: col.limit(200).aggregate_array("system:time_start").getInfo()
+        )
+        dates_set: set[str] = set()
+        if isinstance(ts_raw, list):
+            for ts in ts_raw:
+                if ts is None:
+                    continue
+                try:
+                    dt = datetime.fromtimestamp(float(ts) / 1000.0, tz=timezone.utc)
+                    dates_set.add(dt.strftime("%Y-%m-%d"))
+                except Exception:
+                    continue
+        if dates_set:
+            ordered_desc = sorted(dates_set, reverse=True)
+            return {
+                "latest_scene_date": ordered_desc[0],
+                "earliest_scene_date": ordered_desc[-1],
+                "recent_scene_dates": ordered_desc[:3],
+            }
+    except Exception:
+        pass
+    return {
+        "latest_scene_date": str(fallback_end),
+        "earliest_scene_date": str(fallback_start),
+        "recent_scene_dates": [str(fallback_end)],
+    }
+
+
 def _build_ws1_s2_fast_composite(
     region: Any,
     start_iso: str,
@@ -1615,7 +1653,7 @@ def _build_ws1_s2_fast_composite(
     *,
     max_cloud_pct: float = 20.0,
     area_km2: float = 1_000.0,
-) -> tuple[Any, int]:
+) -> tuple[Any, int, dict[str, Any]]:
     """Build a timeout-proof Sentinel-2 SR Harmonized composite for live XYZ tiles.
 
     - Scales reflectance cleanly via ``.divide(10000.0)`` (`0.0–1.0`).
@@ -1659,18 +1697,19 @@ def _build_ws1_s2_fast_composite(
         relaxed_col = base_col.filter(ee.Filter.lte("CLOUDY_PIXEL_PERCENTAGE", max(45.0, thr)))
         n_rel = int(_gee_call_with_retry(lambda: relaxed_col.size().getInfo()))
         if n_rel <= 0:
-            return None, 0
+            return None, 0, {"latest_scene_date": None, "earliest_scene_date": None, "recent_scene_dates": []}
         use_col = relaxed_col
         n_matched = n_rel
 
     capped = use_col.sort("CLOUDY_PIXEL_PERCENTAGE", True).limit(180)
+    date_meta = _extract_collection_date_meta(capped, start_iso, end_excl_iso)
     prepped = capped.map(_prep_s2_ws1)
     if float(area_km2) > 50_000.0:
         # Sort descending so lowest-cloud scenes paint on top in .mosaic() (< 1s live XYZ tiles!)
         composite = prepped.sort("CLOUDY_PIXEL_PERCENTAGE", False).mosaic().clip(region)
     else:
         composite = prepped.median().clip(region)
-    return composite, min(n_matched, 180)
+    return composite, min(n_matched, 180), date_meta
 
 
 def _build_ws1_sensor_composite_lazy(
@@ -1680,22 +1719,51 @@ def _build_ws1_sensor_composite_lazy(
     end_iso: str,
     max_cloud_pct: float = 20.0,
     area_km2: float = 1_000.0,
-) -> tuple[Any, Any, str]:
-    """Return ``(composite_ee_img, scene_count_or_ee_num, sensor_norm)`` for Workspace 1 GEE calls."""
+) -> tuple[Any, Any, str, dict[str, Any]]:
+    """Return ``(composite_ee_img, scene_count_or_ee_num, sensor_norm, date_meta)`` for Workspace 1 GEE calls."""
     s_low = str(sensor or "sentinel-2-l2a").strip().lower()
     if "s1" in s_low or "sentinel-1" in s_low or "sar" in s_low:
         img, cnt = _gee_s1_composite_lazy(region, start_iso, end_iso)
-        return img, cnt, "sentinel-1-rtc"
+        s1_col = (
+            ee.ImageCollection("COPERNICUS/S1_GRD")
+            .filterBounds(region)
+            .filterDate(start_iso, end_iso)
+            .filter(ee.Filter.eq("instrumentMode", "IW"))
+            .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
+            .sort("system:time_start", False)
+        )
+        dmeta = _extract_collection_date_meta(s1_col, start_iso, end_iso)
+        return img, cnt, "sentinel-1-rtc", dmeta
     if "landsat" in s_low:
         img, cnt, _ = _gee_landsat_composite_lazy(region, start_iso, end_iso)
-        return img, cnt, "landsat-c2-l2"
+        ls_col = (
+            ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
+            .filterBounds(region)
+            .filterDate(start_iso, end_iso)
+            .merge(
+                ee.ImageCollection("LANDSAT/LC09/C02/T1_L2")
+                .filterBounds(region)
+                .filterDate(start_iso, end_iso)
+            )
+            .filter(ee.Filter.lt("CLOUD_COVER", 75))
+            .sort("system:time_start", False)
+        )
+        dmeta = _extract_collection_date_meta(ls_col, start_iso, end_iso)
+        return img, cnt, "landsat-c2-l2", dmeta
     if "modis" in s_low:
         img, cnt = _gee_modis_composite_lazy(region, start_iso, end_iso)
-        return img, cnt, "modis-09A1-061"
-    img, cnt = _build_ws1_s2_fast_composite(
+        mod_col = (
+            ee.ImageCollection("MODIS/061/MOD09A1")
+            .filterBounds(region)
+            .filterDate(start_iso, end_iso)
+            .sort("system:time_start", False)
+        )
+        dmeta = _extract_collection_date_meta(mod_col, start_iso, end_iso)
+        return img, cnt, "modis-09A1-061", dmeta
+    img, cnt, dmeta = _build_ws1_s2_fast_composite(
         region, start_iso, end_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
     )
-    return img, cnt, "sentinel-2-l2a"
+    return img, cnt, "sentinel-2-l2a", dmeta
 
 
 def _coerce_date(d: Any, fallback: date) -> date:
@@ -1750,6 +1818,7 @@ def gee_build_composite_and_tiles(
     max_cloud_pct: float = 20.0,
     vis_mode: str = "RGB",
     polygon_geojson: Mapping[str, Any] | None = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     """Build a seamless cloud-free GEE composite and return a fast native Leaflet XYZ Tile URL."""
     if not is_gee_ready():
@@ -1764,7 +1833,9 @@ def gee_build_composite_and_tiles(
     area_km2 = _bbox_area_km2(bbox_wgs84)
     scale_m = select_gee_ws1_scale_m(area_km2)
     region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
-    composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
+    if callable(progress_cb):
+        progress_cb("1/2 Iskanje posnetkov in izdelava brezoblačnega mozaika v GEE...")
+    composite, col_cnt, sensor_norm, date_meta = _build_ws1_sensor_composite_lazy(
         region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
     )
 
@@ -1791,8 +1862,14 @@ def gee_build_composite_and_tiles(
             f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
         )
 
+    if callable(progress_cb):
+        progress_cb("2/2 Priprava hitrega kartografskega sloja XYZ...")
     map_id = _gee_call_with_retry(lambda: composite.getMapId(vis_params))
     tile_url = str(map_id["tile_fetcher"].url_format)
+
+    latest_d = str(date_meta.get("latest_scene_date") or e_disp_iso)
+    earliest_d = str(date_meta.get("earliest_scene_date") or s_iso)
+    recent_ds = list(date_meta.get("recent_scene_dates") or [latest_d])
 
     w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
     return {
@@ -1801,6 +1878,9 @@ def gee_build_composite_and_tiles(
         "n_scenes": n_scenes,
         "start_date": s_iso,
         "end_date": e_disp_iso,
+        "latest_scene_date": latest_d,
+        "earliest_scene_date": earliest_d,
+        "recent_scene_dates": recent_ds,
         "window_expanded": window_expanded,
         "scale_m": int(scale_m),
         "area_km2": round(float(area_km2), 1),
@@ -1819,6 +1899,7 @@ def gee_compute_spectral_index_map(
     end_date: Any = None,
     max_cloud_pct: float = 20.0,
     polygon_geojson: Mapping[str, Any] | None = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     """Compute a server-side spectral index on a cloud-free GEE composite and return XYZ tiles + exact stats."""
     if not is_gee_ready():
@@ -1837,7 +1918,9 @@ def gee_compute_spectral_index_map(
     area_km2 = _bbox_area_km2(bbox_wgs84)
     scale_m = select_gee_ws1_scale_m(area_km2)
     region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
-    composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
+    if callable(progress_cb):
+        progress_cb("1/3 Iskanje posnetkov in izdelava brezoblačnega mozaika v GEE...")
+    composite, col_cnt, sensor_norm, date_meta = _build_ws1_sensor_composite_lazy(
         region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
     )
     if sensor_norm == "sentinel-1-rtc":
@@ -1849,6 +1932,8 @@ def gee_compute_spectral_index_map(
             f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
         )
 
+    if callable(progress_cb):
+        progress_cb(f"2/3 Izračun spektralnega indeksa {idx_code} in priprava sloja...")
     idx_img = gee_compute_index(composite, idx_code).clip(region)
     vis_meta = get_gee_index_vis(idx_code)
     vmin = float(vis_meta["min"])
@@ -1859,6 +1944,8 @@ def gee_compute_spectral_index_map(
     map_id = _gee_call_with_retry(lambda: idx_img.getMapId(vis_params))
     tile_url = str(map_id["tile_fetcher"].url_format)
 
+    if callable(progress_cb):
+        progress_cb(f"3/3 Izračun statistike in površinske porazdelitve razredov {idx_code}...")
     # Combined server-side summary statistics in a single reduceRegion call
     combined_reducer = (
         ee.Reducer.mean()
@@ -1935,6 +2022,10 @@ def gee_compute_spectral_index_map(
         for i in range(4)
     ]
 
+    latest_d = str(date_meta.get("latest_scene_date") or e_disp_iso)
+    earliest_d = str(date_meta.get("earliest_scene_date") or s_iso)
+    recent_ds = list(date_meta.get("recent_scene_dates") or [latest_d])
+
     w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
     return {
         "engine": "gee",
@@ -1945,6 +2036,9 @@ def gee_compute_spectral_index_map(
         "area_km2": round(float(area_km2), 1),
         "start_date": s_iso,
         "end_date": e_disp_iso,
+        "latest_scene_date": latest_d,
+        "earliest_scene_date": earliest_d,
+        "recent_scene_dates": recent_ds,
         "window_expanded": window_expanded,
         "sensor": sensor_norm,
         "vmin": vmin,
@@ -1955,4 +2049,5 @@ def gee_compute_spectral_index_map(
         "class_breakdown": class_breakdown,
         "bounds_4326": [[s, w], [n, e]],
     }
+
 

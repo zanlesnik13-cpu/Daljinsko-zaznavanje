@@ -4443,9 +4443,12 @@ def _render_ws1_gee_composite_panel(
         disabled=(bbox_4326 is None),
         key=f"{key_prefix}_gee_run_btn",
     ):
-        with st.spinner(
-            t("ws1_gee_spinner", lang=lang, sensor=SENSOR_META[sensor]["short_name"], area=area_km2)
-        ):
+        _st_lbl = (
+            f"Generiram GEE mozaik ({SENSOR_META[sensor]['short_name']} · {vis_mode})..."
+            if lang == "sl"
+            else f"Building GEE composite ({SENSOR_META[sensor]['short_name']} · {vis_mode})..."
+        )
+        with st.status(_st_lbl, expanded=True) as _gee_status:
             try:
                 res = gee_build_composite_and_tiles(
                     bbox_4326,
@@ -4455,18 +4458,41 @@ def _render_ws1_gee_composite_panel(
                     max_cloud_pct=float(max_cloud_cover),
                     vis_mode=str(vis_mode),
                     polygon_geojson=aoi_polygon_4326,
+                    progress_cb=lambda msg: _gee_status.write(msg),
                 )
                 st.session_state[state_key] = res
+                _gee_status.update(
+                    label=(
+                        f"GEE mozaik pripravljen ({res['n_scenes']} posnetkov · zadnji {res.get('latest_scene_date', res['end_date'])})"
+                        if lang == "sl"
+                        else f"GEE composite ready ({res['n_scenes']} scenes · latest {res.get('latest_scene_date', res['end_date'])})"
+                    ),
+                    state="complete",
+                    expanded=False,
+                )
             except Exception as exc:
+                _gee_status.update(label="GEE napaka" if lang == "sl" else "GEE error", state="error", expanded=False)
                 st.error(f"GEE: {exc}")
 
     res_show = st.session_state.get(state_key)
     if isinstance(res_show, dict) and res_show.get("tile_url"):
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Senzor" if lang == "sl" else "Sensor", SENSOR_META.get(res_show["sensor"], {}).get("short_name", res_show["sensor"]))
+        latest_d = str(res_show.get("latest_scene_date") or res_show.get("end_date") or "—")
+        earliest_d = str(res_show.get("earliest_scene_date") or res_show.get("start_date") or "—")
+        recent_ds = [str(d) for d in (res_show.get("recent_scene_dates") or []) if d]
+
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", latest_d)
         c2.metric("Posnetki v mozaiku" if lang == "sl" else "Scenes in Mosaic", f"{res_show['n_scenes']}")
-        c3.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{res_show['scale_m']} m")
-        c4.metric("Površina AOI" if lang == "sl" else "AOI Area", f"{res_show['area_km2']:,.1f} km²")
+        c3.metric("Senzor" if lang == "sl" else "Sensor", SENSOR_META.get(res_show["sensor"], {}).get("short_name", res_show["sensor"]))
+        c4.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{res_show['scale_m']} m")
+        c5.metric("Površina AOI" if lang == "sl" else "AOI Area", f"{res_show['area_km2']:,.1f} km²")
+
+        _recent_str = ", ".join(recent_ds[:3]) if recent_ds else latest_d
+        st.caption(
+            f"📅 **Razpon posnetkov v mozaiku:** {earliest_d} → {latest_d} · **Najnovejši datumi:** {_recent_str}"
+            if lang == "sl"
+            else f"📅 **Mosaic scene range:** {earliest_d} → {latest_d} · **Most recent dates:** {_recent_str}"
+        )
 
         op_pct = st.slider(
             "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
@@ -4478,7 +4504,9 @@ def _render_ws1_gee_composite_panel(
         )
         _render_ws1_gee_tile_map(
             tile_url=res_show["tile_url"],
-            layer_name=f"🌍 GEE {res_show['vis_mode']} ({res_show['start_date']} → {res_show['end_date']})",
+            layer_name=f"🌍 GEE {res_show['vis_mode']} ({earliest_d} → {latest_d}, zadnji: {latest_d})"
+            if lang == "sl"
+            else f"🌍 GEE {res_show['vis_mode']} ({earliest_d} → {latest_d}, latest: {latest_d})",
             bounds_4326=res_show.get("bounds_4326"),
             center_lat=center_lat,
             center_lon=center_lon,
@@ -4526,9 +4554,12 @@ def _render_ws1_gee_index_panel(
         disabled=(bbox_4326 is None),
         key="ws1_gee_idx_run_btn",
     ):
-        with st.spinner(
-            t("ws1_gee_spinner", lang=lang, sensor=SENSOR_META[sensor]["short_name"], area=area_km2)
-        ):
+        _idx_st_lbl = (
+            f"Izračun spektralnega indeksa {chosen_idx} v GEE ({SENSOR_META[sensor]['short_name']})..."
+            if lang == "sl"
+            else f"Computing {chosen_idx} spectral index in GEE ({SENSOR_META[sensor]['short_name']})..."
+        )
+        with st.status(_idx_st_lbl, expanded=True) as _idx_status:
             try:
                 idx_res = gee_compute_spectral_index_map(
                     bbox_4326,
@@ -4538,31 +4569,56 @@ def _render_ws1_gee_index_panel(
                     end_date=end_date,
                     max_cloud_pct=float(max_cloud_cover),
                     polygon_geojson=aoi_polygon_4326,
+                    progress_cb=lambda msg: _idx_status.write(msg),
                 )
                 st.session_state["ws1_gee_idx_res"] = idx_res
+                _idx_status.update(
+                    label=(
+                        f"Indeks {chosen_idx} izračunan ({idx_res['n_scenes']} posnetkov · zadnji {idx_res.get('latest_scene_date', idx_res['end_date'])})"
+                        if lang == "sl"
+                        else f"{chosen_idx} computed ({idx_res['n_scenes']} scenes · latest {idx_res.get('latest_scene_date', idx_res['end_date'])})"
+                    ),
+                    state="complete",
+                    expanded=False,
+                )
             except Exception as exc:
+                _idx_status.update(label="GEE napaka" if lang == "sl" else "GEE error", state="error", expanded=False)
                 st.error(f"GEE: {exc}")
 
     idx_show = st.session_state.get("ws1_gee_idx_res")
     if isinstance(idx_show, dict) and idx_show.get("tile_url"):
         st_d = idx_show.get("stats") or {}
+        latest_d = str(idx_show.get("latest_scene_date") or idx_show.get("end_date") or "—")
+        earliest_d = str(idx_show.get("earliest_scene_date") or idx_show.get("start_date") or "—")
+        recent_ds = [str(d) for d in (idx_show.get("recent_scene_dates") or []) if d]
+
         def _fv(k: str) -> str:
             v = st_d.get(k)
             return f"{float(v):.3f}" if (v is not None and np.isfinite(float(v))) else "—"
 
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric(t("m_mean"), _fv("mean"))
-        m2.metric(t("m_median"), _fv("median"))
-        m3.metric("P10 / P90", f"{_fv('p10')} / {_fv('p90')}")
-        m4.metric("Min / Max", f"{_fv('min')} / {_fv('max')}")
-        m5.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{idx_show['scale_m']} m ({idx_show['n_scenes']} posn.)")
+        m1, m2, m3, m4, m5, m6 = st.columns(6)
+        m1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", latest_d)
+        m2.metric(t("m_mean"), _fv("mean"))
+        m3.metric(t("m_median"), _fv("median"))
+        m4.metric("P10 / P90", f"{_fv('p10')} / {_fv('p90')}")
+        m5.metric("Min / Max", f"{_fv('min')} / {_fv('max')}")
+        m6.metric("Posnetki / merilo" if lang == "sl" else "Scenes / Scale", f"{idx_show['n_scenes']} · {idx_show['scale_m']} m")
+
+        _recent_idx_str = ", ".join(recent_ds[:3]) if recent_ds else latest_d
+        st.caption(
+            f"📅 **Razpon posnetkov:** {earliest_d} → {latest_d} · **Najnovejši datumi:** {_recent_idx_str}"
+            if lang == "sl"
+            else f"📅 **Scene range:** {earliest_d} → {latest_d} · **Most recent dates:** {_recent_idx_str}"
+        )
 
         st.markdown(
             build_horizontal_colorbar_html(
                 cmap_name=str(idx_show.get("cmap", "RdYlGn")),
                 vmin=float(idx_show.get("vmin", -0.2)),
                 vmax=float(idx_show.get("vmax", 0.9)),
-                label=f"{idx_show['index_name']} (GEE · {idx_show['start_date']} → {idx_show['end_date']})",
+                label=f"{idx_show['index_name']} (GEE · {earliest_d} → {latest_d} · zadnji: {latest_d})"
+                if lang == "sl"
+                else f"{idx_show['index_name']} (GEE · {earliest_d} → {latest_d} · latest: {latest_d})",
             ),
             unsafe_allow_html=True,
         )
@@ -4576,7 +4632,9 @@ def _render_ws1_gee_index_panel(
         )
         _render_ws1_gee_tile_map(
             tile_url=idx_show["tile_url"],
-            layer_name=f"🌍 GEE {idx_show['index_name']} ({idx_show['start_date']} → {idx_show['end_date']})",
+            layer_name=f"🌍 GEE {idx_show['index_name']} (zadnji: {latest_d})"
+            if lang == "sl"
+            else f"🌍 GEE {idx_show['index_name']} (latest: {latest_d})",
             bounds_4326=idx_show.get("bounds_4326"),
             center_lat=center_lat,
             center_lon=center_lon,
@@ -6375,79 +6433,64 @@ def _render_cartography_fragment(
     summary_df: pd.DataFrame,
     default_scene_idx: int,
     lang: str,
+    center_lat: float | None = None,
+    center_lon: float | None = None,
+    fallback_bbox: list[float] | None = None,
 ) -> None:
     """Fragment za QGIS-slog kartografski studio (300 DPI PDF/PNG/GeoTIFF) brez ponovnega zagona aplikacije."""
     st.subheader(t("carto_header"))
     st.caption(t("carto_intro"))
 
-    carto_sources = _collect_carto_sources(lang)
+    eff_bbox = active_bbox or fallback_bbox
+    eff_lat = float(center_lat if center_lat is not None else st.session_state.get("map_lat", 46.0569))
+    eff_lon = float(center_lon if center_lon is not None else st.session_state.get("map_lon", 14.5058))
+    if eff_bbox is None:
+        _r_def = max(500.0, float(st.session_state.get("map_radius_m", 2000)))
+        eff_bbox, _ = create_bbox_from_center(eff_lat, eff_lon, _r_def)
 
-    if not carto_sources:
-        st.info(t("carto_no_layers_info"))
-        if search_performed and items and not summary_df.empty:
-            if st.button(
-                t("carto_btn_quick_load"),
-                type="primary",
-                key="tab4_quick_load_btn",
-            ):
-                is_sar_ql = active_sensor == SENSOR_S1
-                ql_vis = "SAR_FC" if is_sar_ql else "RGB"
-                ql_bands = (
-                    SAR_VIS_SPECS[ql_vis]["bands"]
-                    if is_sar_ql
-                    else OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
-                )
-                ql_vars = (
-                    SAR_VIS_SPECS[ql_vis]["var_names"]
-                    if is_sar_ql
-                    else OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
-                )
-                ql_row = summary_df.iloc[default_scene_idx]
-                ql_item = items[default_scene_idx]
-                with st.spinner(t("carto_quick_load_spinner", crs=target_crs)):
-                    try:
-                        ds_ql = load_scene(
-                            sensor=active_sensor,
-                            item=ql_item,
-                            bbox_4326=active_bbox,
-                            bands=ql_bands,
-                            target_epsg=target_crs,
-                            resolution=int(selected_resolution),
-                            aoi_polygon_4326=active_polygon,
-                        )
-                        ql_tif = export_to_geotiff_bytes(ds_ql[ql_vars], target_epsg=target_crs)
-                        epsg_num_ql = target_crs.split(":")[-1]
-                        ql_fname = (
-                            f"{active_sensor_cfg['file_prefix']}_{ql_vis}_"
-                            f"{ql_row['date_str']}_EPSG{epsg_num_ql}_{selected_resolution}m.tif"
-                        )
-                        st.session_state["loaded_scene_ds"] = ds_ql
-                        st.session_state["loaded_scene_display_ds"] = ds_ql
-                        st.session_state["loaded_scene_overlay_cache"] = None
-                        st.session_state["loaded_scene_meta"] = {
-                            "sensor": active_sensor,
-                            "sensor_name": active_sensor_cfg["short_name"],
-                            "date_str": str(ql_row["date_str"]),
-                            "cloud_cover": (
-                                None if pd.isna(ql_row["cloud_cover"]) else float(ql_row["cloud_cover"])
-                            ),
-                            "mgrs_tile": _format_tile_label(str(ql_row["mgrs_tile"]), sensor=active_sensor),
-                            "platform": str(ql_row["platform"]),
-                            "scene_id": str(ql_row["id"]),
-                            "crs": target_crs,
-                            "resolution_m": int(selected_resolution),
-                            "bands": ql_vars,
-                            "vis_code": ql_vis,
-                            "area_km2": float(st.session_state["search_area_km2"] or area_km2),
-                            "expanded_pan": False,
-                        }
-                        st.session_state["loaded_tif_bytes"] = ql_tif
-                        st.session_state["loaded_tif_filename"] = ql_fname
-                        gc.collect()
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(t("load_scene_error", err=exc))
-        return
+    eff_loc_lbl = str(st.session_state.get("active_location_label") or f"{eff_lat:.4f}°, {eff_lon:.4f}°")
+
+    carto_sources = _collect_carto_sources(lang)
+    has_loaded_sat_layer = len(carto_sources) > 0
+
+    # Always include an immediate AOI Basemap + Copernicus DEM 30m source so Kartografija works on 1st load
+    carto_sources.append(
+        {
+            "id": "aoi_dem_base",
+            "is_lazy_dem": True,
+            "label": (
+                f"🗺️ Aktivno območje AOI — Relief (Copernicus DEM 30 m) · {eff_loc_lbl}"
+                if lang == "sl"
+                else f"🗺️ Active AOI — Relief (Copernicus DEM 30 m) · {eff_loc_lbl}"
+            ),
+            "raster": None,
+            "crs": target_crs,
+            "is_rgb": False,
+            "bands": None,
+            "use_percentile_stretch": False,
+            "gamma": 1.0,
+            "cmap_name": "terrain",
+            "vmin": None,
+            "vmax": None,
+            "discrete_items": None,
+            "legend_title": "Nadmorska višina [m]" if lang == "sl" else "Elevation [m]",
+            "legend_units": "m",
+            "stats_summary": [
+                ("Lokacija" if lang == "sl" else "Location", eff_loc_lbl),
+                ("Površina AOI" if lang == "sl" else "AOI Area", f"{area_km2:,.1f} km²"),
+            ],
+            "default_title": f"{'Topografska karta reliefa' if lang == 'sl' else 'Topographic Relief Map'} — {eff_loc_lbl}",
+            "default_subtitle": f"Copernicus DEM 30 m | {format_crs_label(target_crs, short=True)}",
+            "sensor_label": "Copernicus DEM 30 m",
+            "date_label": date.today().isoformat(),
+            "resolution_m": 30.0,
+            "tif_bytes": None,
+            "tif_filename": f"copernicus_dem_{date.today().isoformat()}.tif",
+            "file_stem": f"aoi_dem_{date.today().isoformat()}",
+            "aoi_bbox_4326": eff_bbox,
+            "aoi_polygon_4326": active_polygon,
+        }
+    )
 
     # Apply any pending 1-click preset or AI layout overrides BEFORE instantiating widgets
     pending_preset = st.session_state.pop("tab4_pending_preset", None)
@@ -6497,8 +6540,10 @@ def _render_cartography_fragment(
         if pending_src in src_ids:
             st.session_state["tab4_source_select"] = pending_src
             st.session_state["tab4_last_src_sig"] = None
+        if st.session_state.get("tab4_source_select") not in src_ids:
+            st.session_state["tab4_source_select"] = src_ids[0]
 
-        # --- EXPANDER 1: Layer, Paper & Theme + 1-Click Quick Presets ---
+        # --- EXPANDER 1: Layer, CRS, Paper & Theme + 1-Click Quick Presets ---
         with st.expander(t("carto_exp_1_layer"), expanded=True):
             selected_src_id = _touch_selector(
                 t("carto_layer_label"),
@@ -6508,7 +6553,88 @@ def _render_cartography_fragment(
                 key="tab4_source_select",
                 use_pills=True,
             )
-            src = src_map[selected_src_id]
+            src = dict(src_map[selected_src_id])
+
+            # Compact CRS selector directly in Kartografija (D96/TM, D48/GK, Auto UTM)
+            _carto_crs_mode = _touch_selector(
+                t("output_crs_label"),
+                options=CRS_MODE_KEYS,
+                default=str(st.session_state.get("sidebar_crs_mode", "auto")),
+                format_func=lambda m, _lang=lang: t(CRS_MODE_I18N[m], lang=_lang),
+                key="tab4_crs_mode_select",
+                use_pills=True,
+            )
+            st.session_state["sidebar_crs_mode"] = str(_carto_crs_mode)
+            carto_target_crs, _ = get_best_metric_crs(eff_lat, eff_lon, mode=str(_carto_crs_mode))
+            if src.get("is_lazy_dem"):
+                src["crs"] = carto_target_crs
+                src["default_subtitle"] = f"Copernicus DEM 30 m | {format_crs_label(carto_target_crs, short=True)}"
+
+            if not has_loaded_sat_layer and search_performed and items and not summary_df.empty:
+                if st.button(
+                    t("carto_btn_quick_load"),
+                    type="secondary",
+                    width="stretch",
+                    key="tab4_quick_load_btn",
+                ):
+                    is_sar_ql = active_sensor == SENSOR_S1
+                    ql_vis = "SAR_FC" if is_sar_ql else "RGB"
+                    ql_bands = (
+                        SAR_VIS_SPECS[ql_vis]["bands"]
+                        if is_sar_ql
+                        else OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
+                    )
+                    ql_vars = (
+                        SAR_VIS_SPECS[ql_vis]["var_names"]
+                        if is_sar_ql
+                        else OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
+                    )
+                    ql_row = summary_df.iloc[default_scene_idx]
+                    ql_item = items[default_scene_idx]
+                    with st.spinner(t("carto_quick_load_spinner", crs=carto_target_crs)):
+                        try:
+                            ds_ql = load_scene(
+                                sensor=active_sensor,
+                                item=ql_item,
+                                bbox_4326=eff_bbox,
+                                bands=ql_bands,
+                                target_epsg=carto_target_crs,
+                                resolution=int(selected_resolution),
+                                aoi_polygon_4326=active_polygon,
+                            )
+                            ql_tif = export_to_geotiff_bytes(ds_ql[ql_vars], target_epsg=carto_target_crs)
+                            epsg_num_ql = carto_target_crs.split(":")[-1]
+                            ql_fname = (
+                                f"{active_sensor_cfg['file_prefix']}_{ql_vis}_"
+                                f"{ql_row['date_str']}_EPSG{epsg_num_ql}_{selected_resolution}m.tif"
+                            )
+                            st.session_state["loaded_scene_ds"] = ds_ql
+                            st.session_state["loaded_scene_display_ds"] = ds_ql
+                            st.session_state["loaded_scene_overlay_cache"] = None
+                            st.session_state["loaded_scene_meta"] = {
+                                "sensor": active_sensor,
+                                "sensor_name": active_sensor_cfg["short_name"],
+                                "date_str": str(ql_row["date_str"]),
+                                "cloud_cover": (
+                                    None if pd.isna(ql_row["cloud_cover"]) else float(ql_row["cloud_cover"])
+                                ),
+                                "mgrs_tile": _format_tile_label(str(ql_row["mgrs_tile"]), sensor=active_sensor),
+                                "platform": str(ql_row["platform"]),
+                                "scene_id": str(ql_row["id"]),
+                                "crs": carto_target_crs,
+                                "resolution_m": int(selected_resolution),
+                                "bands": ql_vars,
+                                "vis_code": ql_vis,
+                                "area_km2": float(st.session_state["search_area_km2"] or area_km2),
+                                "expanded_pan": False,
+                            }
+                            st.session_state["loaded_tif_bytes"] = ql_tif
+                            st.session_state["loaded_tif_filename"] = ql_fname
+                            st.session_state["tab4_pending_source_select"] = "tab1_scene"
+                            gc.collect()
+                            st.rerun(scope="fragment")
+                        except Exception as exc:
+                            st.error(t("load_scene_error", err=exc))
 
             if st.session_state.get("tab4_last_src_sig") != src["label"]:
                 st.session_state["tab4_title_input"] = src["default_title"]
@@ -6811,30 +6937,75 @@ def _render_cartography_fragment(
         st.session_state["tab4_layout_config"] = active_layout_cfg
 
         auto_live = st.toggle(t("carto_auto_live_toggle"), value=True, key="tab4_auto_live_preview")
+        _btn_lbl_carto = (
+            "Pripravi karto za tisk (300 DPI PNG / PDF)"
+            if lang == "sl"
+            else "Prepare Print Map (300 DPI PNG / PDF)"
+        )
         btn_gen_map = st.button(
-            t("carto_btn_generate"),
+            _btn_lbl_carto,
             type="primary",
             width="stretch",
             key="tab4_btn_generate",
         )
 
-        # Render on button click OR automatically when auto-live is enabled and settings changed
-        cur_render_sig = (src["label"], str(sorted(active_layout_cfg.items())), lang)
+        # For lazy AOI DEM base layer, check if already cached so initial tab mount stays instant (< 200 ms)
+        is_lazy_dem_src = bool(src.get("is_lazy_dem"))
+        _dem_cache_key = (
+            tuple(round(float(v), 4) for v in eff_bbox[:4]),
+            str(src["crs"]),
+        )
+        _cached_dem_entry = st.session_state.get("tab4_aoi_dem_cache")
+        _has_cached_dem = (
+            isinstance(_cached_dem_entry, dict)
+            and _cached_dem_entry.get("key") == _dem_cache_key
+            and _cached_dem_entry.get("da") is not None
+        )
+
+        cur_render_sig = (src["label"], str(src["crs"]), str(sorted(active_layout_cfg.items())), lang)
         already_rendered = st.session_state.get("tab4_carto_result") is not None
         should_render = bool(btn_gen_map) or (
-            auto_live and (not already_rendered or st.session_state.get("tab4_last_render_sig") != cur_render_sig)
+            auto_live
+            and (not is_lazy_dem_src or _has_cached_dem)
+            and (not already_rendered or st.session_state.get("tab4_last_render_sig") != cur_render_sig)
         )
 
         if should_render:
             with st.spinner(t("carto_spinner")):
                 try:
+                    if is_lazy_dem_src:
+                        if _has_cached_dem:
+                            _dem_da = _cached_dem_entry["da"]
+                        else:
+                            _dem_da = load_copernicus_dem(
+                                bbox_4326=eff_bbox,
+                                target_epsg=str(src["crs"]),
+                                resolution=30.0,
+                                aoi_polygon_4326=active_polygon,
+                            )
+                            st.session_state["tab4_aoi_dem_cache"] = {
+                                "key": _dem_cache_key,
+                                "da": _dem_da,
+                            }
+                        _vals = np.asarray(_dem_da.values, dtype=np.float32)
+                        _fin = _vals[np.isfinite(_vals)]
+                        src["raster"] = _dem_da
+                        src["vmin"] = float(np.nanpercentile(_fin, 2)) if _fin.size > 0 else 0.0
+                        src["vmax"] = float(np.nanpercentile(_fin, 98)) if _fin.size > 0 else 1000.0
+                        if _fin.size > 0:
+                            src["stats_summary"] = [
+                                ("Min H", f"{float(np.nanmin(_fin)):,.0f} m"),
+                                ("Max H", f"{float(np.nanmax(_fin)):,.0f} m"),
+                                ("Povprečje H" if lang == "sl" else "Mean H", f"{float(np.nanmean(_fin)):,.0f} m"),
+                            ]
+
                     res_map = render_geodetic_map(
                         src,
                         layout_config=active_layout_cfg,
                         aoi_polygon_geojson=(
                             src["aoi_polygon_4326"] if "aoi_polygon_4326" in src else active_polygon
                         ),
-                        aoi_bbox_4326=src.get("aoi_bbox_4326") or active_bbox,
+                        aoi_bbox_4326=src.get("aoi_bbox_4326") or eff_bbox,
                         aoi_legend_label=t("slippy_aoi_outline"),
                         lang=lang,
                     )
@@ -6866,7 +7037,70 @@ def _render_cartography_fragment(
         carto_meta: dict[str, Any] | None = st.session_state.get("tab4_carto_meta")
 
         if carto_res is None or carto_meta is None:
-            st.info(t("carto_prompt_generate"))
+            # Immediate interactive AOI basemap preview on first load (no blank screen!)
+            w_c, s_c, e_c, n_c = [float(v) for v in eff_bbox[:4]]
+            m_prev = folium.Map(
+                location=[eff_lat, eff_lon],
+                zoom_start=12,
+                tiles=None,
+                control_scale=True,
+                prefer_canvas=True,
+            )
+            folium.TileLayer(
+                tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                attr="Esri World Imagery",
+                name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
+                overlay=False,
+                control=True,
+            ).add_to(m_prev)
+            folium.TileLayer(
+                tiles="OpenStreetMap",
+                name="Osnovna karta (OSM)" if lang == "sl" else "Base Map (OSM)",
+                overlay=False,
+                control=True,
+            ).add_to(m_prev)
+            if active_polygon is not None:
+                folium.GeoJson(
+                    data={"type": "Feature", "geometry": active_polygon, "properties": {}},
+                    name="Meja AOI" if lang == "sl" else "AOI Boundary",
+                    style_function=lambda _f: {
+                        "color": str(aoi_col),
+                        "weight": 2.4,
+                        "dashArray": "6 4",
+                        "fillOpacity": 0.08,
+                    },
+                ).add_to(m_prev)
+            else:
+                folium.Rectangle(
+                    bounds=[[s_c, w_c], [n_c, e_c]],
+                    color=str(aoi_col),
+                    weight=2.4,
+                    dash_array="6 4",
+                    fill=True,
+                    fill_opacity=0.08,
+                    tooltip=eff_loc_lbl,
+                ).add_to(m_prev)
+            try:
+                m_prev.fit_bounds([[s_c, w_c], [n_c, e_c]])
+            except Exception:
+                pass
+            folium.LayerControl(collapsed=True).add_to(m_prev)
+            st_folium(
+                m_prev,
+                height=470,
+                use_container_width=True,
+                returned_objects=[],
+                key=f"tab4_initial_aoi_preview_{round(w_c,3)}_{round(s_c,3)}_{round(e_c,3)}_{round(n_c,3)}",
+            )
+            st.caption(
+                f"📍 **{eff_loc_lbl}** · {format_crs_label(carto_target_crs, short=True)} · "
+                f"{area_km2:,.1f} km² — "
+                + (
+                    "kliknite »Pripravi karto za tisk (300 DPI PNG / PDF)« za izvoz končne karte z mrežo, merilom in legendo."
+                    if lang == "sl"
+                    else "click 'Prepare Print Map (300 DPI PNG / PDF)' to render the publication layout with grid, scale bar & legend."
+                )
+            )
         else:
             st.image(carto_res["png_preview_bytes"], width="stretch")
             st.caption(
@@ -11338,188 +11572,45 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        if bbox_4326 is not None and aoi_error is None:
-            if not aoi_valid:
-                st.markdown(
-                    f'<div class="ram-pill ram-pill-err">{t("ram_status_err", area=area_km2, max_area=float(runtime_env["max_area_km2"]))}</div>',
-                    unsafe_allow_html=True,
-                )
-            elif sel_res_pre < rec_res:
-                st.markdown(
-                    f'<div class="ram-pill ram-pill-warn">'
-                    f'{t("ram_status_finer", sel=sel_res_pre, rec=rec_res, area=area_km2)}</div>',
-                    unsafe_allow_html=True,
-                )
-            elif area_km2 > float(runtime_env["res_10m_max_km2"]):
-                st.markdown(
-                    f'<div class="ram-pill ram-pill-warn">'
-                    f'{t("ram_status_warn", area=area_km2, rec=rec_res)}</div>',
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    f'<div class="ram-pill ram-pill-ok">'
-                    f'{t("ram_status_ok", area=area_km2, res=sel_res_pre)}</div>',
-                    unsafe_allow_html=True,
-                )
+    # Automatic processing defaults resolved cleanly from session_state (no duplicate sidebar Global Settings)
+    res_options: list[int] = list(sensor_cfg["res_options"])
+    cur_sel_res = int(st.session_state.get("selected_resolution", sensor_cfg["default_res"]))
+    selected_resolution = cur_sel_res if cur_sel_res in res_options else res_options[0]
+    st.session_state["selected_resolution"] = int(selected_resolution)
+    eff_res_safe, res_auto_adj = get_safe_processing_resolution(
+        int(selected_resolution), area_km2, sensor=sensor
+    )
+    if res_auto_adj:
+        selected_resolution = int(eff_res_safe)
 
-        # --- 2. Globalne nastavitve ---
-        st.divider()
-        st.subheader(t("sb_global_settings"))
+    crs_mode = str(st.session_state.get("sidebar_crs_mode", "auto"))
+    if crs_mode not in CRS_MODE_KEYS:
+        crs_mode = "auto"
+        st.session_state["sidebar_crs_mode"] = "auto"
+    target_crs, target_crs_label = get_best_metric_crs(
+        float(center_lat), float(center_lon), mode=str(crs_mode)
+    )
+    _sync_logged_in_profile_prefs()
 
-        res_options: list[int] = list(sensor_cfg["res_options"])
-        cur_sel_res = int(st.session_state["selected_resolution"])
-        default_res_val = cur_sel_res if cur_sel_res in res_options else res_options[0]
-
-        selected_resolution = _touch_selector(
-            t("res_label"),
-            options=res_options,
-            default=default_res_val,
-            format_func=lambda r: (
-                f"{r} m ★" if (bbox_4326 is not None and r == rec_res) else f"{r} m"
-            ),
-            help=t("res_help"),
-            key=f"sidebar_res_select_{sensor}",
-            use_pills=True,
-        )
-        st.session_state["selected_resolution"] = int(selected_resolution)
-        eff_res_safe, res_auto_adj = get_safe_processing_resolution(
-            int(selected_resolution), area_km2, sensor=sensor
-        )
-        if res_auto_adj:
-            selected_resolution = int(eff_res_safe)
-            st.caption(t("ram_auto_res_note", res=selected_resolution))
-
-        crs_mode = _touch_selector(
-            t("output_crs_label"),
-            options=CRS_MODE_KEYS,
-            default="auto",
-            format_func=lambda m, _lang=lang: t(CRS_MODE_I18N[m], lang=_lang),
-            key="sidebar_crs_mode",
-            use_pills=True,
-        )
-        target_crs, target_crs_label = get_best_metric_crs(
-            float(center_lat), float(center_lon), mode=str(crs_mode)
-        )
-        _sync_logged_in_profile_prefs()
-
-        today = date.today()
-        _clamp_session_date("sidebar_start_date", today - timedelta(days=90), HISTORICAL_MIN_DATE, today)
-        _clamp_session_date("sidebar_end_date", today, HISTORICAL_MIN_DATE, today)
-        col_d1, col_d2 = st.columns(2)
-        with col_d1:
-            start_date = st.date_input(
-                t("start_date_label"),
-                min_value=HISTORICAL_MIN_DATE,
-                max_value=today,
-                key="sidebar_start_date",
-                on_change=_sync_start_date_state,
-                args=("sidebar_start_date",),
-            )
-        with col_d2:
-            end_date = st.date_input(
-                t("end_date_label"),
-                min_value=HISTORICAL_MIN_DATE,
-                max_value=today,
-                key="sidebar_end_date",
-                on_change=_sync_end_date_state,
-                args=("sidebar_end_date",),
-            )
-
-        dates_valid = start_date <= end_date
-        if not dates_valid:
-            st.error(t("date_order_error"))
-        elif start_date < sensor_cfg["min_date"]:
-            st.caption(
-                f"ℹ️ {t('sensor_min_date_hint', sensor=sensor_cfg['short_name'], year=sensor_cfg['min_date'].year)}"
-            )
-
-        _touch_selector(
-            t("interval_label"),
-            options=INTERVAL_KEYS,
-            default=str(st.session_state.get("temporal_interval", INTERVAL_ALL)),
-            format_func=lambda k, _lang=lang: t(INTERVAL_I18N[k], lang=_lang),
-            help=t("interval_help"),
-            key="sidebar_interval_select",
-            on_change=_sync_interval_state,
-            args=("sidebar_interval_select",),
-            use_pills=True,
-        )
-        active_interval = str(st.session_state.get("temporal_interval", INTERVAL_ALL))
-        if active_interval == INTERVAL_YEARLY:
-            _touch_selector(
-                t("yearly_season_label"),
-                options=list(YEARLY_SEASON_KEYS),
-                default=str(st.session_state.get("yearly_target_season", SEASON_SUMMER)),
-                format_func=lambda k, _lang=lang: t(YEARLY_SEASON_I18N[k], lang=_lang),
-                help=t("yearly_season_help"),
-                key="sidebar_yearly_season",
-                on_change=_sync_yearly_season_state,
-                args=("sidebar_yearly_season",),
-                use_pills=True,
-            )
-
-        if sensor == SENSOR_S1:
-            max_cloud_cover = 100
-        else:
-            max_cloud_cover = st.slider(
-                t("max_cloud_label"),
-                min_value=0,
-                max_value=100,
-                step=1,
-                key="sidebar_max_cloud",
-                on_change=_sync_max_cloud_state,
-                args=("sidebar_max_cloud",),
-            )
-
-        # --- 3. Kompakten zložljiv razdelek: Napredni filtri ---
-        with st.expander(t("sb_adv_filters"), expanded=False):
-            exclude_l7_slc_off = st.checkbox(
-                t("l7_exclude_label"),
-                help=t("l7_exclude_help"),
-                key="sidebar_l7_slc_exclude",
-                on_change=_sync_l7_slc_state,
-                args=("sidebar_l7_slc_exclude",),
-            )
-            st.session_state["exclude_l7_slc_off"] = bool(exclude_l7_slc_off)
-
-            exclude_partial_swaths = st.checkbox(
-                t("exclude_partial_label"),
-                help=t("exclude_partial_help"),
-                key="sidebar_exclude_partial",
-                on_change=_sync_partial_filter_state,
-                args=("sidebar_exclude_partial",),
-            )
-
-            expand_pan_sb = st.checkbox(
-                t("expand_pan_label"),
-                help=t("expand_pan_help"),
-                key="sidebar_expand_pan_buffer",
-            )
-            st.session_state["expand_pan_buffer"] = bool(expand_pan_sb)
-
-            if bbox_3794 is not None and bbox_4326 is not None:
-                box_crs, _ = get_best_metric_crs(float(center_lat), float(center_lon), mode="auto")
-                st.markdown(
-                    f"<div class='coord-box'>"
-                    f"<strong>{box_crs} [m]</strong><br>"
-                    f"E: {bbox_3794[0]:,.1f} → {bbox_3794[2]:,.1f}<br>"
-                    f"N: {bbox_3794[1]:,.1f} → {bbox_3794[3]:,.1f}<br>"
-                    f"<strong>EPSG:4326 [°]</strong><br>"
-                    f"lon: {bbox_4326[0]:.5f} → {bbox_4326[2]:.5f}<br>"
-                    f"lat: {bbox_4326[1]:.5f} → {bbox_4326[3]:.5f}"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
-
-        with st.expander(t("sb_nasa_token_exp"), expanded=False):
-            st.caption(t("sb_nasa_token_help"))
-            st.text_input(
-                "NASA Earthdata Bearer Token",
-                type="password",
-                placeholder="eyJ0eXAiOiJKV1Qi...",
-                key="sidebar_nasa_earthdata_token",
-            )
+    today = date.today()
+    start_date = _clamp_date(
+        st.session_state.get("search_start_date", today - timedelta(days=60)),
+        HISTORICAL_MIN_DATE,
+        today,
+    )
+    end_date = _clamp_date(
+        st.session_state.get("search_end_date", today),
+        HISTORICAL_MIN_DATE,
+        today,
+    )
+    dates_valid = start_date <= end_date
+    active_interval = str(st.session_state.get("temporal_interval", INTERVAL_ALL))
+    if sensor == SENSOR_S1:
+        max_cloud_cover = 100
+    else:
+        max_cloud_cover = max(0, min(100, int(st.session_state.get("search_max_cloud", 20))))
+    exclude_l7_slc_off = bool(st.session_state.get("exclude_l7_slc_off", True))
+    exclude_partial_swaths = bool(st.session_state.get("exclude_partial_swaths", True))
 
     ws1_use_gee_auto, ws1_needs_gee_prompt = should_use_gee_for_ws1(sensor, area_km2)
     if ws1_use_gee_auto and bbox_4326 is not None and aoi_error is None:
@@ -11679,7 +11770,8 @@ def main() -> None:
                             polygon_geojson=aoi_polygon_4326,
                         )
                         st.session_state["ws1_scene_gee_tile_res"] = _res_g
-                        st.rerun()
+                        st.session_state["_ws1_search_nonce"] = int(st.session_state.get("_ws1_search_nonce", 0)) + 1
+                        st.rerun(scope="app")
                     except Exception as exc:
                         st.error(f"GEE: {exc}")
                 return
@@ -11699,7 +11791,8 @@ def main() -> None:
                         interval_mode=active_interval,
                         limit=None,
                     )
-                    st.rerun()
+                    st.session_state["_ws1_search_nonce"] = int(st.session_state.get("_ws1_search_nonce", 0)) + 1
+                    st.rerun(scope="app")
                 except Exception as exc:
                     st.error(t("search_error", err=exc))
 
@@ -11800,1351 +11893,1355 @@ def main() -> None:
                 if search_clicked:
                     _run_ws1_scene_search()
 
-        ws1_scene_tab, ws2_idx_tab, ws2_comp_tab, ws2_rel_tab = st.tabs(
-            [
-                t("ws1_sub_scene"),
-                t("ws2_sub_indices"),
-                t("ws2_sub_composite"),
-                t("ws2_sub_relief"),
-            ]
-        )
+        @st.fragment
+        def _render_ws1_analysis_tabs() -> None:
+            ws1_scene_tab, ws2_idx_tab, ws2_comp_tab, ws2_rel_tab = st.tabs(
+                [
+                    t("ws1_sub_scene"),
+                    t("ws2_sub_indices"),
+                    t("ws2_sub_composite"),
+                    t("ws2_sub_relief"),
+                ]
+            )
 
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 1.1: POSNETEK (RGB / NIR / SWIR / SAR)
-        # -------------------------------------------------------------------
-        with ws1_scene_tab:
-            if ws1_use_gee_auto:
-                _render_ws1_gee_composite_panel(
-                    sensor=sensor,
-                    bbox_4326=bbox_4326,
-                    aoi_polygon_4326=aoi_polygon_4326,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    area_km2=area_km2,
-                    start_date=st.session_state.get("search_start_date", start_date),
-                    end_date=st.session_state.get("search_end_date", end_date),
-                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
-                    lang=lang,
-                    key_prefix="ws1_scene",
-                )
-            elif ws1_needs_gee_prompt:
-                st.warning(
-                    t(
-                        "ws1_gee_required_hint",
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 1.1: POSNETEK (RGB / NIR / SWIR / SAR)
+            # -------------------------------------------------------------------
+            with ws1_scene_tab:
+                if ws1_use_gee_auto:
+                    _render_ws1_gee_composite_panel(
+                        sensor=sensor,
+                        bbox_4326=bbox_4326,
+                        aoi_polygon_4326=aoi_polygon_4326,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        area_km2=area_km2,
+                        start_date=st.session_state.get("search_start_date", start_date),
+                        end_date=st.session_state.get("search_end_date", end_date),
+                        max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
                         lang=lang,
-                        area=area_km2,
-                        sensor=sensor_cfg["short_name"],
+                        key_prefix="ws1_scene",
                     )
-                )
-            elif not has_scenes:
-                if search_performed:
-                    st.warning(t("no_scenes_warn"))
-                else:
-                    st.info(t("need_search_first"))
-                if st.button(
-                    t("ws1_quick_search_btn"),
-                    type="primary",
-                    width="stretch",
-                    disabled=not can_search,
-                    key="ws1_scene_quick_search_btn",
-                ):
-                    _run_ws1_scene_search()
-            else:
-                st.subheader(
-                    t("t1_found_header", sensor=active_sensor_cfg["short_name"], n=len(items))
-                )
-                st.caption(_format_interval_summary_caption(summary_df, lang=lang))
-
-                if active_sensor == SENSOR_S1:
-                    cloud_col = pd.Series(["— (SAR)"] * len(summary_df))
-                else:
-                    cloud_col = summary_df["cloud_cover"].round(2)
-
-                cov_col = (
-                    summary_df["coverage_pct"].round(1)
-                    if "coverage_pct" in summary_df.columns
-                    else pd.Series([100.0] * len(summary_df))
-                )
-
-                display_df = pd.DataFrame(
-                    {
-                        t("col_date"): summary_df["date_str"],
-                        t("col_coverage"): cov_col,
-                        t("col_cloud"): cloud_col,
-                        t("col_tile"): summary_df["mgrs_tile"].apply(
-                            lambda v: _format_tile_label(str(v), sensor=active_sensor)
-                        ),
-                        t("col_platform"): summary_df["platform"],
-                        t("col_id"): summary_df["id"],
-                    }
-                )
-                st.caption(t("scene_table_tap_hint"))
-                tbl_event = st.dataframe(
-                    display_df,
-                    width="stretch",
-                    hide_index=True,
-                    height=min(310, 42 + 35 * len(display_df)),
-                    on_select="rerun",
-                    selection_mode="single-row",
-                    key=f"tab1_scene_table_{active_sensor}",
-                )
-                sel_tbl_rows = (
-                    list(tbl_event.selection.rows)
-                    if (tbl_event is not None and hasattr(tbl_event, "selection") and tbl_event.selection)
-                    else []
-                )
-                tbl_sync_key = f"__tab1_tbl_last_row_{active_sensor}"
-                if sel_tbl_rows:
-                    row_idx = int(sel_tbl_rows[0])
-                    if 0 <= row_idx < len(items) and st.session_state.get(tbl_sync_key) != row_idx:
-                        st.session_state[f"tab1_scene_select_{active_sensor}"] = row_idx
-                        st.session_state[tbl_sync_key] = row_idx
-                elif tbl_sync_key in st.session_state:
-                    st.session_state[tbl_sync_key] = None
-
-                st.subheader(t("t1_vis_header"))
-
-                is_sar_active = active_sensor == SENSOR_S1
-                vis_specs = SAR_VIS_SPECS if is_sar_active else OPTICAL_COMPOSITE_SPECS
-
-                with st.container(border=True):
-                    col_sel, col_vis = st.columns([1.35, 0.9])
-                    with col_sel:
-                        selected_idx = _scene_touch_picker(
-                            t("scene_select_label"),
-                            num_scenes=len(items),
-                            default_idx=default_scene_idx,
-                            scene_labels=scene_labels,
-                            pill_labels=scene_pill_labels,
-                            key=f"tab1_scene_select_{active_sensor}",
+                elif ws1_needs_gee_prompt:
+                    st.warning(
+                        t(
+                            "ws1_gee_required_hint",
                             lang=lang,
+                            area=area_km2,
+                            sensor=sensor_cfg["short_name"],
                         )
-                    with col_vis:
-                        vis_code = _touch_selector(
-                            t("composite_select_label"),
-                            options=list(vis_specs.keys()),
-                            default=list(vis_specs.keys())[0],
-                            format_func=lambda code, _lang=lang: t(vis_specs[code]["pill_key"], lang=_lang),
-                            key=f"tab1_vis_select_{active_sensor}",
-                        )
-
-                    vis_spec = vis_specs[vis_code]
-                    st.caption(t(vis_spec["desc_key"]))
-
-                    if 0 <= selected_idx < len(summary_df) and "coverage_pct" in summary_df.columns:
-                        _sel_cov_val = summary_df.iloc[selected_idx]["coverage_pct"]
-                        if pd.notna(_sel_cov_val) and float(_sel_cov_val) < 95.0:
-                            st.info(t("swath_partial_notice", cov=_safe_float(_sel_cov_val, 0.0)))
-
-                    load_clicked = st.button(
-                        t("btn_load_scene"),
+                    )
+                elif not has_scenes:
+                    if search_performed:
+                        st.warning(t("no_scenes_warn"))
+                    else:
+                        st.info(t("need_search_first"))
+                    if st.button(
+                        t("ws1_quick_search_btn"),
                         type="primary",
                         width="stretch",
-                        key="tab1_load_btn",
-                    )
-
-                if load_clicked and active_bbox is not None:
-                    chosen_item = items[selected_idx]
-                    chosen_row = summary_df.iloc[selected_idx]
-                    req_bands: list[str] = list(vis_spec["bands"])
-                    safe_res_ws1 = _safe_float(selected_resolution, 30.0 if active_sensor == SENSOR_LANDSAT else 10.0)
-
-                    with st.spinner(
-                        t(
-                            "spinner_load_scene",
-                            bands=", ".join(req_bands),
-                            date=chosen_row["date_str"],
-                            crs=target_crs,
-                            res=int(safe_res_ws1),
-                        )
+                        disabled=not can_search,
+                        key="ws1_scene_quick_search_btn",
                     ):
-                        try:
-                            st.session_state["loaded_scene_ds"] = None
-                            st.session_state["loaded_scene_display_ds"] = None
-                            st.session_state["loaded_scene_overlay_cache"] = None
-                            st.session_state["loaded_tif_bytes"] = None
-                            gc.collect()
-
-                            use_pan_buf = bool(st.session_state.get("expand_pan_buffer", True))
-                            if use_pan_buf:
-                                load_bbox = expand_bbox_for_panning(
-                                    active_bbox, buffer_factor=0.35, max_area_km2=None
-                                )
-                                ds_display = load_scene(
-                                    sensor=active_sensor,
-                                    item=chosen_item,
-                                    bbox_4326=load_bbox,
-                                    bands=req_bands,
-                                    target_epsg=target_crs,
-                                    resolution=safe_res_ws1,
-                                    aoi_polygon_4326=None,
-                                )
-                                ds_loaded = _clip_raster_to_exact_aoi(
-                                    ds_display, active_bbox, active_polygon
-                                )
-                            else:
-                                ds_loaded = load_scene(
-                                    sensor=active_sensor,
-                                    item=chosen_item,
-                                    bbox_4326=active_bbox,
-                                    bands=req_bands,
-                                    target_epsg=target_crs,
-                                    resolution=safe_res_ws1,
-                                    aoi_polygon_4326=active_polygon,
-                                )
-                                ds_display = ds_loaded
-
-                            var_names = (
-                                list(vis_spec["var_names"]) if is_sar_active else list(req_bands)
-                            )
-                            _check_vars = [v for v in var_names if v in ds_loaded.data_vars] or list(
-                                ds_loaded.data_vars
-                            )
-                            if _check_vars:
-                                _v_mask = np.ones(ds_loaded[_check_vars[0]].shape, dtype=bool)
-                                for _vn in _check_vars:
-                                    _arr_v = np.asarray(ds_loaded[_vn].values)
-                                    _v_mask &= np.isfinite(_arr_v)
-                                loaded_valid_pct = float(
-                                    100.0 * np.count_nonzero(_v_mask) / max(_v_mask.size, 1)
-                                )
-                            else:
-                                loaded_valid_pct = 0.0
-
-                            tif_bytes = export_to_geotiff_bytes(ds_loaded, target_epsg=target_crs)
-                            epsg_num = target_crs.replace("EPSG:", "")
-                            prefix = active_sensor_cfg["file_prefix"]
-                            tif_filename = (
-                                f"{prefix}_{chosen_row['date_str']}_{vis_code}_"
-                                f"EPSG{epsg_num}_{int(safe_res_ws1)}m.tif"
-                            )
-
-                            raw_cc = chosen_row.get("cloud_cover") if hasattr(chosen_row, "get") else chosen_row["cloud_cover"]
-                            st.session_state["loaded_scene_ds"] = ds_loaded
-                            st.session_state["loaded_scene_display_ds"] = ds_display
-                            st.session_state["loaded_scene_meta"] = {
-                                "sensor": active_sensor,
-                                "sensor_name": active_sensor_cfg["short_name"],
-                                "date_str": str(chosen_row["date_str"]),
-                                "cloud_cover": (
-                                    None
-                                    if raw_cc is None or pd.isna(raw_cc)
-                                    else _safe_float(raw_cc, 0.0)
-                                ),
-                                "mgrs_tile": _format_tile_label(
-                                    str(chosen_row["mgrs_tile"]), sensor=active_sensor
-                                ),
-                                "platform": str(chosen_row["platform"]),
-                                "scene_id": str(chosen_row["id"]),
-                                "crs": target_crs,
-                                "resolution_m": int(safe_res_ws1),
-                                "bands": var_names,
-                                "vis_code": vis_code,
-                                "area_km2": _safe_float(st.session_state.get("search_area_km2"), _safe_float(area_km2, 0.0)),
-                                "expanded_pan": use_pan_buf,
-                                "valid_pct": round(loaded_valid_pct, 1),
-                            }
-                            st.session_state["loaded_tif_bytes"] = tif_bytes
-                            st.session_state["loaded_tif_filename"] = tif_filename
-                            if loaded_valid_pct < 5.0:
-                                st.warning(
-                                    t(
-                                        "t1_empty_nodata_warn",
-                                        date=str(chosen_row["date_str"]),
-                                        pct=loaded_valid_pct,
-                                    )
-                                )
-                            gc.collect()
-                        except Exception as exc:
-                            st.error(t("load_scene_error", err=exc))
-
-                _render_tab1_scene_viewer_fragment(
-                    active_sensor=active_sensor,
-                    active_bbox=active_bbox,
-                    active_polygon=active_polygon,
-                    bbox_3794=bbox_3794,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    lang=lang,
-                )
-
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 1.2: SPEKTRALNI INDEKSI, NDSI SNEG, LST °C, SAR & RABA TAL
-        # -------------------------------------------------------------------
-        with ws2_idx_tab:
-            if ws1_use_gee_auto:
-                _render_ws1_gee_index_panel(
-                    sensor=sensor,
-                    bbox_4326=bbox_4326,
-                    aoi_polygon_4326=aoi_polygon_4326,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    area_km2=area_km2,
-                    start_date=st.session_state.get("search_start_date", start_date),
-                    end_date=st.session_state.get("search_end_date", end_date),
-                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
-                    lang=lang,
-                )
-            elif ws1_needs_gee_prompt:
-                st.warning(
-                    t(
-                        "ws1_gee_required_hint",
-                        lang=lang,
-                        area=area_km2,
-                        sensor=sensor_cfg["short_name"],
+                        _run_ws1_scene_search()
+                else:
+                    st.subheader(
+                        t("t1_found_header", sensor=active_sensor_cfg["short_name"], n=len(items))
                     )
-                )
-            elif not search_performed or not items or summary_df.empty:
-                st.subheader(t("t2_sar_header") if active_sensor == SENSOR_S1 else t("t2_header"))
-                st.info(t("need_search_first"))
-                if st.button(
-                    t("ws1_quick_search_btn"),
-                    type="primary",
-                    width="stretch",
-                    disabled=not can_search,
-                    key="ws1_idx_quick_search_btn",
-                ):
-                    _run_ws1_scene_search()
-                with st.container(border=True):
-                    st.markdown(f"**{t('snow_presets_header')}**")
-                    st.caption(t("snow_presets_hint"))
-                    sp_cols = st.columns(3)
-                    for sp_col, (sp_key, sp_spec) in zip(sp_cols, SNOW_GLACIER_PRESETS.items()):
-                        with sp_col:
-                            st.button(
-                                t(sp_spec["label_key"]),
-                                width="stretch",
-                                key=f"tab2_empty_snow_preset_{sp_key}",
-                                on_click=_apply_snow_glacier_preset,
-                                args=(sp_key,),
+                    st.caption(_format_interval_summary_caption(summary_df, lang=lang))
+
+                    if active_sensor == SENSOR_S1:
+                        cloud_col = pd.Series(["— (SAR)"] * len(summary_df))
+                    else:
+                        cloud_col = summary_df["cloud_cover"].round(2)
+
+                    cov_col = (
+                        summary_df["coverage_pct"].round(1)
+                        if "coverage_pct" in summary_df.columns
+                        else pd.Series([100.0] * len(summary_df))
+                    )
+
+                    display_df = pd.DataFrame(
+                        {
+                            t("col_date"): summary_df["date_str"],
+                            t("col_coverage"): cov_col,
+                            t("col_cloud"): cloud_col,
+                            t("col_tile"): summary_df["mgrs_tile"].apply(
+                                lambda v: _format_tile_label(str(v), sensor=active_sensor)
+                            ),
+                            t("col_platform"): summary_df["platform"],
+                            t("col_id"): summary_df["id"],
+                        }
+                    )
+                    st.caption(t("scene_table_tap_hint"))
+                    tbl_event = st.dataframe(
+                        display_df,
+                        width="stretch",
+                        hide_index=True,
+                        height=min(310, 42 + 35 * len(display_df)),
+                        on_select="rerun",
+                        selection_mode="single-row",
+                        key=f"tab1_scene_table_{active_sensor}",
+                    )
+                    sel_tbl_rows = (
+                        list(tbl_event.selection.rows)
+                        if (tbl_event is not None and hasattr(tbl_event, "selection") and tbl_event.selection)
+                        else []
+                    )
+                    tbl_sync_key = f"__tab1_tbl_last_row_{active_sensor}"
+                    if sel_tbl_rows:
+                        row_idx = int(sel_tbl_rows[0])
+                        if 0 <= row_idx < len(items) and st.session_state.get(tbl_sync_key) != row_idx:
+                            st.session_state[f"tab1_scene_select_{active_sensor}"] = row_idx
+                            st.session_state[tbl_sync_key] = row_idx
+                    elif tbl_sync_key in st.session_state:
+                        st.session_state[tbl_sync_key] = None
+
+                    st.subheader(t("t1_vis_header"))
+
+                    is_sar_active = active_sensor == SENSOR_S1
+                    vis_specs = SAR_VIS_SPECS if is_sar_active else OPTICAL_COMPOSITE_SPECS
+
+                    with st.container(border=True):
+                        col_sel, col_vis = st.columns([1.35, 0.9])
+                        with col_sel:
+                            selected_idx = _scene_touch_picker(
+                                t("scene_select_label"),
+                                num_scenes=len(items),
+                                default_idx=default_scene_idx,
+                                scene_labels=scene_labels,
+                                pill_labels=scene_pill_labels,
+                                key=f"tab1_scene_select_{active_sensor}",
+                                lang=lang,
                             )
-                    st.markdown(f"**{t('continental_presets_header')}**")
-                    cp2_cols = st.columns(3)
-                    for cp2_col, (cp2_key, cp2_spec) in zip(cp2_cols, CONTINENTAL_POLAR_PRESETS.items()):
-                        with cp2_col:
-                            st.button(
-                                t(cp2_spec["label_key"]),
-                                width="stretch",
-                                key=f"tab2_empty_continental_preset_{cp2_key}",
-                                on_click=_apply_continental_preset,
-                                args=(cp2_key,),
+                        with col_vis:
+                            vis_code = _touch_selector(
+                                t("composite_select_label"),
+                                options=list(vis_specs.keys()),
+                                default=list(vis_specs.keys())[0],
+                                format_func=lambda code, _lang=lang: t(vis_specs[code]["pill_key"], lang=_lang),
+                                key=f"tab1_vis_select_{active_sensor}",
                             )
 
-            # --- Način 2A: Sentinel-1 SAR Water / Flood Mask ---
-            elif active_sensor == SENSOR_S1:
-                st.subheader(t("t2_sar_header"))
-                st.caption(t("t2_sar_caption"))
+                        vis_spec = vis_specs[vis_code]
+                        st.caption(t(vis_spec["desc_key"]))
 
-                with st.container(border=True):
-                    col_s1_sc, col_s1_btn = st.columns([1.45, 0.85], vertical_alignment="bottom")
-                    with col_s1_sc:
-                        t2_sar_idx = _scene_touch_picker(
-                            t("scene_select_label"),
-                            num_scenes=len(items),
-                            default_idx=default_scene_idx,
-                            scene_labels=scene_labels,
-                            pill_labels=scene_pill_labels,
-                            key="tab2_sar_scene_select",
-                            lang=lang,
-                        )
-                    with col_s1_btn:
-                        t2_sar_clicked = st.button(
-                            t("btn_compute_sar_water"),
+                        if 0 <= selected_idx < len(summary_df) and "coverage_pct" in summary_df.columns:
+                            _sel_cov_val = summary_df.iloc[selected_idx]["coverage_pct"]
+                            if pd.notna(_sel_cov_val) and float(_sel_cov_val) < 95.0:
+                                st.info(t("swath_partial_notice", cov=_safe_float(_sel_cov_val, 0.0)))
+
+                        load_clicked = st.button(
+                            t("btn_load_scene"),
                             type="primary",
                             width="stretch",
-                            key="tab2_sar_compute_btn",
+                            key="tab1_load_btn",
                         )
 
-                if t2_sar_clicked and active_bbox is not None:
-                    chosen_item = items[t2_sar_idx]
-                    chosen_row = summary_df.iloc[t2_sar_idx]
-                    with st.spinner(
-                        t("spinner_index", bands="VV [dB]", idx="SAR Water Mask", date=chosen_row["date_str"])
-                    ):
-                        try:
-                            st.session_state["tab2_sar_ds"] = None
-                            st.session_state["tab2_sar_display_ds"] = None
-                            gc.collect()
+                    if load_clicked and active_bbox is not None:
+                        chosen_item = items[selected_idx]
+                        chosen_row = summary_df.iloc[selected_idx]
+                        req_bands: list[str] = list(vis_spec["bands"])
+                        safe_res_ws1 = _safe_float(selected_resolution, 30.0 if active_sensor == SENSOR_LANDSAT else 10.0)
 
-                            use_pan_buf_s1 = bool(st.session_state.get("expand_pan_buffer", True))
-                            if use_pan_buf_s1:
-                                s1_load_bbox = expand_bbox_for_panning(
-                                    active_bbox, buffer_factor=0.35, max_area_km2=None
+                        with st.spinner(
+                            t(
+                                "spinner_load_scene",
+                                bands=", ".join(req_bands),
+                                date=chosen_row["date_str"],
+                                crs=target_crs,
+                                res=int(safe_res_ws1),
+                            )
+                        ):
+                            try:
+                                st.session_state["loaded_scene_ds"] = None
+                                st.session_state["loaded_scene_display_ds"] = None
+                                st.session_state["loaded_scene_overlay_cache"] = None
+                                st.session_state["loaded_tif_bytes"] = None
+                                gc.collect()
+
+                                use_pan_buf = bool(st.session_state.get("expand_pan_buffer", True))
+                                if use_pan_buf:
+                                    load_bbox = expand_bbox_for_panning(
+                                        active_bbox, buffer_factor=0.35, max_area_km2=None
+                                    )
+                                    ds_display = load_scene(
+                                        sensor=active_sensor,
+                                        item=chosen_item,
+                                        bbox_4326=load_bbox,
+                                        bands=req_bands,
+                                        target_epsg=target_crs,
+                                        resolution=safe_res_ws1,
+                                        aoi_polygon_4326=None,
+                                    )
+                                    ds_loaded = _clip_raster_to_exact_aoi(
+                                        ds_display, active_bbox, active_polygon
+                                    )
+                                else:
+                                    ds_loaded = load_scene(
+                                        sensor=active_sensor,
+                                        item=chosen_item,
+                                        bbox_4326=active_bbox,
+                                        bands=req_bands,
+                                        target_epsg=target_crs,
+                                        resolution=safe_res_ws1,
+                                        aoi_polygon_4326=active_polygon,
+                                    )
+                                    ds_display = ds_loaded
+
+                                var_names = (
+                                    list(vis_spec["var_names"]) if is_sar_active else list(req_bands)
                                 )
-                                ds_vv_disp = load_scene(
-                                    sensor=SENSOR_S1,
-                                    item=chosen_item,
-                                    bbox_4326=s1_load_bbox,
-                                    bands=["vv"],
-                                    target_epsg=target_crs,
-                                    resolution=float(selected_resolution),
-                                    aoi_polygon_4326=None,
+                                _check_vars = [v for v in var_names if v in ds_loaded.data_vars] or list(
+                                    ds_loaded.data_vars
                                 )
-                                ds_vv = _clip_raster_to_exact_aoi(
-                                    ds_vv_disp, active_bbox, active_polygon
+                                if _check_vars:
+                                    _v_mask = np.ones(ds_loaded[_check_vars[0]].shape, dtype=bool)
+                                    for _vn in _check_vars:
+                                        _arr_v = np.asarray(ds_loaded[_vn].values)
+                                        _v_mask &= np.isfinite(_arr_v)
+                                    loaded_valid_pct = float(
+                                        100.0 * np.count_nonzero(_v_mask) / max(_v_mask.size, 1)
+                                    )
+                                else:
+                                    loaded_valid_pct = 0.0
+
+                                tif_bytes = export_to_geotiff_bytes(ds_loaded, target_epsg=target_crs)
+                                epsg_num = target_crs.replace("EPSG:", "")
+                                prefix = active_sensor_cfg["file_prefix"]
+                                tif_filename = (
+                                    f"{prefix}_{chosen_row['date_str']}_{vis_code}_"
+                                    f"EPSG{epsg_num}_{int(safe_res_ws1)}m.tif"
                                 )
-                            else:
-                                ds_vv = load_scene(
-                                    sensor=SENSOR_S1,
-                                    item=chosen_item,
-                                    bbox_4326=active_bbox,
-                                    bands=["vv"],
-                                    target_epsg=target_crs,
-                                    resolution=float(selected_resolution),
-                                    aoi_polygon_4326=active_polygon,
-                                )
-                                ds_vv_disp = ds_vv
 
-                            st.session_state["tab2_sar_ds"] = ds_vv
-                            st.session_state["tab2_sar_display_ds"] = ds_vv_disp
-                            st.session_state["tab2_sar_meta"] = {
-                                "date_str": str(chosen_row["date_str"]),
-                                "mgrs_tile": _format_tile_label(str(chosen_row["mgrs_tile"]), sensor=SENSOR_S1),
-                                "crs": target_crs,
-                                "resolution_m": int(selected_resolution),
-                                "scene_id": str(chosen_row["id"]),
-                            }
-                            gc.collect()
-                        except Exception as exc:
-                            st.error(t("index_error", err=exc))
+                                raw_cc = chosen_row.get("cloud_cover") if hasattr(chosen_row, "get") else chosen_row["cloud_cover"]
+                                st.session_state["loaded_scene_ds"] = ds_loaded
+                                st.session_state["loaded_scene_display_ds"] = ds_display
+                                st.session_state["loaded_scene_meta"] = {
+                                    "sensor": active_sensor,
+                                    "sensor_name": active_sensor_cfg["short_name"],
+                                    "date_str": str(chosen_row["date_str"]),
+                                    "cloud_cover": (
+                                        None
+                                        if raw_cc is None or pd.isna(raw_cc)
+                                        else _safe_float(raw_cc, 0.0)
+                                    ),
+                                    "mgrs_tile": _format_tile_label(
+                                        str(chosen_row["mgrs_tile"]), sensor=active_sensor
+                                    ),
+                                    "platform": str(chosen_row["platform"]),
+                                    "scene_id": str(chosen_row["id"]),
+                                    "crs": target_crs,
+                                    "resolution_m": int(safe_res_ws1),
+                                    "bands": var_names,
+                                    "vis_code": vis_code,
+                                    "area_km2": _safe_float(st.session_state.get("search_area_km2"), _safe_float(area_km2, 0.0)),
+                                    "expanded_pan": use_pan_buf,
+                                    "valid_pct": round(loaded_valid_pct, 1),
+                                }
+                                st.session_state["loaded_tif_bytes"] = tif_bytes
+                                st.session_state["loaded_tif_filename"] = tif_filename
+                                if loaded_valid_pct < 5.0:
+                                    st.warning(
+                                        t(
+                                            "t1_empty_nodata_warn",
+                                            date=str(chosen_row["date_str"]),
+                                            pct=loaded_valid_pct,
+                                        )
+                                    )
+                                gc.collect()
+                            except Exception as exc:
+                                st.error(t("load_scene_error", err=exc))
 
-                _render_tab2_sar_viewer_fragment(
-                    active_bbox=active_bbox,
-                    active_polygon=active_polygon,
-                    bbox_3794=bbox_3794,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    lang=lang,
-                )
-
-            # --- Način 2B: Optični spektralni indeksi, NDSI sneg, LST °C + Spektralni podpis & Raba tal ---
-            else:
-                t2_opt_indices = _get_optical_index_keys(active_sensor)
-                with st.container(border=True):
-                    col_s2, col_cat2 = st.columns([1.25, 1.0], gap="small")
-                    with col_s2:
-                        t2_scene_idx = _scene_touch_picker(
-                            t("scene_select_label"),
-                            num_scenes=len(items),
-                            default_idx=default_scene_idx,
-                            scene_labels=scene_labels,
-                            pill_labels=scene_pill_labels,
-                            key=f"tab2_scene_select_{active_sensor}",
-                            lang=lang,
-                        )
-                    with col_cat2:
-                        cat_keys_t2 = [c["key"] for c in INDEX_CATEGORIES]
-                        cat_lbl_map = {
-                            c["key"]: (c["label_en"] if lang == "en" else c["label_sl"])
-                            for c in INDEX_CATEGORIES
-                        }
-                        t2_cat_key = _touch_selector(
-                            t("idx_category_label", lang=lang),
-                            options=cat_keys_t2,
-                            default=cat_keys_t2[0],
-                            format_func=lambda k: cat_lbl_map.get(k, k),
-                            key=f"tab2_idx_cat_{active_sensor}",
-                            use_pills=True,
-                        )
-
-                    cat_indices = [
-                        code
-                        for code in t2_opt_indices
-                        if SPECTRAL_INDICES_META.get(code, {}).get("category") == t2_cat_key
-                    ]
-                    if not cat_indices:
-                        cat_indices = list(t2_opt_indices)
-
-                    t2_index_key = _touch_selector(
-                        t("index_select_label"),
-                        options=cat_indices,
-                        default=cat_indices[0],
-                        format_func=lambda k, _l=lang: _fmt_index_pill(k, _l),
-                        key=f"tab2_index_select_{active_sensor}_{t2_cat_key}",
-                        use_pills=True,
+                    _render_tab1_scene_viewer_fragment(
+                        active_sensor=active_sensor,
+                        active_bbox=active_bbox,
+                        active_polygon=active_polygon,
+                        bbox_3794=bbox_3794,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        lang=lang,
                     )
 
-                    _render_index_info_card(t2_index_key, lang=lang, active_sensor=active_sensor)
-                    _render_all_indices_guide_expander(lang=lang)
-
-                    # Hitri 1-klik ledeniški / snežni primeri (Triglav/Kanin, Pasterze, Aletsch)
-                    with st.expander(t("snow_presets_header"), expanded=(t2_index_key == "NDSI")):
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 1.2: SPEKTRALNI INDEKSI, NDSI SNEG, LST °C, SAR & RABA TAL
+            # -------------------------------------------------------------------
+            with ws2_idx_tab:
+                if ws1_use_gee_auto:
+                    _render_ws1_gee_index_panel(
+                        sensor=sensor,
+                        bbox_4326=bbox_4326,
+                        aoi_polygon_4326=aoi_polygon_4326,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        area_km2=area_km2,
+                        start_date=st.session_state.get("search_start_date", start_date),
+                        end_date=st.session_state.get("search_end_date", end_date),
+                        max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                        lang=lang,
+                    )
+                elif ws1_needs_gee_prompt:
+                    st.warning(
+                        t(
+                            "ws1_gee_required_hint",
+                            lang=lang,
+                            area=area_km2,
+                            sensor=sensor_cfg["short_name"],
+                        )
+                    )
+                elif not search_performed or not items or summary_df.empty:
+                    st.subheader(t("t2_sar_header") if active_sensor == SENSOR_S1 else t("t2_header"))
+                    st.info(t("need_search_first"))
+                    if st.button(
+                        t("ws1_quick_search_btn"),
+                        type="primary",
+                        width="stretch",
+                        disabled=not can_search,
+                        key="ws1_idx_quick_search_btn",
+                    ):
+                        _run_ws1_scene_search()
+                    with st.container(border=True):
+                        st.markdown(f"**{t('snow_presets_header')}**")
                         st.caption(t("snow_presets_hint"))
-                        sp_c1, sp_c2, sp_c3 = st.columns(3)
-                        for sp_col, (sp_key, sp_spec) in zip(
-                            (sp_c1, sp_c2, sp_c3), SNOW_GLACIER_PRESETS.items()
-                        ):
+                        sp_cols = st.columns(3)
+                        for sp_col, (sp_key, sp_spec) in zip(sp_cols, SNOW_GLACIER_PRESETS.items()):
                             with sp_col:
                                 st.button(
                                     t(sp_spec["label_key"]),
                                     width="stretch",
-                                    key=f"tab2_idx_snow_preset_{sp_key}",
+                                    key=f"tab2_empty_snow_preset_{sp_key}",
                                     on_click=_apply_snow_glacier_preset,
                                     args=(sp_key,),
                                 )
+                        st.markdown(f"**{t('continental_presets_header')}**")
+                        cp2_cols = st.columns(3)
+                        for cp2_col, (cp2_key, cp2_spec) in zip(cp2_cols, CONTINENTAL_POLAR_PRESETS.items()):
+                            with cp2_col:
+                                st.button(
+                                    t(cp2_spec["label_key"]),
+                                    width="stretch",
+                                    key=f"tab2_empty_continental_preset_{cp2_key}",
+                                    on_click=_apply_continental_preset,
+                                    args=(cp2_key,),
+                                )
 
-                    t2_ndsi_thr = 0.40
-                    t2_use_dem_snow = True
-                    if t2_index_key == "NDSI":
-                        sn_c1, sn_c2 = st.columns([1.15, 1.0], vertical_alignment="center")
-                        with sn_c1:
-                            t2_ndsi_thr = st.slider(
-                                t("snow_ndsi_thr_label"),
-                                min_value=0.20,
-                                max_value=0.65,
-                                value=0.40,
-                                step=0.05,
-                                help=t("snow_ndsi_thr_help"),
-                                key="tab2_ndsi_thresh",
+                # --- Način 2A: Sentinel-1 SAR Water / Flood Mask ---
+                elif active_sensor == SENSOR_S1:
+                    st.subheader(t("t2_sar_header"))
+                    st.caption(t("t2_sar_caption"))
+
+                    with st.container(border=True):
+                        col_s1_sc, col_s1_btn = st.columns([1.45, 0.85], vertical_alignment="bottom")
+                        with col_s1_sc:
+                            t2_sar_idx = _scene_touch_picker(
+                                t("scene_select_label"),
+                                num_scenes=len(items),
+                                default_idx=default_scene_idx,
+                                scene_labels=scene_labels,
+                                pill_labels=scene_pill_labels,
+                                key="tab2_sar_scene_select",
+                                lang=lang,
                             )
-                        with sn_c2:
-                            t2_use_dem_snow = st.checkbox(
-                                t("snow_use_dem_label"),
-                                value=True,
-                                help=t("snow_use_dem_help"),
-                                key="tab2_ndsi_use_dem",
+                        with col_s1_btn:
+                            t2_sar_clicked = st.button(
+                                t("btn_compute_sar_water"),
+                                type="primary",
+                                width="stretch",
+                                key="tab2_sar_compute_btn",
                             )
 
-                    col_scl2, col_btn2 = st.columns([1.15, 1.0], vertical_alignment="center")
-                    with col_scl2:
-                        t2_mask_clouds = st.checkbox(
-                            t("scl_toggle_label"),
-                            value=True,
-                            help=t("scl_toggle_help"),
-                            key="tab2_scl_mask",
-                        )
-                    with col_btn2:
-                        t2_compute_clicked = st.button(
-                            t("btn_compute_index"),
-                            type="primary",
-                            width="stretch",
-                            key="tab2_compute_btn",
-                        )
+                    if t2_sar_clicked and active_bbox is not None:
+                        chosen_item = items[t2_sar_idx]
+                        chosen_row = summary_df.iloc[t2_sar_idx]
+                        with st.spinner(
+                            t("spinner_index", bands="VV [dB]", idx="SAR Water Mask", date=chosen_row["date_str"])
+                        ):
+                            try:
+                                st.session_state["tab2_sar_ds"] = None
+                                st.session_state["tab2_sar_display_ds"] = None
+                                gc.collect()
 
-                if t2_compute_clicked and active_bbox is not None:
-                    chosen_item = items[t2_scene_idx]
-                    chosen_row = summary_df.iloc[t2_scene_idx]
-                    req_bands = get_required_bands_for_sensor(
-                        active_sensor, t2_index_key, include_cloud_mask=t2_mask_clouds
-                    )
-                    if t2_index_key == "NDSI" and "B08" not in req_bands:
-                        req_bands.append("B08")
-                    # Always fetch RGB bands alongside the index so toggleable RGB is ready on the Slippy Map
-                    for rgb_b in ("B04", "B03", "B02"):
-                        if rgb_b not in req_bands:
-                            req_bands.append(rgb_b)
-
-                    with st.spinner(
-                        t("spinner_index", bands=", ".join(req_bands), idx=t2_index_key, date=chosen_row["date_str"])
-                    ):
-                        try:
-                            st.session_state["tab2_index_da"] = None
-                            st.session_state["tab2_index_display_da"] = None
-                            st.session_state["tab2_index_overlay_cache"] = None
-                            st.session_state["tab2_tif_bytes"] = None
-                            st.session_state["tab2_snow_mask_da"] = None
-                            st.session_state["tab2_snow_display_da"] = None
-                            st.session_state["tab2_snow_stats"] = None
-                            st.session_state["tab2_snow_tif_bytes"] = None
-                            st.session_state["tab2_snow_tif_filename"] = None
-                            gc.collect()
-
-                            use_pan_buf_t2 = bool(st.session_state.get("expand_pan_buffer", True))
-                            if use_pan_buf_t2:
-                                t2_load_bbox = expand_bbox_for_panning(
-                                    active_bbox, buffer_factor=0.35, max_area_km2=None
-                                )
-                                ds_raw = load_scene(
-                                    sensor=active_sensor,
-                                    item=chosen_item,
-                                    bbox_4326=t2_load_bbox,
-                                    bands=req_bands,
-                                    target_epsg=target_crs,
-                                    resolution=float(selected_resolution),
-                                    aoi_polygon_4326=None,
-                                )
-                                ds_masked, _ = apply_cloud_mask(
-                                    ds_raw, mask_clouds=t2_mask_clouds, sensor=active_sensor
-                                )
-                                index_display_da = compute_index(ds_masked, t2_index_key)
-                                index_da = _clip_raster_to_exact_aoi(
-                                    index_display_da, active_bbox, active_polygon
-                                )
-                            else:
-                                ds_raw = load_scene(
-                                    sensor=active_sensor,
-                                    item=chosen_item,
-                                    bbox_4326=active_bbox,
-                                    bands=req_bands,
-                                    target_epsg=target_crs,
-                                    resolution=float(selected_resolution),
-                                    aoi_polygon_4326=active_polygon,
-                                )
-                                ds_masked, _ = apply_cloud_mask(
-                                    ds_raw, mask_clouds=t2_mask_clouds, sensor=active_sensor
-                                )
-                                index_da = compute_index(ds_masked, t2_index_key)
-                                index_display_da = index_da
-
-                            rgb_overlay_uri_t2: str | None = None
-                            rgb_overlay_bnds_t2: list[list[float]] | None = None
-                            if all(b in ds_raw.data_vars for b in ("B04", "B03", "B02")):
-                                try:
-                                    rgb_overlay_uri_t2, rgb_overlay_bnds_t2 = raster_to_map_overlay_png(
-                                        ds_raw,
-                                        src_epsg=target_crs,
-                                        is_rgb=True,
-                                        bands=["B04", "B03", "B02"],
-                                        use_percentile_stretch=True,
-                                        max_width=1400,
+                                use_pan_buf_s1 = bool(st.session_state.get("expand_pan_buffer", True))
+                                if use_pan_buf_s1:
+                                    s1_load_bbox = expand_bbox_for_panning(
+                                        active_bbox, buffer_factor=0.35, max_area_km2=None
                                     )
-                                except Exception:
-                                    pass
-
-                            snow_mask_da_res = None
-                            snow_display_da_res = None
-                            snow_stats_res = None
-                            snow_tif_bytes_res = None
-                            snow_tif_fname_res = None
-                            if t2_index_key == "NDSI":
-                                dem_da_snow = (
-                                    load_copernicus_dem(
-                                        bbox_4326=active_bbox,
+                                    ds_vv_disp = load_scene(
+                                        sensor=SENSOR_S1,
+                                        item=chosen_item,
+                                        bbox_4326=s1_load_bbox,
+                                        bands=["vv"],
                                         target_epsg=target_crs,
-                                        resolution=30.0,
-                                        aoi_polygon_4326=active_polygon,
+                                        resolution=float(selected_resolution),
+                                        aoi_polygon_4326=None,
                                     )
-                                    if t2_use_dem_snow
-                                    else None
-                                )
-                                if use_pan_buf_t2:
-                                    snow_display_da_res, _ = compute_snow_glacier_stats(
-                                        ds_masked,
-                                        dem_da=None,
-                                        ndsi_thresh=float(t2_ndsi_thr),
-                                        resolution_m=float(selected_resolution),
-                                    )
-                                    ds_aoi_snow = _clip_raster_to_exact_aoi(
-                                        ds_masked, active_bbox, active_polygon
-                                    )
-                                    snow_mask_da_res, snow_stats_res = compute_snow_glacier_stats(
-                                        ds_aoi_snow,
-                                        dem_da=dem_da_snow,
-                                        ndsi_thresh=float(t2_ndsi_thr),
-                                        resolution_m=float(selected_resolution),
+                                    ds_vv = _clip_raster_to_exact_aoi(
+                                        ds_vv_disp, active_bbox, active_polygon
                                     )
                                 else:
-                                    snow_mask_da_res, snow_stats_res = compute_snow_glacier_stats(
-                                        ds_masked,
-                                        dem_da=dem_da_snow,
-                                        ndsi_thresh=float(t2_ndsi_thr),
-                                        resolution_m=float(selected_resolution),
-                                    )
-                                    snow_display_da_res = snow_mask_da_res
-                                snow_tif_bytes_res = export_to_geotiff_bytes(
-                                    snow_mask_da_res, target_epsg=target_crs
-                                )
-                                epsg_num_sn = target_crs.replace("EPSG:", "")
-                                prefix_sn = active_sensor_cfg["file_prefix"]
-                                snow_tif_fname_res = (
-                                    f"{prefix_sn}_{chosen_row['date_str']}_SNOW_MASK_NDSI_"
-                                    f"EPSG{epsg_num_sn}_{selected_resolution}m.tif"
-                                )
-                                del dem_da_snow
-
-                            stats = compute_index_stats(index_da, resolution_m=float(selected_resolution))
-                            del ds_raw, ds_masked
-                            gc.collect()
-
-                            tif_bytes = export_to_geotiff_bytes(index_da, target_epsg=target_crs)
-                            epsg_num = target_crs.replace("EPSG:", "")
-                            prefix = active_sensor_cfg["file_prefix"]
-                            tif_filename = (
-                                f"{prefix}_{chosen_row['date_str']}_{t2_index_key}_"
-                                f"EPSG{epsg_num}_{selected_resolution}m.tif"
-                            )
-
-                            st.session_state["tab2_index_da"] = index_da
-                            st.session_state["tab2_index_display_da"] = index_display_da
-                            st.session_state["tab2_index_stats"] = stats
-                            st.session_state["tab2_index_meta"] = {
-                                "sensor": active_sensor,
-                                "sensor_name": active_sensor_cfg["short_name"],
-                                "index_key": t2_index_key,
-                                "date_str": str(chosen_row["date_str"]),
-                                "scene_id": str(chosen_row["id"]),
-                                "mgrs_tile": _format_tile_label(
-                                    str(chosen_row["mgrs_tile"]), sensor=active_sensor
-                                ),
-                                "crs": target_crs,
-                                "resolution_m": int(selected_resolution),
-                                "mask_clouds": bool(t2_mask_clouds),
-                                "expanded_pan": use_pan_buf_t2,
-                                "rgb_overlay_uri": rgb_overlay_uri_t2,
-                                "rgb_overlay_bounds": rgb_overlay_bnds_t2,
-                            }
-                            st.session_state["tab2_tif_bytes"] = tif_bytes
-                            st.session_state["tab2_tif_filename"] = tif_filename
-                            st.session_state["tab2_snow_mask_da"] = snow_mask_da_res
-                            st.session_state["tab2_snow_display_da"] = snow_display_da_res
-                            st.session_state["tab2_snow_stats"] = snow_stats_res
-                            st.session_state["tab2_snow_tif_bytes"] = snow_tif_bytes_res
-                            st.session_state["tab2_snow_tif_filename"] = snow_tif_fname_res
-                            gc.collect()
-                        except Exception as exc:
-                            st.error(t("index_error", err=exc))
-
-                _render_tab2_index_viewer_fragment(
-                    active_sensor=active_sensor,
-                    active_bbox=active_bbox,
-                    active_polygon=active_polygon,
-                    bbox_3794=bbox_3794,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    lang=lang,
-                )
-
-                # --- Dodatni orodji za posamezen posnetek: Spektralni podpis & Raba tal [ha] ---
-                st.divider()
-                st.subheader(t("ws2_tools_divider"))
-
-                # 1) Spektralni podpis točke (Spectral Signature Profiler)
-                with st.container(border=True):
-                    st.markdown(f"#### {t('sig_expander')}")
-                    st.caption(t("sig_caption"))
-                    sig_chosen_item = items[t2_scene_idx]
-                    sig_chosen_row = summary_df.iloc[t2_scene_idx]
-
-                    if st.button(
-                        t("btn_load_sig"),
-                        type="primary",
-                        width="stretch",
-                        key="tab2_load_sig_btn",
-                    ):
-                        with st.spinner(t("spinner_sig", date=sig_chosen_row["date_str"])):
-                            try:
-                                st.session_state["tab2_sig_ds"] = None
-                                gc.collect()
-                                sig_bands = [b for b, _, _ in OPTICAL_SIGNATURE_BANDS]
-                                if t2_mask_clouds:
-                                    sig_bands.append("QA_PIXEL" if active_sensor == SENSOR_LANDSAT else "SCL")
-
-                                ds_sig_raw = load_scene(
-                                    sensor=active_sensor,
-                                    item=sig_chosen_item,
-                                    bbox_4326=active_bbox,
-                                    bands=sig_bands,
-                                    target_epsg=target_crs,
-                                    resolution=float(selected_resolution),
-                                    aoi_polygon_4326=active_polygon,
-                                )
-                                ds_sig_clean, _ = apply_cloud_mask(ds_sig_raw, mask_clouds=t2_mask_clouds)
-                                del ds_sig_raw
-                                gc.collect()
-
-                                st.session_state["tab2_sig_ds"] = ds_sig_clean
-                                st.session_state["tab2_sig_meta"] = {
-                                    "sensor": active_sensor,
-                                    "sensor_name": active_sensor_cfg["short_name"],
-                                    "date_str": str(sig_chosen_row["date_str"]),
-                                    "crs": target_crs,
-                                    "scene_id": str(sig_chosen_row["id"]),
-                                    "resolution_m": int(selected_resolution),
-                                }
-                            except Exception as exc:
-                                st.error(t("sig_error", err=exc))
-
-                    sig_ds: xr.Dataset | None = st.session_state["tab2_sig_ds"]
-                    sig_meta: dict[str, Any] | None = st.session_state["tab2_sig_meta"]
-                    if (
-                        sig_ds is not None
-                        and sig_meta is not None
-                        and sig_meta.get("sensor") == active_sensor
-                    ):
-                        x_arr = np.asarray(sig_ds.coords["x"].values, dtype=np.float64)
-                        y_arr = np.asarray(sig_ds.coords["y"].values, dtype=np.float64)
-                        x_min, x_max = float(x_arr.min()), float(x_arr.max())
-                        y_min, y_max = float(y_arr.min()), float(y_arr.max())
-                        x_mid = 0.5 * (x_min + x_max)
-                        y_mid = 0.5 * (y_min + y_max)
-                        step_m = max(1.0, float(sig_meta["resolution_m"]))
-
-                        col_sx, col_sy = st.columns(2)
-                        with col_sx:
-                            sample_x = st.slider(
-                                t("sig_x_label"),
-                                min_value=x_min,
-                                max_value=x_max if x_max > x_min else x_min + step_m,
-                                value=x_mid,
-                                step=step_m,
-                                format="%.0f",
-                                key=f"tab2_sig_x_{sig_meta['scene_id']}",
-                            )
-                        with col_sy:
-                            sample_y = st.slider(
-                                t("sig_y_label"),
-                                min_value=y_min,
-                                max_value=y_max if y_max > y_min else y_min + step_m,
-                                value=y_mid,
-                                step=step_m,
-                                format="%.0f",
-                                key=f"tab2_sig_y_{sig_meta['scene_id']}",
-                            )
-
-                        sig_df = extract_spectral_signature(sig_ds, sample_x, sample_y)
-                        st.caption(
-                            t(
-                                "sig_snapped_caption",
-                                crs=sig_meta["crs"],
-                                x=sig_df.attrs["actual_x"],
-                                y=sig_df.attrs["actual_y"],
-                                date=sig_meta["date_str"],
-                            )
-                        )
-                        if sig_df.empty or sig_df["reflectance"].isna().all():
-                            st.warning(t("sig_nodata_warn"))
-                        else:
-                            sig_fig = _build_spectral_signature_chart(
-                                sig_df=sig_df,
-                                sensor_name=sig_meta["sensor_name"],
-                                date_str=sig_meta["date_str"],
-                            )
-                            st.plotly_chart(make_plotly_touch_safe(sig_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_sig_plotly_chart")
-
-                # 2) Hitro razvrščanje rabe tal in površine v hektarjih (Quick Land-Cover Breakdown)
-                with st.container(border=True):
-                    st.markdown(f"#### {t('lc_expander')}")
-                    st.caption(t("lc_caption"))
-                    lc_chosen_item = items[t2_scene_idx]
-                    lc_chosen_row = summary_df.iloc[t2_scene_idx]
-
-                    if st.button(
-                        t("btn_compute_lc"),
-                        type="primary",
-                        width="stretch",
-                        key="tab2_compute_lc_btn",
-                    ):
-                        with st.spinner(t("spinner_lc", date=lc_chosen_row["date_str"])):
-                            try:
-                                st.session_state["tab2_lc_df"] = None
-                                st.session_state["tab2_lc_tif_bytes"] = None
-                                gc.collect()
-
-                                reuse_ds = (
-                                    st.session_state["tab2_sig_ds"]
-                                    if (
-                                        st.session_state["tab2_sig_ds"] is not None
-                                        and st.session_state["tab2_sig_meta"] is not None
-                                        and st.session_state["tab2_sig_meta"].get("scene_id")
-                                        == str(lc_chosen_row["id"])
-                                        and st.session_state["tab2_sig_meta"].get("crs") == target_crs
-                                        and st.session_state["tab2_sig_meta"].get("resolution_m")
-                                        == int(selected_resolution)
-                                    )
-                                    else None
-                                )
-                                if reuse_ds is not None:
-                                    ds_lc_clean = reuse_ds
-                                else:
-                                    lc_bands = ["B03", "B04", "B08"]
-                                    if t2_mask_clouds:
-                                        lc_bands.append(
-                                            "QA_PIXEL" if active_sensor == SENSOR_LANDSAT else "SCL"
-                                        )
-                                    ds_lc_raw = load_scene(
-                                        sensor=active_sensor,
-                                        item=lc_chosen_item,
+                                    ds_vv = load_scene(
+                                        sensor=SENSOR_S1,
+                                        item=chosen_item,
                                         bbox_4326=active_bbox,
-                                        bands=lc_bands,
+                                        bands=["vv"],
                                         target_epsg=target_crs,
                                         resolution=float(selected_resolution),
                                         aoi_polygon_4326=active_polygon,
                                     )
-                                    ds_lc_clean, _ = apply_cloud_mask(ds_lc_raw, mask_clouds=t2_mask_clouds)
-                                    del ds_lc_raw
+                                    ds_vv_disp = ds_vv
 
-                                lc_da, lc_df = compute_quick_land_cover(
-                                    ds_lc_clean, resolution_m=float(selected_resolution)
-                                )
-                                if reuse_ds is None:
-                                    del ds_lc_clean
-                                lc_tif = export_to_geotiff_bytes(lc_da, target_epsg=target_crs)
-                                del lc_da
-                                gc.collect()
-
-                                epsg_num = target_crs.replace("EPSG:", "")
-                                prefix = active_sensor_cfg["file_prefix"]
-                                st.session_state["tab2_lc_df"] = lc_df
-                                st.session_state["tab2_lc_meta"] = {
-                                    "sensor": active_sensor,
-                                    "date_str": str(lc_chosen_row["date_str"]),
+                                st.session_state["tab2_sar_ds"] = ds_vv
+                                st.session_state["tab2_sar_display_ds"] = ds_vv_disp
+                                st.session_state["tab2_sar_meta"] = {
+                                    "date_str": str(chosen_row["date_str"]),
+                                    "mgrs_tile": _format_tile_label(str(chosen_row["mgrs_tile"]), sensor=SENSOR_S1),
                                     "crs": target_crs,
                                     "resolution_m": int(selected_resolution),
-                                    "valid_area_ha": float(lc_df.attrs.get("valid_area_ha", 0.0)),
+                                    "scene_id": str(chosen_row["id"]),
                                 }
-                                st.session_state["tab2_lc_tif_bytes"] = lc_tif
-                                st.session_state["tab2_lc_tif_filename"] = (
-                                    f"{prefix}_{lc_chosen_row['date_str']}_LandCover_"
-                                    f"EPSG{epsg_num}_{selected_resolution}m.tif"
-                                )
+                                gc.collect()
                             except Exception as exc:
-                                st.error(t("lc_error", err=exc))
+                                st.error(t("index_error", err=exc))
 
-                    lc_df_show: pd.DataFrame | None = st.session_state["tab2_lc_df"]
-                    lc_meta: dict[str, Any] | None = st.session_state["tab2_lc_meta"]
-                    if (
-                        lc_df_show is not None
-                        and lc_meta is not None
-                        and lc_meta.get("sensor") == active_sensor
-                    ):
-                        if lc_meta["valid_area_ha"] <= 0.0:
-                            st.warning(t("t2_no_valid_pixels"))
-                        else:
-                            lc_table = pd.DataFrame(
-                                {
-                                    t("lc_col_class"): [
-                                        t(f"lc_{ck}", lang=lang) for ck in lc_df_show["class_key"]
-                                    ],
-                                    t("lc_col_rule"): lc_df_show["rule"],
-                                    t("lc_col_area"): lc_df_show["area_ha"].map(lambda v: f"{v:,.2f}"),
-                                    t("lc_col_share"): lc_df_show["share_pct"].map(lambda v: f"{v:.1f} %"),
-                                }
-                            )
-                            st.dataframe(lc_table, width="stretch", hide_index=True)
+                    _render_tab2_sar_viewer_fragment(
+                        active_bbox=active_bbox,
+                        active_polygon=active_polygon,
+                        bbox_3794=bbox_3794,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        lang=lang,
+                    )
 
-                            lc_bar = _build_land_cover_bar_chart(
-                                lc_df=lc_df_show,
-                                date_str=lc_meta["date_str"],
-                                total_valid_ha=lc_meta["valid_area_ha"],
+                # --- Način 2B: Optični spektralni indeksi, NDSI sneg, LST °C + Spektralni podpis & Raba tal ---
+                else:
+                    t2_opt_indices = _get_optical_index_keys(active_sensor)
+                    with st.container(border=True):
+                        col_s2, col_cat2 = st.columns([1.25, 1.0], gap="small")
+                        with col_s2:
+                            t2_scene_idx = _scene_touch_picker(
+                                t("scene_select_label"),
+                                num_scenes=len(items),
+                                default_idx=default_scene_idx,
+                                scene_labels=scene_labels,
+                                pill_labels=scene_pill_labels,
+                                key=f"tab2_scene_select_{active_sensor}",
                                 lang=lang,
                             )
-                            st.plotly_chart(make_plotly_touch_safe(lc_bar, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_lc_bar_chart")
+                        with col_cat2:
+                            cat_keys_t2 = [c["key"] for c in INDEX_CATEGORIES]
+                            cat_lbl_map = {
+                                c["key"]: (c["label_en"] if lang == "en" else c["label_sl"])
+                                for c in INDEX_CATEGORIES
+                            }
+                            t2_cat_key = _touch_selector(
+                                t("idx_category_label", lang=lang),
+                                options=cat_keys_t2,
+                                default=cat_keys_t2[0],
+                                format_func=lambda k: cat_lbl_map.get(k, k),
+                                key=f"tab2_idx_cat_{active_sensor}",
+                                use_pills=True,
+                            )
 
-                            lc_tif_bytes = st.session_state["tab2_lc_tif_bytes"]
-                            if lc_tif_bytes:
-                                st.download_button(
-                                    label=t("btn_download_lc_tif"),
-                                    data=lc_tif_bytes,
-                                    file_name=st.session_state["tab2_lc_tif_filename"] or "land_cover.tif",
-                                    mime="image/tiff",
-                                    width="stretch",
-                                )
+                        cat_indices = [
+                            code
+                            for code in t2_opt_indices
+                            if SPECTRAL_INDICES_META.get(code, {}).get("category") == t2_cat_key
+                        ]
+                        if not cat_indices:
+                            cat_indices = list(t2_opt_indices)
 
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 2.2: BREZOBLAČNI MEDIANI MOZAIK OBDOBJA
-        # -------------------------------------------------------------------
-        with ws2_comp_tab:
-            st.markdown(f"#### {t('comp_header')}")
-            st.caption(t("comp_caption"))
-
-            if ws1_use_gee_auto:
-                _render_ws1_gee_composite_panel(
-                    sensor=sensor,
-                    bbox_4326=bbox_4326,
-                    aoi_polygon_4326=aoi_polygon_4326,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                    area_km2=area_km2,
-                    start_date=st.session_state.get("search_start_date", start_date),
-                    end_date=st.session_state.get("search_end_date", end_date),
-                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
-                    lang=lang,
-                    key_prefix="ws1_comp",
-                )
-            elif ws1_needs_gee_prompt:
-                st.warning(
-                    t(
-                        "ws1_gee_required_hint",
-                        lang=lang,
-                        area=area_km2,
-                        sensor=sensor_cfg["short_name"],
-                    )
-                )
-            elif active_sensor == SENSOR_S1:
-                st.info(t("ws2_comp_sar_info"))
-            elif not search_performed or not items or summary_df.empty:
-                st.info(t("need_search_first"))
-                if st.button(
-                    t("ws1_quick_search_btn"),
-                    type="primary",
-                    width="stretch",
-                    disabled=not can_search,
-                    key="ws1_comp_quick_search_btn",
-                ):
-                    _run_ws1_scene_search()
-            else:
-                comp_mode_options = ["RGB_NIR", *INDEX_KEYS]
-
-                def _fmt_comp_mode(code: str, _lang: str = lang) -> str:
-                    if code == "RGB_NIR":
-                        return t("comp_mode_rgb_nir_pill", lang=_lang)
-                    return code
-
-                with st.container(border=True):
-                    col_cm, col_cn, col_cbtn = st.columns([1.65, 1.0, 0.95], vertical_alignment="bottom")
-                    with col_cm:
-                        comp_mode = _touch_selector(
-                            t("comp_mode_label"),
-                            options=comp_mode_options,
-                            default=comp_mode_options[0],
-                            format_func=_fmt_comp_mode,
-                            key=f"tab2_comp_mode_{active_sensor}",
+                        t2_index_key = _touch_selector(
+                            t("index_select_label"),
+                            options=cat_indices,
+                            default=cat_indices[0],
+                            format_func=lambda k, _l=lang: _fmt_index_pill(k, _l),
+                            key=f"tab2_index_select_{active_sensor}_{t2_cat_key}",
                             use_pills=True,
                         )
-                    with col_cn:
-                        avail_comp = len(items)
-                        if avail_comp <= 3:
-                            comp_n_scenes = avail_comp
-                            st.caption(f"{t('comp_scenes_label')} **{avail_comp}**")
-                        else:
-                            comp_max = min(12, avail_comp)
-                            comp_default = min(6, comp_max)
-                            comp_n_scenes = st.slider(
-                                t("comp_scenes_label"),
-                                min_value=3,
-                                max_value=comp_max,
-                                value=comp_default,
-                                step=1,
-                                help=t("comp_scenes_help"),
-                                key=f"tab2_comp_n_{active_sensor}",
+
+                        _render_index_info_card(t2_index_key, lang=lang, active_sensor=active_sensor)
+                        _render_all_indices_guide_expander(lang=lang)
+
+                        # Hitri 1-klik ledeniški / snežni primeri (Triglav/Kanin, Pasterze, Aletsch)
+                        with st.expander(t("snow_presets_header"), expanded=(t2_index_key == "NDSI")):
+                            st.caption(t("snow_presets_hint"))
+                            sp_c1, sp_c2, sp_c3 = st.columns(3)
+                            for sp_col, (sp_key, sp_spec) in zip(
+                                (sp_c1, sp_c2, sp_c3), SNOW_GLACIER_PRESETS.items()
+                            ):
+                                with sp_col:
+                                    st.button(
+                                        t(sp_spec["label_key"]),
+                                        width="stretch",
+                                        key=f"tab2_idx_snow_preset_{sp_key}",
+                                        on_click=_apply_snow_glacier_preset,
+                                        args=(sp_key,),
+                                    )
+
+                        t2_ndsi_thr = 0.40
+                        t2_use_dem_snow = True
+                        if t2_index_key == "NDSI":
+                            sn_c1, sn_c2 = st.columns([1.15, 1.0], vertical_alignment="center")
+                            with sn_c1:
+                                t2_ndsi_thr = st.slider(
+                                    t("snow_ndsi_thr_label"),
+                                    min_value=0.20,
+                                    max_value=0.65,
+                                    value=0.40,
+                                    step=0.05,
+                                    help=t("snow_ndsi_thr_help"),
+                                    key="tab2_ndsi_thresh",
+                                )
+                            with sn_c2:
+                                t2_use_dem_snow = st.checkbox(
+                                    t("snow_use_dem_label"),
+                                    value=True,
+                                    help=t("snow_use_dem_help"),
+                                    key="tab2_ndsi_use_dem",
+                                )
+
+                        col_scl2, col_btn2 = st.columns([1.15, 1.0], vertical_alignment="center")
+                        with col_scl2:
+                            t2_mask_clouds = st.checkbox(
+                                t("scl_toggle_label"),
+                                value=True,
+                                help=t("scl_toggle_help"),
+                                key="tab2_scl_mask",
                             )
-                    with col_cbtn:
-                        comp_clicked = st.button(
-                            t("comp_btn_compute"),
+                        with col_btn2:
+                            t2_compute_clicked = st.button(
+                                t("btn_compute_index"),
+                                type="primary",
+                                width="stretch",
+                                key="tab2_compute_btn",
+                            )
+
+                    if t2_compute_clicked and active_bbox is not None:
+                        chosen_item = items[t2_scene_idx]
+                        chosen_row = summary_df.iloc[t2_scene_idx]
+                        req_bands = get_required_bands_for_sensor(
+                            active_sensor, t2_index_key, include_cloud_mask=t2_mask_clouds
+                        )
+                        if t2_index_key == "NDSI" and "B08" not in req_bands:
+                            req_bands.append("B08")
+                        # Always fetch RGB bands alongside the index so toggleable RGB is ready on the Slippy Map
+                        for rgb_b in ("B04", "B03", "B02"):
+                            if rgb_b not in req_bands:
+                                req_bands.append(rgb_b)
+
+                        with st.spinner(
+                            t("spinner_index", bands=", ".join(req_bands), idx=t2_index_key, date=chosen_row["date_str"])
+                        ):
+                            try:
+                                st.session_state["tab2_index_da"] = None
+                                st.session_state["tab2_index_display_da"] = None
+                                st.session_state["tab2_index_overlay_cache"] = None
+                                st.session_state["tab2_tif_bytes"] = None
+                                st.session_state["tab2_snow_mask_da"] = None
+                                st.session_state["tab2_snow_display_da"] = None
+                                st.session_state["tab2_snow_stats"] = None
+                                st.session_state["tab2_snow_tif_bytes"] = None
+                                st.session_state["tab2_snow_tif_filename"] = None
+                                gc.collect()
+
+                                use_pan_buf_t2 = bool(st.session_state.get("expand_pan_buffer", True))
+                                if use_pan_buf_t2:
+                                    t2_load_bbox = expand_bbox_for_panning(
+                                        active_bbox, buffer_factor=0.35, max_area_km2=None
+                                    )
+                                    ds_raw = load_scene(
+                                        sensor=active_sensor,
+                                        item=chosen_item,
+                                        bbox_4326=t2_load_bbox,
+                                        bands=req_bands,
+                                        target_epsg=target_crs,
+                                        resolution=float(selected_resolution),
+                                        aoi_polygon_4326=None,
+                                    )
+                                    ds_masked, _ = apply_cloud_mask(
+                                        ds_raw, mask_clouds=t2_mask_clouds, sensor=active_sensor
+                                    )
+                                    index_display_da = compute_index(ds_masked, t2_index_key)
+                                    index_da = _clip_raster_to_exact_aoi(
+                                        index_display_da, active_bbox, active_polygon
+                                    )
+                                else:
+                                    ds_raw = load_scene(
+                                        sensor=active_sensor,
+                                        item=chosen_item,
+                                        bbox_4326=active_bbox,
+                                        bands=req_bands,
+                                        target_epsg=target_crs,
+                                        resolution=float(selected_resolution),
+                                        aoi_polygon_4326=active_polygon,
+                                    )
+                                    ds_masked, _ = apply_cloud_mask(
+                                        ds_raw, mask_clouds=t2_mask_clouds, sensor=active_sensor
+                                    )
+                                    index_da = compute_index(ds_masked, t2_index_key)
+                                    index_display_da = index_da
+
+                                rgb_overlay_uri_t2: str | None = None
+                                rgb_overlay_bnds_t2: list[list[float]] | None = None
+                                if all(b in ds_raw.data_vars for b in ("B04", "B03", "B02")):
+                                    try:
+                                        rgb_overlay_uri_t2, rgb_overlay_bnds_t2 = raster_to_map_overlay_png(
+                                            ds_raw,
+                                            src_epsg=target_crs,
+                                            is_rgb=True,
+                                            bands=["B04", "B03", "B02"],
+                                            use_percentile_stretch=True,
+                                            max_width=1400,
+                                        )
+                                    except Exception:
+                                        pass
+
+                                snow_mask_da_res = None
+                                snow_display_da_res = None
+                                snow_stats_res = None
+                                snow_tif_bytes_res = None
+                                snow_tif_fname_res = None
+                                if t2_index_key == "NDSI":
+                                    dem_da_snow = (
+                                        load_copernicus_dem(
+                                            bbox_4326=active_bbox,
+                                            target_epsg=target_crs,
+                                            resolution=30.0,
+                                            aoi_polygon_4326=active_polygon,
+                                        )
+                                        if t2_use_dem_snow
+                                        else None
+                                    )
+                                    if use_pan_buf_t2:
+                                        snow_display_da_res, _ = compute_snow_glacier_stats(
+                                            ds_masked,
+                                            dem_da=None,
+                                            ndsi_thresh=float(t2_ndsi_thr),
+                                            resolution_m=float(selected_resolution),
+                                        )
+                                        ds_aoi_snow = _clip_raster_to_exact_aoi(
+                                            ds_masked, active_bbox, active_polygon
+                                        )
+                                        snow_mask_da_res, snow_stats_res = compute_snow_glacier_stats(
+                                            ds_aoi_snow,
+                                            dem_da=dem_da_snow,
+                                            ndsi_thresh=float(t2_ndsi_thr),
+                                            resolution_m=float(selected_resolution),
+                                        )
+                                    else:
+                                        snow_mask_da_res, snow_stats_res = compute_snow_glacier_stats(
+                                            ds_masked,
+                                            dem_da=dem_da_snow,
+                                            ndsi_thresh=float(t2_ndsi_thr),
+                                            resolution_m=float(selected_resolution),
+                                        )
+                                        snow_display_da_res = snow_mask_da_res
+                                    snow_tif_bytes_res = export_to_geotiff_bytes(
+                                        snow_mask_da_res, target_epsg=target_crs
+                                    )
+                                    epsg_num_sn = target_crs.replace("EPSG:", "")
+                                    prefix_sn = active_sensor_cfg["file_prefix"]
+                                    snow_tif_fname_res = (
+                                        f"{prefix_sn}_{chosen_row['date_str']}_SNOW_MASK_NDSI_"
+                                        f"EPSG{epsg_num_sn}_{selected_resolution}m.tif"
+                                    )
+                                    del dem_da_snow
+
+                                stats = compute_index_stats(index_da, resolution_m=float(selected_resolution))
+                                del ds_raw, ds_masked
+                                gc.collect()
+
+                                tif_bytes = export_to_geotiff_bytes(index_da, target_epsg=target_crs)
+                                epsg_num = target_crs.replace("EPSG:", "")
+                                prefix = active_sensor_cfg["file_prefix"]
+                                tif_filename = (
+                                    f"{prefix}_{chosen_row['date_str']}_{t2_index_key}_"
+                                    f"EPSG{epsg_num}_{selected_resolution}m.tif"
+                                )
+
+                                st.session_state["tab2_index_da"] = index_da
+                                st.session_state["tab2_index_display_da"] = index_display_da
+                                st.session_state["tab2_index_stats"] = stats
+                                st.session_state["tab2_index_meta"] = {
+                                    "sensor": active_sensor,
+                                    "sensor_name": active_sensor_cfg["short_name"],
+                                    "index_key": t2_index_key,
+                                    "date_str": str(chosen_row["date_str"]),
+                                    "scene_id": str(chosen_row["id"]),
+                                    "mgrs_tile": _format_tile_label(
+                                        str(chosen_row["mgrs_tile"]), sensor=active_sensor
+                                    ),
+                                    "crs": target_crs,
+                                    "resolution_m": int(selected_resolution),
+                                    "mask_clouds": bool(t2_mask_clouds),
+                                    "expanded_pan": use_pan_buf_t2,
+                                    "rgb_overlay_uri": rgb_overlay_uri_t2,
+                                    "rgb_overlay_bounds": rgb_overlay_bnds_t2,
+                                }
+                                st.session_state["tab2_tif_bytes"] = tif_bytes
+                                st.session_state["tab2_tif_filename"] = tif_filename
+                                st.session_state["tab2_snow_mask_da"] = snow_mask_da_res
+                                st.session_state["tab2_snow_display_da"] = snow_display_da_res
+                                st.session_state["tab2_snow_stats"] = snow_stats_res
+                                st.session_state["tab2_snow_tif_bytes"] = snow_tif_bytes_res
+                                st.session_state["tab2_snow_tif_filename"] = snow_tif_fname_res
+                                gc.collect()
+                            except Exception as exc:
+                                st.error(t("index_error", err=exc))
+
+                    _render_tab2_index_viewer_fragment(
+                        active_sensor=active_sensor,
+                        active_bbox=active_bbox,
+                        active_polygon=active_polygon,
+                        bbox_3794=bbox_3794,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        lang=lang,
+                    )
+
+                    # --- Dodatni orodji za posamezen posnetek: Spektralni podpis & Raba tal [ha] ---
+                    st.divider()
+                    st.subheader(t("ws2_tools_divider"))
+
+                    # 1) Spektralni podpis točke (Spectral Signature Profiler)
+                    with st.container(border=True):
+                        st.markdown(f"#### {t('sig_expander')}")
+                        st.caption(t("sig_caption"))
+                        sig_chosen_item = items[t2_scene_idx]
+                        sig_chosen_row = summary_df.iloc[t2_scene_idx]
+
+                        if st.button(
+                            t("btn_load_sig"),
                             type="primary",
                             width="stretch",
-                            key="tab2_comp_btn",
-                        )
+                            key="tab2_load_sig_btn",
+                        ):
+                            with st.spinner(t("spinner_sig", date=sig_chosen_row["date_str"])):
+                                try:
+                                    st.session_state["tab2_sig_ds"] = None
+                                    gc.collect()
+                                    sig_bands = [b for b, _, _ in OPTICAL_SIGNATURE_BANDS]
+                                    if t2_mask_clouds:
+                                        sig_bands.append("QA_PIXEL" if active_sensor == SENSOR_LANDSAT else "SCL")
 
-                if comp_clicked and active_bbox is not None:
-                    comp_prog = st.progress(0.0)
-                    comp_status = st.empty()
+                                    ds_sig_raw = load_scene(
+                                        sensor=active_sensor,
+                                        item=sig_chosen_item,
+                                        bbox_4326=active_bbox,
+                                        bands=sig_bands,
+                                        target_epsg=target_crs,
+                                        resolution=float(selected_resolution),
+                                        aoi_polygon_4326=active_polygon,
+                                    )
+                                    ds_sig_clean, _ = apply_cloud_mask(ds_sig_raw, mask_clouds=t2_mask_clouds)
+                                    del ds_sig_raw
+                                    gc.collect()
 
-                    def _on_comp_progress(step: int, total: int, label: str) -> None:
-                        frac = min(max(step / max(total, 1), 0.0), 1.0)
-                        comp_prog.progress(frac)
-                        if step < total:
-                            comp_status.caption(t("comp_progress", cur=step + 1, tot=total, date=label))
-
-                    try:
-                        st.session_state["tab2_comp_obj"] = None
-                        st.session_state["tab2_comp_meta"] = None
-                        st.session_state["tab2_comp_tif_bytes"] = None
-                        gc.collect()
-
-                        comp_xr, comp_meta = compute_cloud_free_composite(
-                            items=items,
-                            bbox_4326=active_bbox,
-                            mode=comp_mode,
-                            target_epsg=target_crs,
-                            resolution=float(selected_resolution),
-                            sensor=active_sensor,
-                            aoi_polygon_4326=active_polygon,
-                            max_scenes=int(comp_n_scenes),
-                            progress_callback=_on_comp_progress,
-                        )
-                        comp_prog.empty()
-                        comp_status.empty()
-
-                        if comp_xr is None or comp_meta["scenes_used"] == 0:
-                            st.warning(t("comp_empty_warn"))
-                        else:
-                            comp_tif = export_to_geotiff_bytes(comp_xr, target_epsg=target_crs)
-                            epsg_num = target_crs.replace("EPSG:", "")
-                            prefix = active_sensor_cfg["file_prefix"]
-                            comp_fname = (
-                                f"{prefix}_CloudFreeMedian_{comp_meta['mode']}_"
-                                f"{comp_meta['date_start']}_to_{comp_meta['date_end']}_"
-                                f"EPSG{epsg_num}_{selected_resolution}m.tif"
-                            )
-                            comp_meta["sensor_name"] = active_sensor_cfg["short_name"]
-                            comp_meta["crs"] = target_crs
-                            comp_meta["resolution_m"] = int(selected_resolution)
-
-                            st.session_state["tab2_comp_obj"] = comp_xr
-                            st.session_state["tab2_comp_meta"] = comp_meta
-                            st.session_state["tab2_comp_tif_bytes"] = comp_tif
-                            st.session_state["tab2_comp_tif_filename"] = comp_fname
-                            gc.collect()
-                    except Exception as exc:
-                        comp_prog.empty()
-                        comp_status.empty()
-                        st.error(t("comp_error", err=exc))
-
-                comp_obj = st.session_state["tab2_comp_obj"]
-                comp_meta_show: dict[str, Any] | None = st.session_state["tab2_comp_meta"]
-                if (
-                    comp_obj is not None
-                    and comp_meta_show is not None
-                    and comp_meta_show.get("sensor") == active_sensor
-                ):
-                    cm1, cm2, cm3, cm4 = st.columns(4)
-                    cm1.metric(
-                        t("comp_m_scenes"),
-                        f"{comp_meta_show['scenes_used']} / {comp_meta_show['scenes_requested']}",
-                    )
-                    cm2.metric(t("comp_m_obs"), f"{comp_meta_show['median_obs_per_px']:.1f}")
-                    cm3.metric(t("m_valid_pct"), f"{comp_meta_show['valid_pct']:.1f} %")
-                    cm4.metric(t("m_valid_ha"), f"{comp_meta_show['valid_area_ha']:,.2f} ha")
-
-                    col_vm_c, col_op_c = st.columns([1.65, 1.0], vertical_alignment="bottom")
-                    with col_vm_c:
-                        comp_view_mode = _touch_selector(
-                            t("viewer_mode_label"),
-                            options=VIEWER_MODE_KEYS,
-                            default="slippy",
-                            format_func=lambda k, _lang=lang: t(VIEWER_MODE_I18N[k], lang=_lang),
-                            key="tab2_comp_viewer_mode",
-                        )
-                    with col_op_c:
-                        comp_default_op = 100 if comp_meta_show["mode"] == "RGB_NIR" else 85
-                        comp_opacity_pct = st.slider(
-                            t("opacity_layer_label") if comp_meta_show["mode"] == "RGB_NIR" else t("opacity_index_label"),
-                            min_value=0,
-                            max_value=100,
-                            value=comp_default_op,
-                            step=5,
-                            disabled=(comp_view_mode != "slippy"),
-                            key=f"tab2_comp_opacity_{comp_meta_show['mode']}",
-                        )
-
-                    if comp_meta_show["mode"] == "RGB_NIR" and isinstance(comp_obj, xr.Dataset):
-                        col_cd, col_cs, col_cg = st.columns([1.3, 0.85, 0.95], vertical_alignment="center")
-                        with col_cd:
-                            comp_disp = st.radio(
-                                t("comp_display_toggle"),
-                                options=["RGB", "NIR"],
-                                index=0,
-                                horizontal=True,
-                                format_func=lambda k, _lang=lang: (
-                                    t("comp_display_rgb", lang=_lang)
-                                    if k == "RGB"
-                                    else t("comp_display_nir", lang=_lang)
-                                ),
-                                key="tab2_comp_rgb_nir_toggle",
-                            )
-                        with col_cs:
-                            comp_stretch = st.checkbox(
-                                t("stretch_label"),
-                                value=True,
-                                key="tab2_comp_stretch",
-                            )
-                        with col_cg:
-                            comp_gamma = st.slider(
-                                t("gamma_label"),
-                                min_value=0.5,
-                                max_value=2.2,
-                                value=1.0,
-                                step=0.05,
-                                key="tab2_comp_gamma",
-                            )
-
-                        comp_bands = ["B04", "B03", "B02"] if comp_disp == "RGB" else ["B08", "B04", "B03"]
-                        if comp_view_mode == "slippy":
-                            st.caption(t("slippy_hint"))
-                            c_uri, c_bounds = raster_to_map_overlay_png(
-                                comp_obj,
-                                src_epsg=comp_meta_show["crs"],
-                                is_rgb=True,
-                                bands=comp_bands,
-                                use_percentile_stretch=comp_stretch,
-                                gamma=comp_gamma,
-                            )
-                            c_lat_c = (
-                                0.5 * (active_bbox[1] + active_bbox[3])
-                                if active_bbox is not None
-                                else center_lat
-                            )
-                            c_lon_c = (
-                                0.5 * (active_bbox[0] + active_bbox[2])
-                                if active_bbox is not None
-                                else center_lon
-                            )
-                            slippy_comp = build_satellite_slippy_map(
-                                center_lat=c_lat_c,
-                                center_lon=c_lon_c,
-                                zoom=None,
-                                basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
-                                overlay_layers=[
-                                    {
-                                        "name": f"☁️ {comp_disp} Median ({comp_meta_show['date_start']}–{comp_meta_show['date_end']})",
-                                        "image": c_uri,
-                                        "bounds": c_bounds,
-                                        "opacity": float(comp_opacity_pct) / 100.0,
-                                        "show": True,
-                                        "zindex": 18,
+                                    st.session_state["tab2_sig_ds"] = ds_sig_clean
+                                    st.session_state["tab2_sig_meta"] = {
+                                        "sensor": active_sensor,
+                                        "sensor_name": active_sensor_cfg["short_name"],
+                                        "date_str": str(sig_chosen_row["date_str"]),
+                                        "crs": target_crs,
+                                        "scene_id": str(sig_chosen_row["id"]),
+                                        "resolution_m": int(selected_resolution),
                                     }
-                                ],
-                                aoi_bbox_4326=active_bbox,
-                                aoi_polygon_geojson=active_polygon,
-                                aoi_bbox_3794=st.session_state.get("search_bbox_3794") or bbox_3794,
-                                aoi_outline_label=t("slippy_aoi_outline"),
-                                lang=lang,
+                                except Exception as exc:
+                                    st.error(t("sig_error", err=exc))
+
+                        sig_ds: xr.Dataset | None = st.session_state["tab2_sig_ds"]
+                        sig_meta: dict[str, Any] | None = st.session_state["tab2_sig_meta"]
+                        if (
+                            sig_ds is not None
+                            and sig_meta is not None
+                            and sig_meta.get("sensor") == active_sensor
+                        ):
+                            x_arr = np.asarray(sig_ds.coords["x"].values, dtype=np.float64)
+                            y_arr = np.asarray(sig_ds.coords["y"].values, dtype=np.float64)
+                            x_min, x_max = float(x_arr.min()), float(x_arr.max())
+                            y_min, y_max = float(y_arr.min()), float(y_arr.max())
+                            x_mid = 0.5 * (x_min + x_max)
+                            y_mid = 0.5 * (y_min + y_max)
+                            step_m = max(1.0, float(sig_meta["resolution_m"]))
+
+                            col_sx, col_sy = st.columns(2)
+                            with col_sx:
+                                sample_x = st.slider(
+                                    t("sig_x_label"),
+                                    min_value=x_min,
+                                    max_value=x_max if x_max > x_min else x_min + step_m,
+                                    value=x_mid,
+                                    step=step_m,
+                                    format="%.0f",
+                                    key=f"tab2_sig_x_{sig_meta['scene_id']}",
+                                )
+                            with col_sy:
+                                sample_y = st.slider(
+                                    t("sig_y_label"),
+                                    min_value=y_min,
+                                    max_value=y_max if y_max > y_min else y_min + step_m,
+                                    value=y_mid,
+                                    step=step_m,
+                                    format="%.0f",
+                                    key=f"tab2_sig_y_{sig_meta['scene_id']}",
+                                )
+
+                            sig_df = extract_spectral_signature(sig_ds, sample_x, sample_y)
+                            st.caption(
+                                t(
+                                    "sig_snapped_caption",
+                                    crs=sig_meta["crs"],
+                                    x=sig_df.attrs["actual_x"],
+                                    y=sig_df.attrs["actual_y"],
+                                    date=sig_meta["date_str"],
+                                )
                             )
-                            st_folium(
-                                slippy_comp,
-                                height=470,
-                                use_container_width=True,
-                                returned_objects=[],
-                                key=(
-                                    f"tab2_comp_rgb_slippy_{comp_disp}_{comp_opacity_pct}_"
-                                    f"{comp_stretch}_{comp_gamma:.2f}_{comp_meta_show['date_end']}_"
-                                    f"{st.session_state.get('map_basemap', 'satellite')}"
-                                ),
+                            if sig_df.empty or sig_df["reflectance"].isna().all():
+                                st.warning(t("sig_nodata_warn"))
+                            else:
+                                sig_fig = _build_spectral_signature_chart(
+                                    sig_df=sig_df,
+                                    sensor_name=sig_meta["sensor_name"],
+                                    date_str=sig_meta["date_str"],
+                                )
+                                st.plotly_chart(make_plotly_touch_safe(sig_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_sig_plotly_chart")
+
+                    # 2) Hitro razvrščanje rabe tal in površine v hektarjih (Quick Land-Cover Breakdown)
+                    with st.container(border=True):
+                        st.markdown(f"#### {t('lc_expander')}")
+                        st.caption(t("lc_caption"))
+                        lc_chosen_item = items[t2_scene_idx]
+                        lc_chosen_row = summary_df.iloc[t2_scene_idx]
+
+                        if st.button(
+                            t("btn_compute_lc"),
+                            type="primary",
+                            width="stretch",
+                            key="tab2_compute_lc_btn",
+                        ):
+                            with st.spinner(t("spinner_lc", date=lc_chosen_row["date_str"])):
+                                try:
+                                    st.session_state["tab2_lc_df"] = None
+                                    st.session_state["tab2_lc_tif_bytes"] = None
+                                    gc.collect()
+
+                                    reuse_ds = (
+                                        st.session_state["tab2_sig_ds"]
+                                        if (
+                                            st.session_state["tab2_sig_ds"] is not None
+                                            and st.session_state["tab2_sig_meta"] is not None
+                                            and st.session_state["tab2_sig_meta"].get("scene_id")
+                                            == str(lc_chosen_row["id"])
+                                            and st.session_state["tab2_sig_meta"].get("crs") == target_crs
+                                            and st.session_state["tab2_sig_meta"].get("resolution_m")
+                                            == int(selected_resolution)
+                                        )
+                                        else None
+                                    )
+                                    if reuse_ds is not None:
+                                        ds_lc_clean = reuse_ds
+                                    else:
+                                        lc_bands = ["B03", "B04", "B08"]
+                                        if t2_mask_clouds:
+                                            lc_bands.append(
+                                                "QA_PIXEL" if active_sensor == SENSOR_LANDSAT else "SCL"
+                                            )
+                                        ds_lc_raw = load_scene(
+                                            sensor=active_sensor,
+                                            item=lc_chosen_item,
+                                            bbox_4326=active_bbox,
+                                            bands=lc_bands,
+                                            target_epsg=target_crs,
+                                            resolution=float(selected_resolution),
+                                            aoi_polygon_4326=active_polygon,
+                                        )
+                                        ds_lc_clean, _ = apply_cloud_mask(ds_lc_raw, mask_clouds=t2_mask_clouds)
+                                        del ds_lc_raw
+
+                                    lc_da, lc_df = compute_quick_land_cover(
+                                        ds_lc_clean, resolution_m=float(selected_resolution)
+                                    )
+                                    if reuse_ds is None:
+                                        del ds_lc_clean
+                                    lc_tif = export_to_geotiff_bytes(lc_da, target_epsg=target_crs)
+                                    del lc_da
+                                    gc.collect()
+
+                                    epsg_num = target_crs.replace("EPSG:", "")
+                                    prefix = active_sensor_cfg["file_prefix"]
+                                    st.session_state["tab2_lc_df"] = lc_df
+                                    st.session_state["tab2_lc_meta"] = {
+                                        "sensor": active_sensor,
+                                        "date_str": str(lc_chosen_row["date_str"]),
+                                        "crs": target_crs,
+                                        "resolution_m": int(selected_resolution),
+                                        "valid_area_ha": float(lc_df.attrs.get("valid_area_ha", 0.0)),
+                                    }
+                                    st.session_state["tab2_lc_tif_bytes"] = lc_tif
+                                    st.session_state["tab2_lc_tif_filename"] = (
+                                        f"{prefix}_{lc_chosen_row['date_str']}_LandCover_"
+                                        f"EPSG{epsg_num}_{selected_resolution}m.tif"
+                                    )
+                                except Exception as exc:
+                                    st.error(t("lc_error", err=exc))
+
+                        lc_df_show: pd.DataFrame | None = st.session_state["tab2_lc_df"]
+                        lc_meta: dict[str, Any] | None = st.session_state["tab2_lc_meta"]
+                        if (
+                            lc_df_show is not None
+                            and lc_meta is not None
+                            and lc_meta.get("sensor") == active_sensor
+                        ):
+                            if lc_meta["valid_area_ha"] <= 0.0:
+                                st.warning(t("t2_no_valid_pixels"))
+                            else:
+                                lc_table = pd.DataFrame(
+                                    {
+                                        t("lc_col_class"): [
+                                            t(f"lc_{ck}", lang=lang) for ck in lc_df_show["class_key"]
+                                        ],
+                                        t("lc_col_rule"): lc_df_show["rule"],
+                                        t("lc_col_area"): lc_df_show["area_ha"].map(lambda v: f"{v:,.2f}"),
+                                        t("lc_col_share"): lc_df_show["share_pct"].map(lambda v: f"{v:.1f} %"),
+                                    }
+                                )
+                                st.dataframe(lc_table, width="stretch", hide_index=True)
+
+                                lc_bar = _build_land_cover_bar_chart(
+                                    lc_df=lc_df_show,
+                                    date_str=lc_meta["date_str"],
+                                    total_valid_ha=lc_meta["valid_area_ha"],
+                                    lang=lang,
+                                )
+                                st.plotly_chart(make_plotly_touch_safe(lc_bar, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab2_lc_bar_chart")
+
+                                lc_tif_bytes = st.session_state["tab2_lc_tif_bytes"]
+                                if lc_tif_bytes:
+                                    st.download_button(
+                                        label=t("btn_download_lc_tif"),
+                                        data=lc_tif_bytes,
+                                        file_name=st.session_state["tab2_lc_tif_filename"] or "land_cover.tif",
+                                        mime="image/tiff",
+                                        width="stretch",
+                                    )
+
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 2.2: BREZOBLAČNI MEDIANI MOZAIK OBDOBJA
+            # -------------------------------------------------------------------
+            with ws2_comp_tab:
+                st.markdown(f"#### {t('comp_header')}")
+                st.caption(t("comp_caption"))
+
+                if ws1_use_gee_auto:
+                    _render_ws1_gee_composite_panel(
+                        sensor=sensor,
+                        bbox_4326=bbox_4326,
+                        aoi_polygon_4326=aoi_polygon_4326,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        area_km2=area_km2,
+                        start_date=st.session_state.get("search_start_date", start_date),
+                        end_date=st.session_state.get("search_end_date", end_date),
+                        max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                        lang=lang,
+                        key_prefix="ws1_comp",
+                    )
+                elif ws1_needs_gee_prompt:
+                    st.warning(
+                        t(
+                            "ws1_gee_required_hint",
+                            lang=lang,
+                            area=area_km2,
+                            sensor=sensor_cfg["short_name"],
+                        )
+                    )
+                elif active_sensor == SENSOR_S1:
+                    st.info(t("ws2_comp_sar_info"))
+                elif not search_performed or not items or summary_df.empty:
+                    st.info(t("need_search_first"))
+                    if st.button(
+                        t("ws1_quick_search_btn"),
+                        type="primary",
+                        width="stretch",
+                        disabled=not can_search,
+                        key="ws1_comp_quick_search_btn",
+                    ):
+                        _run_ws1_scene_search()
+                else:
+                    comp_mode_options = ["RGB_NIR", *INDEX_KEYS]
+
+                    def _fmt_comp_mode(code: str, _lang: str = lang) -> str:
+                        if code == "RGB_NIR":
+                            return t("comp_mode_rgb_nir_pill", lang=_lang)
+                        return code
+
+                    with st.container(border=True):
+                        col_cm, col_cn, col_cbtn = st.columns([1.65, 1.0, 0.95], vertical_alignment="bottom")
+                        with col_cm:
+                            comp_mode = _touch_selector(
+                                t("comp_mode_label"),
+                                options=comp_mode_options,
+                                default=comp_mode_options[0],
+                                format_func=_fmt_comp_mode,
+                                key=f"tab2_comp_mode_{active_sensor}",
+                                use_pills=True,
                             )
-                            st.caption(t("geodetic_separation_caption", crs=comp_meta_show["crs"]))
-                        else:
-                            rgb_u8 = _compose_rgb_uint8(
-                                comp_obj, comp_bands, use_percentile_stretch=comp_stretch, gamma=comp_gamma
-                            )
-                            title_key = "comp_title_rgb" if comp_disp == "RGB" else "comp_title_nir"
-                            comp_title = (
-                                f"<b>{comp_meta_show['sensor_name']} — "
-                                f"{t(title_key, d1=comp_meta_show['date_start'], d2=comp_meta_show['date_end'], n=comp_meta_show['scenes_used'])}</b><br>"
-                                f"<span style='font-size:12px;color:#475569'>"
-                                f"{t('fig_res_bands', crs=comp_meta_show['crs'], res=float(comp_meta_show['resolution_m']), bands='-'.join(comp_bands))}</span>"
-                            )
-                            st.caption(t("viewer_zoom_hint"))
-                            fig_comp = render_interactive_raster_plotly(
-                                mode="rgb",
-                                x_coords=comp_obj.coords["x"].values,
-                                y_coords=comp_obj.coords["y"].values,
-                                rgb_uint8=rgb_u8,
-                                title=comp_title,
-                                target_crs=comp_meta_show["crs"],
-                            )
-                            st.plotly_chart(
-                                make_plotly_touch_safe(fig_comp, hovermode="closest"),
+                        with col_cn:
+                            avail_comp = len(items)
+                            if avail_comp <= 3:
+                                comp_n_scenes = avail_comp
+                                st.caption(f"{t('comp_scenes_label')} **{avail_comp}**")
+                            else:
+                                comp_max = min(12, avail_comp)
+                                comp_default = min(6, comp_max)
+                                comp_n_scenes = st.slider(
+                                    t("comp_scenes_label"),
+                                    min_value=3,
+                                    max_value=comp_max,
+                                    value=comp_default,
+                                    step=1,
+                                    help=t("comp_scenes_help"),
+                                    key=f"tab2_comp_n_{active_sensor}",
+                                )
+                        with col_cbtn:
+                            comp_clicked = st.button(
+                                t("comp_btn_compute"),
+                                type="primary",
                                 width="stretch",
-                                config=PLOTLY_TOUCH_SAFE_CONFIG,
-                                key="tab2_comp_rgb_plotly_viewer",
+                                key="tab2_comp_btn",
                             )
-                    elif isinstance(comp_obj, xr.DataArray):
-                        c_idx_key = str(comp_meta_show["mode"])
-                        c_spec = SPECTRAL_INDICES[c_idx_key]
-                        c_stats = compute_index_stats(comp_obj, resolution_m=float(comp_meta_show["resolution_m"]))
-                        if comp_view_mode == "slippy":
-                            st.caption(t("slippy_hint"))
-                            st.markdown(
-                                build_horizontal_colorbar_html(
+
+                    if comp_clicked and active_bbox is not None:
+                        comp_prog = st.progress(0.0)
+                        comp_status = st.empty()
+
+                        def _on_comp_progress(step: int, total: int, label: str) -> None:
+                            frac = min(max(step / max(total, 1), 0.0), 1.0)
+                            comp_prog.progress(frac)
+                            if step < total:
+                                comp_status.caption(t("comp_progress", cur=step + 1, tot=total, date=label))
+
+                        try:
+                            st.session_state["tab2_comp_obj"] = None
+                            st.session_state["tab2_comp_meta"] = None
+                            st.session_state["tab2_comp_tif_bytes"] = None
+                            gc.collect()
+
+                            comp_xr, comp_meta = compute_cloud_free_composite(
+                                items=items,
+                                bbox_4326=active_bbox,
+                                mode=comp_mode,
+                                target_epsg=target_crs,
+                                resolution=float(selected_resolution),
+                                sensor=active_sensor,
+                                aoi_polygon_4326=active_polygon,
+                                max_scenes=int(comp_n_scenes),
+                                progress_callback=_on_comp_progress,
+                            )
+                            comp_prog.empty()
+                            comp_status.empty()
+
+                            if comp_xr is None or comp_meta["scenes_used"] == 0:
+                                st.warning(t("comp_empty_warn"))
+                            else:
+                                comp_tif = export_to_geotiff_bytes(comp_xr, target_epsg=target_crs)
+                                epsg_num = target_crs.replace("EPSG:", "")
+                                prefix = active_sensor_cfg["file_prefix"]
+                                comp_fname = (
+                                    f"{prefix}_CloudFreeMedian_{comp_meta['mode']}_"
+                                    f"{comp_meta['date_start']}_to_{comp_meta['date_end']}_"
+                                    f"EPSG{epsg_num}_{selected_resolution}m.tif"
+                                )
+                                comp_meta["sensor_name"] = active_sensor_cfg["short_name"]
+                                comp_meta["crs"] = target_crs
+                                comp_meta["resolution_m"] = int(selected_resolution)
+
+                                st.session_state["tab2_comp_obj"] = comp_xr
+                                st.session_state["tab2_comp_meta"] = comp_meta
+                                st.session_state["tab2_comp_tif_bytes"] = comp_tif
+                                st.session_state["tab2_comp_tif_filename"] = comp_fname
+                                gc.collect()
+                        except Exception as exc:
+                            comp_prog.empty()
+                            comp_status.empty()
+                            st.error(t("comp_error", err=exc))
+
+                    comp_obj = st.session_state["tab2_comp_obj"]
+                    comp_meta_show: dict[str, Any] | None = st.session_state["tab2_comp_meta"]
+                    if (
+                        comp_obj is not None
+                        and comp_meta_show is not None
+                        and comp_meta_show.get("sensor") == active_sensor
+                    ):
+                        cm1, cm2, cm3, cm4 = st.columns(4)
+                        cm1.metric(
+                            t("comp_m_scenes"),
+                            f"{comp_meta_show['scenes_used']} / {comp_meta_show['scenes_requested']}",
+                        )
+                        cm2.metric(t("comp_m_obs"), f"{comp_meta_show['median_obs_per_px']:.1f}")
+                        cm3.metric(t("m_valid_pct"), f"{comp_meta_show['valid_pct']:.1f} %")
+                        cm4.metric(t("m_valid_ha"), f"{comp_meta_show['valid_area_ha']:,.2f} ha")
+
+                        col_vm_c, col_op_c = st.columns([1.65, 1.0], vertical_alignment="bottom")
+                        with col_vm_c:
+                            comp_view_mode = _touch_selector(
+                                t("viewer_mode_label"),
+                                options=VIEWER_MODE_KEYS,
+                                default="slippy",
+                                format_func=lambda k, _lang=lang: t(VIEWER_MODE_I18N[k], lang=_lang),
+                                key="tab2_comp_viewer_mode",
+                            )
+                        with col_op_c:
+                            comp_default_op = 100 if comp_meta_show["mode"] == "RGB_NIR" else 85
+                            comp_opacity_pct = st.slider(
+                                t("opacity_layer_label") if comp_meta_show["mode"] == "RGB_NIR" else t("opacity_index_label"),
+                                min_value=0,
+                                max_value=100,
+                                value=comp_default_op,
+                                step=5,
+                                disabled=(comp_view_mode != "slippy"),
+                                key=f"tab2_comp_opacity_{comp_meta_show['mode']}",
+                            )
+
+                        if comp_meta_show["mode"] == "RGB_NIR" and isinstance(comp_obj, xr.Dataset):
+                            col_cd, col_cs, col_cg = st.columns([1.3, 0.85, 0.95], vertical_alignment="center")
+                            with col_cd:
+                                comp_disp = st.radio(
+                                    t("comp_display_toggle"),
+                                    options=["RGB", "NIR"],
+                                    index=0,
+                                    horizontal=True,
+                                    format_func=lambda k, _lang=lang: (
+                                        t("comp_display_rgb", lang=_lang)
+                                        if k == "RGB"
+                                        else t("comp_display_nir", lang=_lang)
+                                    ),
+                                    key="tab2_comp_rgb_nir_toggle",
+                                )
+                            with col_cs:
+                                comp_stretch = st.checkbox(
+                                    t("stretch_label"),
+                                    value=True,
+                                    key="tab2_comp_stretch",
+                                )
+                            with col_cg:
+                                comp_gamma = st.slider(
+                                    t("gamma_label"),
+                                    min_value=0.5,
+                                    max_value=2.2,
+                                    value=1.0,
+                                    step=0.05,
+                                    key="tab2_comp_gamma",
+                                )
+
+                            comp_bands = ["B04", "B03", "B02"] if comp_disp == "RGB" else ["B08", "B04", "B03"]
+                            if comp_view_mode == "slippy":
+                                st.caption(t("slippy_hint"))
+                                c_uri, c_bounds = raster_to_map_overlay_png(
+                                    comp_obj,
+                                    src_epsg=comp_meta_show["crs"],
+                                    is_rgb=True,
+                                    bands=comp_bands,
+                                    use_percentile_stretch=comp_stretch,
+                                    gamma=comp_gamma,
+                                )
+                                c_lat_c = (
+                                    0.5 * (active_bbox[1] + active_bbox[3])
+                                    if active_bbox is not None
+                                    else center_lat
+                                )
+                                c_lon_c = (
+                                    0.5 * (active_bbox[0] + active_bbox[2])
+                                    if active_bbox is not None
+                                    else center_lon
+                                )
+                                slippy_comp = build_satellite_slippy_map(
+                                    center_lat=c_lat_c,
+                                    center_lon=c_lon_c,
+                                    zoom=None,
+                                    basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
+                                    overlay_layers=[
+                                        {
+                                            "name": f"☁️ {comp_disp} Median ({comp_meta_show['date_start']}–{comp_meta_show['date_end']})",
+                                            "image": c_uri,
+                                            "bounds": c_bounds,
+                                            "opacity": float(comp_opacity_pct) / 100.0,
+                                            "show": True,
+                                            "zindex": 18,
+                                        }
+                                    ],
+                                    aoi_bbox_4326=active_bbox,
+                                    aoi_polygon_geojson=active_polygon,
+                                    aoi_bbox_3794=st.session_state.get("search_bbox_3794") or bbox_3794,
+                                    aoi_outline_label=t("slippy_aoi_outline"),
+                                    lang=lang,
+                                )
+                                st_folium(
+                                    slippy_comp,
+                                    height=470,
+                                    use_container_width=True,
+                                    returned_objects=[],
+                                    key=(
+                                        f"tab2_comp_rgb_slippy_{comp_disp}_{comp_opacity_pct}_"
+                                        f"{comp_stretch}_{comp_gamma:.2f}_{comp_meta_show['date_end']}_"
+                                        f"{st.session_state.get('map_basemap', 'satellite')}"
+                                    ),
+                                )
+                                st.caption(t("geodetic_separation_caption", crs=comp_meta_show["crs"]))
+                            else:
+                                rgb_u8 = _compose_rgb_uint8(
+                                    comp_obj, comp_bands, use_percentile_stretch=comp_stretch, gamma=comp_gamma
+                                )
+                                title_key = "comp_title_rgb" if comp_disp == "RGB" else "comp_title_nir"
+                                comp_title = (
+                                    f"<b>{comp_meta_show['sensor_name']} — "
+                                    f"{t(title_key, d1=comp_meta_show['date_start'], d2=comp_meta_show['date_end'], n=comp_meta_show['scenes_used'])}</b><br>"
+                                    f"<span style='font-size:12px;color:#475569'>"
+                                    f"{t('fig_res_bands', crs=comp_meta_show['crs'], res=float(comp_meta_show['resolution_m']), bands='-'.join(comp_bands))}</span>"
+                                )
+                                st.caption(t("viewer_zoom_hint"))
+                                fig_comp = render_interactive_raster_plotly(
+                                    mode="rgb",
+                                    x_coords=comp_obj.coords["x"].values,
+                                    y_coords=comp_obj.coords["y"].values,
+                                    rgb_uint8=rgb_u8,
+                                    title=comp_title,
+                                    target_crs=comp_meta_show["crs"],
+                                )
+                                st.plotly_chart(
+                                    make_plotly_touch_safe(fig_comp, hovermode="closest"),
+                                    width="stretch",
+                                    config=PLOTLY_TOUCH_SAFE_CONFIG,
+                                    key="tab2_comp_rgb_plotly_viewer",
+                                )
+                        elif isinstance(comp_obj, xr.DataArray):
+                            c_idx_key = str(comp_meta_show["mode"])
+                            c_spec = SPECTRAL_INDICES[c_idx_key]
+                            c_stats = compute_index_stats(comp_obj, resolution_m=float(comp_meta_show["resolution_m"]))
+                            if comp_view_mode == "slippy":
+                                st.caption(t("slippy_hint"))
+                                st.markdown(
+                                    build_horizontal_colorbar_html(
+                                        cmap_name=str(c_spec["cmap"]),
+                                        vmin=float(c_spec["vmin"]),
+                                        vmax=float(c_spec["vmax"]),
+                                        label=f"{comp_meta_show['sensor_name']} — {c_idx_key} Median ({comp_meta_show['date_start']}–{comp_meta_show['date_end']})",
+                                    ),
+                                    unsafe_allow_html=True,
+                                )
+                                ci_uri, ci_bounds = raster_to_map_overlay_png(
+                                    comp_obj,
+                                    src_epsg=comp_meta_show["crs"],
+                                    is_rgb=False,
                                     cmap_name=str(c_spec["cmap"]),
                                     vmin=float(c_spec["vmin"]),
                                     vmax=float(c_spec["vmax"]),
-                                    label=f"{comp_meta_show['sensor_name']} — {c_idx_key} Median ({comp_meta_show['date_start']}–{comp_meta_show['date_end']})",
-                                ),
-                                unsafe_allow_html=True,
+                                )
+                                c_lat_c = (
+                                    0.5 * (active_bbox[1] + active_bbox[3])
+                                    if active_bbox is not None
+                                    else center_lat
+                                )
+                                c_lon_c = (
+                                    0.5 * (active_bbox[0] + active_bbox[2])
+                                    if active_bbox is not None
+                                    else center_lon
+                                )
+                                slippy_ci = build_satellite_slippy_map(
+                                    center_lat=c_lat_c,
+                                    center_lon=c_lon_c,
+                                    zoom=None,
+                                    basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
+                                    overlay_layers=[
+                                        {
+                                            "name": f"☁️ {c_idx_key} Median ({comp_meta_show['date_start']}–{comp_meta_show['date_end']})",
+                                            "image": ci_uri,
+                                            "bounds": ci_bounds,
+                                            "opacity": float(comp_opacity_pct) / 100.0,
+                                            "show": True,
+                                            "zindex": 18,
+                                        }
+                                    ],
+                                    aoi_bbox_4326=active_bbox,
+                                    aoi_polygon_geojson=active_polygon,
+                                    aoi_bbox_3794=st.session_state.get("search_bbox_3794") or bbox_3794,
+                                    aoi_outline_label=t("slippy_aoi_outline"),
+                                    lang=lang,
+                                )
+                                st_folium(
+                                    slippy_ci,
+                                    height=470,
+                                    use_container_width=True,
+                                    returned_objects=[],
+                                    key=(
+                                        f"tab2_comp_idx_slippy_{c_idx_key}_{comp_opacity_pct}_"
+                                        f"{comp_meta_show['date_end']}_{st.session_state.get('map_basemap', 'satellite')}"
+                                    ),
+                                )
+                                st.caption(t("geodetic_separation_caption", crs=comp_meta_show["crs"]))
+                            else:
+                                comp_title = (
+                                    f"<b>{comp_meta_show['sensor_name']} — "
+                                    f"{t('comp_title_idx', idx=c_idx_key, d1=comp_meta_show['date_start'], d2=comp_meta_show['date_end'], n=comp_meta_show['scenes_used'])}</b><br>"
+                                    f"<span style='font-size:12px;color:#475569'>"
+                                    f"{comp_meta_show['crs']} | {comp_meta_show['resolution_m']} m | "
+                                    f"{t('m_mean')}: {c_stats['mean']:.3f} · {t('m_median')}: {c_stats['median']:.3f}</span>"
+                                )
+                                st.caption(t("viewer_zoom_hint"))
+                                fig_comp = render_interactive_raster_plotly(
+                                    mode="heatmap",
+                                    x_coords=comp_obj.coords["x"].values,
+                                    y_coords=comp_obj.coords["y"].values,
+                                    z_data=comp_obj.values,
+                                    cmap_name=str(c_spec["cmap"]),
+                                    zmin=float(c_spec["vmin"]),
+                                    zmax=float(c_spec["vmax"]),
+                                    cbar_title=c_idx_key,
+                                    title=comp_title,
+                                    target_crs=comp_meta_show["crs"],
+                                )
+                                st.plotly_chart(
+                                    make_plotly_touch_safe(fig_comp, hovermode="closest"),
+                                    width="stretch",
+                                    config=PLOTLY_TOUCH_SAFE_CONFIG,
+                                    key="tab2_comp_idx_plotly_viewer",
+                                )
+
+                        st.caption(
+                            t(
+                                "comp_dates_caption",
+                                n=comp_meta_show["scenes_used"],
+                                dates=", ".join(comp_meta_show["dates_used"]),
                             )
-                            ci_uri, ci_bounds = raster_to_map_overlay_png(
-                                comp_obj,
-                                src_epsg=comp_meta_show["crs"],
-                                is_rgb=False,
-                                cmap_name=str(c_spec["cmap"]),
-                                vmin=float(c_spec["vmin"]),
-                                vmax=float(c_spec["vmax"]),
-                            )
-                            c_lat_c = (
-                                0.5 * (active_bbox[1] + active_bbox[3])
-                                if active_bbox is not None
-                                else center_lat
-                            )
-                            c_lon_c = (
-                                0.5 * (active_bbox[0] + active_bbox[2])
-                                if active_bbox is not None
-                                else center_lon
-                            )
-                            slippy_ci = build_satellite_slippy_map(
-                                center_lat=c_lat_c,
-                                center_lon=c_lon_c,
-                                zoom=None,
-                                basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
-                                overlay_layers=[
-                                    {
-                                        "name": f"☁️ {c_idx_key} Median ({comp_meta_show['date_start']}–{comp_meta_show['date_end']})",
-                                        "image": ci_uri,
-                                        "bounds": ci_bounds,
-                                        "opacity": float(comp_opacity_pct) / 100.0,
-                                        "show": True,
-                                        "zindex": 18,
-                                    }
-                                ],
-                                aoi_bbox_4326=active_bbox,
-                                aoi_polygon_geojson=active_polygon,
-                                aoi_bbox_3794=st.session_state.get("search_bbox_3794") or bbox_3794,
-                                aoi_outline_label=t("slippy_aoi_outline"),
-                                lang=lang,
-                            )
-                            st_folium(
-                                slippy_ci,
-                                height=470,
-                                use_container_width=True,
-                                returned_objects=[],
-                                key=(
-                                    f"tab2_comp_idx_slippy_{c_idx_key}_{comp_opacity_pct}_"
-                                    f"{comp_meta_show['date_end']}_{st.session_state.get('map_basemap', 'satellite')}"
-                                ),
-                            )
-                            st.caption(t("geodetic_separation_caption", crs=comp_meta_show["crs"]))
-                        else:
-                            comp_title = (
-                                f"<b>{comp_meta_show['sensor_name']} — "
-                                f"{t('comp_title_idx', idx=c_idx_key, d1=comp_meta_show['date_start'], d2=comp_meta_show['date_end'], n=comp_meta_show['scenes_used'])}</b><br>"
-                                f"<span style='font-size:12px;color:#475569'>"
-                                f"{comp_meta_show['crs']} | {comp_meta_show['resolution_m']} m | "
-                                f"{t('m_mean')}: {c_stats['mean']:.3f} · {t('m_median')}: {c_stats['median']:.3f}</span>"
-                            )
-                            st.caption(t("viewer_zoom_hint"))
-                            fig_comp = render_interactive_raster_plotly(
-                                mode="heatmap",
-                                x_coords=comp_obj.coords["x"].values,
-                                y_coords=comp_obj.coords["y"].values,
-                                z_data=comp_obj.values,
-                                cmap_name=str(c_spec["cmap"]),
-                                zmin=float(c_spec["vmin"]),
-                                zmax=float(c_spec["vmax"]),
-                                cbar_title=c_idx_key,
-                                title=comp_title,
-                                target_crs=comp_meta_show["crs"],
-                            )
-                            st.plotly_chart(
-                                make_plotly_touch_safe(fig_comp, hovermode="closest"),
+                        )
+
+                        comp_tif_bytes = st.session_state["tab2_comp_tif_bytes"]
+                        if comp_tif_bytes:
+                            st.download_button(
+                                label=t("comp_btn_download_tif"),
+                                data=comp_tif_bytes,
+                                file_name=st.session_state["tab2_comp_tif_filename"] or "cloud_free_composite.tif",
+                                mime="image/tiff",
                                 width="stretch",
-                                config=PLOTLY_TOUCH_SAFE_CONFIG,
-                                key="tab2_comp_idx_plotly_viewer",
                             )
 
-                    st.caption(
-                        t(
-                            "comp_dates_caption",
-                            n=comp_meta_show["scenes_used"],
-                            dates=", ".join(comp_meta_show["dates_used"]),
-                        )
-                    )
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 2.3: RELIEF (COPERNICUS DEM 30 m) & VZDOLŽNI PREREZ A→B
+            # -------------------------------------------------------------------
+            with ws2_rel_tab:
+                _render_relief_and_profile_section(
+                    target_bbox=active_bbox or bbox_4326,
+                    target_polygon=active_polygon,
+                    target_crs=target_crs,
+                    bbox_metric=st.session_state.get("search_bbox_3794") or bbox_3794,
+                    center_lat=center_lat,
+                    center_lon=center_lon,
+                    aoi_valid=aoi_valid or (active_bbox is not None),
+                    lang=lang,
+                    key_prefix="tab2_rel",
+                )
 
-                    comp_tif_bytes = st.session_state["tab2_comp_tif_bytes"]
-                    if comp_tif_bytes:
-                        st.download_button(
-                            label=t("comp_btn_download_tif"),
-                            data=comp_tif_bytes,
-                            file_name=st.session_state["tab2_comp_tif_filename"] or "cloud_free_composite.tif",
-                            mime="image/tiff",
-                            width="stretch",
-                        )
-
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 2.3: RELIEF (COPERNICUS DEM 30 m) & VZDOLŽNI PREREZ A→B
-        # -------------------------------------------------------------------
-        with ws2_rel_tab:
-            _render_relief_and_profile_section(
-                target_bbox=active_bbox or bbox_4326,
-                target_polygon=active_polygon,
-                target_crs=target_crs,
-                bbox_metric=st.session_state.get("search_bbox_3794") or bbox_3794,
-                center_lat=center_lat,
-                center_lon=center_lon,
-                aoi_valid=aoi_valid or (active_bbox is not None),
-                lang=lang,
-                key_prefix="tab2_rel",
-            )
+        _render_ws1_analysis_tabs()
 
     # =======================================================================
     # WORKSPACE 2: ČASOVNE VRSTE, SPREMEMBE, TIMELAPSE & NARAVNE NESREČE
@@ -13434,255 +13531,284 @@ def main() -> None:
             if ws3_eng_pick == "gee":
                 st.info(t("gee_ws3_active_hint", lang=lang))
 
-        sub_ts, sub_change, sub_tl, sub_dis = st.tabs(
-            [
-                t("ws3_sub_ts"),
-                t("ws3_sub_change"),
-                t("ws3_sub_tl"),
-                t("ws3_sub_disasters"),
-            ]
-        )
+        @st.fragment
+        def _render_ws2_analysis_tabs() -> None:
+            sub_ts, sub_change, sub_tl, sub_dis = st.tabs(
+                [
+                    t("ws3_sub_ts"),
+                    t("ws3_sub_change"),
+                    t("ws3_sub_tl"),
+                    t("ws3_sub_disasters"),
+                ]
+            )
 
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 3.1: ČASOVNA VRSTA (GRAF)
-        # -------------------------------------------------------------------
-        with sub_ts:
-            if _is_gee_engine_active() and bbox_4326 is not None:
-                with st.container(border=True):
-                    g_c1, g_c2, g_c3 = st.columns([1.4, 0.8, 0.9], vertical_alignment="bottom")
-                    with g_c1:
-                        gee_ws3_idx = _touch_selector(
-                            t("index_select_label"),
-                            options=list(GEE_SUPPORTED_INDICES),
-                            default="NDVI",
-                            format_func=_fmt_metric_pill,
-                            key="ws3_gee_index_select",
-                            use_pills=True,
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 3.1: ČASOVNA VRSTA (GRAF)
+            # -------------------------------------------------------------------
+            with sub_ts:
+                if _is_gee_engine_active() and bbox_4326 is not None:
+                    with st.container(border=True):
+                        g_c1, g_c2, g_c3 = st.columns([1.4, 0.8, 0.9], vertical_alignment="bottom")
+                        with g_c1:
+                            gee_ws3_idx = _touch_selector(
+                                t("index_select_label"),
+                                options=list(GEE_SUPPORTED_INDICES),
+                                default="NDVI",
+                                format_func=_fmt_metric_pill,
+                                key="ws3_gee_index_select",
+                                use_pills=True,
+                            )
+                        with g_c2:
+                            gee_ws3_frames = st.slider(
+                                t("t3_epochs_slider"),
+                                min_value=3,
+                                max_value=12,
+                                value=7,
+                                key="ws3_gee_max_frames",
+                            )
+                        with g_c3:
+                            gee_ws3_run = st.button(
+                                t("gee_ws3_run_btn", lang=lang),
+                                type="primary",
+                                width="stretch",
+                                key="ws3_gee_run_btn",
+                            )
+                    if gee_ws3_run:
+                        gee_prog_bar = st.progress(0.05)
+                        try:
+                            _g_sy = int(st.session_state.get("search_start_date", date(2000, 1, 1)).year)
+                            _g_ey = int(st.session_state.get("search_end_date", date.today()).year)
+                            _g_res = gee_run_temporal_analysis(
+                                bbox_4326=bbox_4326,
+                                start_year=_g_sy,
+                                end_year=_g_ey,
+                                index_code=str(gee_ws3_idx),
+                                sensor_mode="auto_fusion",
+                                target_season=str(st.session_state.get("yearly_target_season", SEASON_SUMMER)),
+                                max_frames=int(gee_ws3_frames),
+                                progress_cb=lambda f, m: gee_prog_bar.progress(min(1.0, max(0.0, f)), text=m),
+                                lang=lang,
+                            )
+                            st.session_state["ws3_gee_last_result"] = _g_res
+                            st.session_state["tab3_ts_df"] = _g_res["ts_df"]
+                            st.session_state["tab3_ts_meta"] = {
+                                "index_name": str(gee_ws3_idx),
+                                "sensor": "gee:auto_fusion",
+                                "loc_label": loc_label,
+                                "engine": "gee",
+                            }
+                        except Exception as _g_exc:
+                            st.error(str(_g_exc))
+                        finally:
+                            gee_prog_bar.empty()
+                    _g_cached = st.session_state.get("ws3_gee_last_result")
+                    if isinstance(_g_cached, dict) and isinstance(_g_cached.get("ts_df"), pd.DataFrame) and not _g_cached["ts_df"].empty:
+                        _g_df = _g_cached["ts_df"]
+                        _g_cs = _g_cached.get("change_summary") or {}
+                        if _g_cs.get("decrease_area_km2") is not None:
+                            gm1, gm2, gm3 = st.columns(3)
+                            gm1.metric("Δ Mean", f"{_g_cs.get('delta_mean', 0.0):+.3f}")
+                            gm2.metric("↓ Decrease", f"{_g_cs['decrease_area_km2']:,.1f} km² ({_g_cs['decrease_pct']:.1f}%)")
+                            gm3.metric("↑ Increase", f"{_g_cs['increase_area_km2']:,.1f} km² ({_g_cs['increase_pct']:.1f}%)")
+                        _g_fig = _build_time_series_chart(
+                            ts_df=_g_df,
+                            metric_label=str(_g_cached["frames"][0]["index_name"]),
+                            target_crs=target_crs,
+                            resolution_m=int(_g_cached.get("reduce_scale_m", 120)),
+                            unit_suffix="",
+                            exclude_archive=True,
+                            lang=lang,
                         )
-                    with g_c2:
-                        gee_ws3_frames = st.slider(
-                            t("t3_epochs_slider"),
-                            min_value=3,
-                            max_value=12,
-                            value=7,
-                            key="ws3_gee_max_frames",
+                        st.plotly_chart(make_plotly_touch_safe(_g_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws3_gee_ts_chart")
+                        if _g_cached.get("frames"):
+                            render_interactive_timelapse_panel(
+                                _g_cached["frames"],
+                                key_prefix="ws3_gee_tl",
+                                index_label=str(_g_cached["frames"][0].get("index_name") or "NDVI"),
+                                place_stem=str(loc_label or "GEE_AOI"),
+                                lang=lang,
+                                default_fps=1.5,
+                                show_mode_and_fps=True,
+                                fixed_mode="index",
+                            )
+                elif not has_t3_scenes:
+                    st.info(t("no_scenes_warn") if search_performed else t("need_search_first"))
+                else:
+                    st.caption(t("t3_sec_a_caption"))
+                    with st.container(border=True):
+                        col_ts_idx, col_ts_ep, col_ts_scl = st.columns(
+                            [1.35, 0.95, 0.8], vertical_alignment="bottom"
                         )
-                    with g_c3:
-                        gee_ws3_run = st.button(
-                            t("gee_ws3_run_btn", lang=lang),
+                        with col_ts_idx:
+                            ts_metric_key = _touch_selector(
+                                metric_label_title,
+                                options=metric_options,
+                                default=metric_options[0],
+                                format_func=_fmt_metric_pill,
+                                key=f"tab3_ts_metric_{active_sensor}",
+                                use_pills=True,
+                            )
+                        with col_ts_ep:
+                            total_available = len(items)
+                            if total_available <= 5:
+                                max_epochs = total_available
+                                st.caption(f"{t('t3_epochs_slider')} **{total_available}**")
+                            else:
+                                upper_ep = min(50, total_available)
+                                default_ep = (
+                                    upper_ep
+                                    if (t3_interval_cur != INTERVAL_ALL and upper_ep <= 45)
+                                    else min(20, upper_ep)
+                                )
+                                max_epochs = st.slider(
+                                    t("t3_epochs_slider"),
+                                    min_value=5,
+                                    max_value=upper_ep,
+                                    value=default_ep,
+                                    step=1,
+                                    help=t("t3_epochs_help"),
+                                    key=f"tab3_max_epochs_{active_sensor}",
+                                )
+                        with col_ts_scl:
+                            if is_sar_t3:
+                                ts_mask_clouds = False
+                                ts_clear_thr = 10
+                                st.caption(t("sar_allweather_note"))
+                            else:
+                                ts_mask_clouds = st.checkbox(
+                                    t("scl_toggle_label"),
+                                    value=True,
+                                    help=t("scl_toggle_help"),
+                                    key="tab3_ts_scl",
+                                )
+                                ts_clear_thr = st.slider(
+                                    t("aoi_clear_thr_label"),
+                                    min_value=20,
+                                    max_value=95,
+                                    value=75,
+                                    step=5,
+                                    help=t("aoi_clear_thr_help"),
+                                    key=f"tab3_ts_clear_thr_{active_sensor}",
+                                )
+
+                        if not is_sar_t3:
+                            _render_index_info_card(ts_metric_key, lang=lang, active_sensor=active_sensor)
+                            ts_manual_fusion = st.toggle(
+                                t("ts_manual_fusion_toggle", lang=lang),
+                                value=True,
+                                help=t("ts_manual_fusion_help", lang=lang),
+                                key="tab3_ts_manual_fusion",
+                            )
+                        else:
+                            ts_manual_fusion = False
+
+                        ts_clicked = st.button(
+                            t("btn_compute_ts"),
                             type="primary",
                             width="stretch",
-                            key="ws3_gee_run_btn",
+                            key="tab3_ts_btn",
                         )
-                if gee_ws3_run:
-                    gee_prog_bar = st.progress(0.05)
-                    try:
-                        _g_sy = int(st.session_state.get("search_start_date", date(2000, 1, 1)).year)
-                        _g_ey = int(st.session_state.get("search_end_date", date.today()).year)
-                        _g_res = gee_run_temporal_analysis(
-                            bbox_4326=bbox_4326,
-                            start_year=_g_sy,
-                            end_year=_g_ey,
-                            index_code=str(gee_ws3_idx),
-                            sensor_mode="auto_fusion",
-                            target_season=str(st.session_state.get("yearly_target_season", SEASON_SUMMER)),
-                            max_frames=int(gee_ws3_frames),
-                            progress_cb=lambda f, m: gee_prog_bar.progress(min(1.0, max(0.0, f)), text=m),
-                            lang=lang,
-                        )
-                        st.session_state["ws3_gee_last_result"] = _g_res
-                        st.session_state["tab3_ts_df"] = _g_res["ts_df"]
-                        st.session_state["tab3_ts_meta"] = {
-                            "index_name": str(gee_ws3_idx),
-                            "sensor": "gee:auto_fusion",
-                            "loc_label": loc_label,
-                            "engine": "gee",
-                        }
-                    except Exception as _g_exc:
-                        st.error(str(_g_exc))
-                    finally:
-                        gee_prog_bar.empty()
-                _g_cached = st.session_state.get("ws3_gee_last_result")
-                if isinstance(_g_cached, dict) and isinstance(_g_cached.get("ts_df"), pd.DataFrame) and not _g_cached["ts_df"].empty:
-                    _g_df = _g_cached["ts_df"]
-                    _g_cs = _g_cached.get("change_summary") or {}
-                    if _g_cs.get("decrease_area_km2") is not None:
-                        gm1, gm2, gm3 = st.columns(3)
-                        gm1.metric("Δ Mean", f"{_g_cs.get('delta_mean', 0.0):+.3f}")
-                        gm2.metric("↓ Decrease", f"{_g_cs['decrease_area_km2']:,.1f} km² ({_g_cs['decrease_pct']:.1f}%)")
-                        gm3.metric("↑ Increase", f"{_g_cs['increase_area_km2']:,.1f} km² ({_g_cs['increase_pct']:.1f}%)")
-                    _g_fig = _build_time_series_chart(
-                        ts_df=_g_df,
-                        metric_label=str(_g_cached["frames"][0]["index_name"]),
-                        target_crs=target_crs,
-                        resolution_m=int(_g_cached.get("reduce_scale_m", 120)),
-                        unit_suffix="",
-                        exclude_archive=True,
-                        lang=lang,
-                    )
-                    st.plotly_chart(make_plotly_touch_safe(_g_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws3_gee_ts_chart")
-                    if _g_cached.get("frames"):
-                        render_interactive_timelapse_panel(
-                            _g_cached["frames"],
-                            key_prefix="ws3_gee_tl",
-                            index_label=str(_g_cached["frames"][0].get("index_name") or "NDVI"),
-                            place_stem=str(loc_label or "GEE_AOI"),
-                            lang=lang,
-                            default_fps=1.5,
-                            show_mode_and_fps=True,
-                            fixed_mode="index",
-                        )
-            elif not has_t3_scenes:
-                st.info(t("no_scenes_warn") if search_performed else t("need_search_first"))
-            else:
-                st.caption(t("t3_sec_a_caption"))
-                with st.container(border=True):
-                    col_ts_idx, col_ts_ep, col_ts_scl = st.columns(
-                        [1.35, 0.95, 0.8], vertical_alignment="bottom"
-                    )
-                    with col_ts_idx:
-                        ts_metric_key = _touch_selector(
-                            metric_label_title,
-                            options=metric_options,
-                            default=metric_options[0],
-                            format_func=_fmt_metric_pill,
-                            key=f"tab3_ts_metric_{active_sensor}",
-                            use_pills=True,
-                        )
-                    with col_ts_ep:
-                        total_available = len(items)
-                        if total_available <= 5:
-                            max_epochs = total_available
-                            st.caption(f"{t('t3_epochs_slider')} **{total_available}**")
-                        else:
-                            upper_ep = min(50, total_available)
-                            default_ep = (
-                                upper_ep
-                                if (t3_interval_cur != INTERVAL_ALL and upper_ep <= 45)
-                                else min(20, upper_ep)
-                            )
-                            max_epochs = st.slider(
-                                t("t3_epochs_slider"),
-                                min_value=5,
-                                max_value=upper_ep,
-                                value=default_ep,
-                                step=1,
-                                help=t("t3_epochs_help"),
-                                key=f"tab3_max_epochs_{active_sensor}",
-                            )
-                    with col_ts_scl:
-                        if is_sar_t3:
-                            ts_mask_clouds = False
-                            ts_clear_thr = 10
-                            st.caption(t("sar_allweather_note"))
-                        else:
-                            ts_mask_clouds = st.checkbox(
-                                t("scl_toggle_label"),
-                                value=True,
-                                help=t("scl_toggle_help"),
-                                key="tab3_ts_scl",
-                            )
-                            ts_clear_thr = st.slider(
-                                t("aoi_clear_thr_label"),
-                                min_value=20,
-                                max_value=95,
-                                value=75,
-                                step=5,
-                                help=t("aoi_clear_thr_help"),
-                                key=f"tab3_ts_clear_thr_{active_sensor}",
-                            )
 
-                    if not is_sar_t3:
-                        _render_index_info_card(ts_metric_key, lang=lang, active_sensor=active_sensor)
-                        ts_manual_fusion = st.toggle(
-                            t("ts_manual_fusion_toggle", lang=lang),
-                            value=True,
-                            help=t("ts_manual_fusion_help", lang=lang),
-                            key="tab3_ts_manual_fusion",
-                        )
-                    else:
-                        ts_manual_fusion = False
+                    if ts_clicked and active_bbox is not None:
+                        prog_bar = st.progress(0.0)
+                        status_slot = st.empty()
 
-                    ts_clicked = st.button(
-                        t("btn_compute_ts"),
-                        type="primary",
-                        width="stretch",
-                        key="tab3_ts_btn",
-                    )
+                        def _on_progress(step: int, total: int, label: str) -> None:
+                            frac = min(max(step / max(total, 1), 0.0), 1.0)
+                            prog_bar.progress(frac)
+                            if step < total:
+                                status_slot.caption(t("ts_progress", cur=step + 1, tot=total, date=label))
 
-                if ts_clicked and active_bbox is not None:
-                    prog_bar = st.progress(0.0)
-                    status_slot = st.empty()
-
-                    def _on_progress(step: int, total: int, label: str) -> None:
-                        frac = min(max(step / max(total, 1), 0.0), 1.0)
-                        prog_bar.progress(frac)
-                        if step < total:
-                            status_slot.caption(t("ts_progress", cur=step + 1, tot=total, date=label))
-
-                    try:
-                        # Check if multi-sensor temporal fusion applies (optical + toggle ON + range crosses 2017)
-                        d_min_s = str(summary_df["date_str"].min()) if not summary_df.empty else ""
-                        d_max_s = str(summary_df["date_str"].max()) if not summary_df.empty else ""
-                        do_manual_fusion = (
-                            bool(ts_manual_fusion)
-                            and (not is_sar_t3)
-                            and ts_metric_key not in ("LST", "NDRE")
-                            and bool(d_min_s and d_max_s)
-                            and d_min_s < "2017-01-01"
-                            and d_max_s >= "2017-01-01"
-                        )
-                        if do_manual_fusion:
-                            eff_season = (
-                                SEASON_GLACIER_ABLATION
-                                if ts_metric_key == "NDSI"
-                                else str(st.session_state.get("yearly_season", SEASON_SUMMER))
+                        try:
+                            # Check if multi-sensor temporal fusion applies (optical + toggle ON + range crosses 2017)
+                            d_min_s = str(summary_df["date_str"].min()) if not summary_df.empty else ""
+                            d_max_s = str(summary_df["date_str"].max()) if not summary_df.empty else ""
+                            do_manual_fusion = (
+                                bool(ts_manual_fusion)
+                                and (not is_sar_t3)
+                                and ts_metric_key not in ("LST", "NDRE")
+                                and bool(d_min_s and d_max_s)
+                                and d_min_s < "2017-01-01"
+                                and d_max_s >= "2017-01-01"
                             )
-                            ls_it, ls_df = search_scenes(
-                                sensor=SENSOR_LANDSAT,
-                                bbox_4326=active_bbox,
-                                start_date=d_min_s,
-                                end_date="2016-12-31",
-                                max_cloud_cover=30.0,
-                                exclude_l7_slc_off=True,
-                                min_coverage_pct=DEFAULT_MIN_AOI_COVERAGE_PCT,
-                                interval_mode=t3_interval_cur if t3_interval_cur != INTERVAL_ALL else INTERVAL_YEARLY,
-                                target_season=eff_season,
-                            )
-                            s2_it, s2_df = search_scenes(
-                                sensor=SENSOR_S2,
-                                bbox_4326=active_bbox,
-                                start_date="2017-01-01",
-                                end_date=d_max_s,
-                                max_cloud_cover=25.0,
-                                min_coverage_pct=DEFAULT_MIN_AOI_COVERAGE_PCT,
-                                interval_mode=t3_interval_cur if t3_interval_cur != INTERVAL_ALL else INTERVAL_YEARLY,
-                                target_season=eff_season,
-                            )
-                            parts_df: list[pd.DataFrame] = []
-                            if ls_it:
-                                ls_pick = _select_evenly_spaced_items(ls_it, max(3, int(max_epochs) // 2))
-                                df_ls_ts = extract_time_series(
-                                    items=ls_pick,
-                                    bbox_4326=active_bbox,
-                                    index_name=ts_metric_key,
-                                    target_epsg=target_crs,
-                                    resolution=max(30.0, float(selected_resolution)),
-                                    mask_clouds=ts_mask_clouds,
-                                    min_valid_pct=float(ts_clear_thr),
-                                    progress_callback=_on_progress,
-                                    sensor=SENSOR_LANDSAT,
-                                    aoi_polygon_4326=active_polygon,
-                                    min_swath_coverage_pct=min_swath_guard,
-                                    candidates_by_date=ls_df.attrs.get("candidates_by_bucket"),
+                            if do_manual_fusion:
+                                eff_season = (
+                                    SEASON_GLACIER_ABLATION
+                                    if ts_metric_key == "NDSI"
+                                    else str(st.session_state.get("yearly_season", SEASON_SUMMER))
                                 )
-                                if not df_ls_ts.empty:
-                                    df_ls_ts["sensor_family"] = "Landsat (30 m)"
-                                    parts_df.append(df_ls_ts)
-                            if s2_it:
-                                s2_pick = _select_evenly_spaced_items(s2_it, max(3, int(max_epochs) - int(max_epochs) // 2))
-                                df_s2_ts = extract_time_series(
-                                    items=s2_pick,
+                                ls_it, ls_df = search_scenes(
+                                    sensor=SENSOR_LANDSAT,
+                                    bbox_4326=active_bbox,
+                                    start_date=d_min_s,
+                                    end_date="2016-12-31",
+                                    max_cloud_cover=30.0,
+                                    exclude_l7_slc_off=True,
+                                    min_coverage_pct=DEFAULT_MIN_AOI_COVERAGE_PCT,
+                                    interval_mode=t3_interval_cur if t3_interval_cur != INTERVAL_ALL else INTERVAL_YEARLY,
+                                    target_season=eff_season,
+                                )
+                                s2_it, s2_df = search_scenes(
+                                    sensor=SENSOR_S2,
+                                    bbox_4326=active_bbox,
+                                    start_date="2017-01-01",
+                                    end_date=d_max_s,
+                                    max_cloud_cover=25.0,
+                                    min_coverage_pct=DEFAULT_MIN_AOI_COVERAGE_PCT,
+                                    interval_mode=t3_interval_cur if t3_interval_cur != INTERVAL_ALL else INTERVAL_YEARLY,
+                                    target_season=eff_season,
+                                )
+                                parts_df: list[pd.DataFrame] = []
+                                if ls_it:
+                                    ls_pick = _select_evenly_spaced_items(ls_it, max(3, int(max_epochs) // 2))
+                                    df_ls_ts = extract_time_series(
+                                        items=ls_pick,
+                                        bbox_4326=active_bbox,
+                                        index_name=ts_metric_key,
+                                        target_epsg=target_crs,
+                                        resolution=max(30.0, float(selected_resolution)),
+                                        mask_clouds=ts_mask_clouds,
+                                        min_valid_pct=float(ts_clear_thr),
+                                        progress_callback=_on_progress,
+                                        sensor=SENSOR_LANDSAT,
+                                        aoi_polygon_4326=active_polygon,
+                                        min_swath_coverage_pct=min_swath_guard,
+                                        candidates_by_date=ls_df.attrs.get("candidates_by_bucket"),
+                                    )
+                                    if not df_ls_ts.empty:
+                                        df_ls_ts["sensor_family"] = "Landsat (30 m)"
+                                        parts_df.append(df_ls_ts)
+                                if s2_it:
+                                    s2_pick = _select_evenly_spaced_items(s2_it, max(3, int(max_epochs) - int(max_epochs) // 2))
+                                    df_s2_ts = extract_time_series(
+                                        items=s2_pick,
+                                        bbox_4326=active_bbox,
+                                        index_name=ts_metric_key,
+                                        target_epsg=target_crs,
+                                        resolution=float(selected_resolution),
+                                        mask_clouds=ts_mask_clouds,
+                                        min_valid_pct=float(ts_clear_thr),
+                                        progress_callback=_on_progress,
+                                        sensor=SENSOR_S2,
+                                        aoi_polygon_4326=active_polygon,
+                                        min_swath_coverage_pct=min_swath_guard,
+                                        candidates_by_date=s2_df.attrs.get("candidates_by_bucket"),
+                                    )
+                                    if not df_s2_ts.empty:
+                                        df_s2_ts["sensor_family"] = "Sentinel-2 (10–20 m)"
+                                        parts_df.append(df_s2_ts)
+                                if parts_df:
+                                    ts_df = (
+                                        pd.concat(parts_df, ignore_index=True)
+                                        .sort_values("date_str")
+                                        .reset_index(drop=True)
+                                    )
+                                else:
+                                    ts_df = pd.DataFrame()
+                            else:
+                                selected_items = _select_evenly_spaced_items(items, int(max_epochs))
+                                ts_df = extract_time_series(
+                                    items=selected_items,
                                     bbox_4326=active_bbox,
                                     index_name=ts_metric_key,
                                     target_epsg=target_crs,
@@ -13690,874 +13816,849 @@ def main() -> None:
                                     mask_clouds=ts_mask_clouds,
                                     min_valid_pct=float(ts_clear_thr),
                                     progress_callback=_on_progress,
-                                    sensor=SENSOR_S2,
+                                    sensor=active_sensor,
                                     aoi_polygon_4326=active_polygon,
                                     min_swath_coverage_pct=min_swath_guard,
-                                    candidates_by_date=s2_df.attrs.get("candidates_by_bucket"),
+                                    candidates_by_date=summary_df.attrs.get("candidates_by_bucket"),
                                 )
-                                if not df_s2_ts.empty:
-                                    df_s2_ts["sensor_family"] = "Sentinel-2 (10–20 m)"
-                                    parts_df.append(df_s2_ts)
-                            if parts_df:
-                                ts_df = (
-                                    pd.concat(parts_df, ignore_index=True)
-                                    .sort_values("date_str")
-                                    .reset_index(drop=True)
+                            prog_bar.empty()
+                            status_slot.empty()
+
+                            st.session_state["tab3_ts_df"] = ts_df
+                            st.session_state["tab3_ts_meta"] = {
+                                "sensor": active_sensor,
+                                "prefix": active_sensor_cfg["file_prefix"],
+                                "index_key": ts_metric_key,
+                                "crs": target_crs,
+                                "resolution_m": int(selected_resolution),
+                                "min_valid_pct": int(ts_clear_thr),
+                                "replaced": ts_df.attrs.get("replaced_epochs", []),
+                                "skipped": ts_df.attrs.get("skipped_epochs", []),
+                                "fusion_active": do_manual_fusion,
+                            }
+                            gc.collect()
+                        except Exception as exc:
+                            prog_bar.empty()
+                            status_slot.empty()
+                            st.error(t("ts_error", err=exc))
+
+                    ts_df_show: pd.DataFrame | None = st.session_state["tab3_ts_df"]
+                    ts_meta: dict[str, Any] | None = st.session_state["tab3_ts_meta"]
+
+                    if ts_df_show is not None and ts_meta is not None and ts_meta.get("sensor") == active_sensor:
+                        replaced_ts = ts_meta.get("replaced", [])
+                        skipped = ts_meta.get("skipped", [])
+                        thr_used = int(ts_meta.get("min_valid_pct", 75))
+                        if replaced_ts:
+                            st.success(t("ts_replaced_info", n=len(replaced_ts)))
+                            with st.expander(t("ts_replaced_expander"), expanded=False):
+                                st.dataframe(pd.DataFrame(replaced_ts), width="stretch", hide_index=True)
+                        if skipped:
+                            st.info(t("ts_skipped_info_thr", n=len(skipped), thr=thr_used))
+                            with st.expander(t("ts_skipped_expander"), expanded=False):
+                                st.dataframe(pd.DataFrame(skipped), width="stretch", hide_index=True)
+
+                        if ts_df_show.empty:
+                            st.warning(t("ts_empty_warn"))
+                        else:
+                            has_arch_rows = (
+                                "analysis_reliable" in ts_df_show.columns
+                                and bool((~ts_df_show["analysis_reliable"].astype(bool)).any())
+                            )
+                            ts_exclude_arch = True
+                            if has_arch_rows:
+                                ts_exclude_arch = st.toggle(
+                                    t("ts_reliable_only_toggle", lang=lang),
+                                    value=True,
+                                    key="tab3_ts_exclude_archive_toggle",
+                                )
+                            ts_unit = (
+                                " dB"
+                                if is_sar_t3
+                                else (" °C" if ts_meta.get("index_key") == "LST" else "")
+                            )
+                            ts_fig = _build_time_series_chart(
+                                ts_df=ts_df_show,
+                                metric_label=ts_meta["index_key"],
+                                target_crs=ts_meta["crs"],
+                                resolution_m=ts_meta["resolution_m"],
+                                unit_suffix=ts_unit,
+                                exclude_archive=ts_exclude_arch,
+                                lang=lang,
+                            )
+                            st.plotly_chart(make_plotly_touch_safe(ts_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab3_ts_plotly_chart")
+
+                            csv_bytes = ts_df_show.to_csv(index=False).encode("utf-8")
+                            st.download_button(
+                                label=t("btn_download_ts_csv"),
+                                data=csv_bytes,
+                                file_name=(
+                                    f"{ts_meta['prefix']}_timeseries_{ts_meta['index_key']}_"
+                                    f"{ts_meta['resolution_m']}m.csv"
+                                ),
+                                mime="text/csv",
+                                width="stretch",
+                            )
+
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 3.2: PRIMERJAVA 2 ALI 3 DATUMOV (ZAVESA & Δ SPREMEMBE)
+            # -------------------------------------------------------------------
+            with sub_change:
+                st.markdown(f"#### {t('comp3_header')}")
+                st.caption(t("comp3_caption"))
+
+                if not has_t3_scenes:
+                    st.info(t("no_scenes_warn") if search_performed else t("need_search_first"))
+                elif len(items) < 2:
+                    st.info(t("t3_need_two_scenes"))
+                else:
+                    comp_layer_options = (
+                        list(SAR_METRIC_KEYS) if is_sar_t3 else ["RGB", "NIR", *t3_opt_indices]
+                    )
+
+                    def _fmt_comp_layer_pill(code: str, _lang: str = lang) -> str:
+                        return _fmt_index_pill(code, _lang)
+
+                    with st.container(border=True):
+                        col_c_idx, col_c_thr, col_c_scl = st.columns(
+                            [1.5, 0.9, 0.8], vertical_alignment="bottom"
+                        )
+                        with col_c_idx:
+                            comp_layer_key = _touch_selector(
+                                t("comp3_layer_label"),
+                                options=comp_layer_options,
+                                default=comp_layer_options[0],
+                                format_func=_fmt_comp_layer_pill,
+                                key=f"tab3_ch_metric_{active_sensor}",
+                                use_pills=True,
+                            )
+                        is_comp_rgb = (not is_sar_t3) and comp_layer_key in ("RGB", "NIR")
+                        is_comp_lst = (not is_sar_t3) and comp_layer_key == "LST"
+                        if (not is_sar_t3) and comp_layer_key in SPECTRAL_INDICES_META:
+                            _render_index_info_card(comp_layer_key, lang=lang, active_sensor=active_sensor)
+                        with col_c_thr:
+                            if is_sar_t3:
+                                ch_threshold = st.slider(
+                                    f"{t('t3_threshold_label')} [dB]",
+                                    min_value=0.5,
+                                    max_value=8.0,
+                                    value=2.0,
+                                    step=0.25,
+                                    key="tab3_ch_threshold_sar",
+                                )
+                            elif is_comp_lst:
+                                ch_threshold = st.slider(
+                                    f"{t('t3_threshold_label')} [°C]",
+                                    min_value=0.5,
+                                    max_value=12.0,
+                                    value=2.0,
+                                    step=0.5,
+                                    key="tab3_ch_threshold_lst",
                                 )
                             else:
-                                ts_df = pd.DataFrame()
+                                ch_threshold = st.slider(
+                                    t("t3_threshold_label"),
+                                    min_value=0.05,
+                                    max_value=0.40,
+                                    value=0.10,
+                                    step=0.01,
+                                    disabled=is_comp_rgb,
+                                    key="tab3_ch_threshold_opt",
+                                )
+                        with col_c_scl:
+                            if is_sar_t3:
+                                ch_mask_clouds = False
+                                comp_auto_fallback = False
+                                st.caption(t("sar_allweather_note"))
+                            else:
+                                ch_mask_clouds = st.checkbox(
+                                    t("scl_toggle_label"),
+                                    value=True,
+                                    help=t("scl_toggle_help"),
+                                    disabled=is_comp_rgb,
+                                    key="tab3_ch_scl",
+                                )
+                                comp_auto_fallback = st.checkbox(
+                                    t("comp3_auto_fallback_label"),
+                                    value=True,
+                                    help=t("comp3_auto_fallback_help"),
+                                    key="tab3_comp_auto_fallback",
+                                )
+
+                        picked_raw = _multi_date_touch_picker(
+                            t("comp3_dates_label"),
+                            num_scenes=len(items),
+                            pill_labels=scene_pill_labels,
+                            key=f"tab3_comp_dates_{active_sensor}",
+                            lang=lang,
+                        )
+                        # Kronološka razvrstitev izbranih datumov (najstarejši -> najnovejši)
+                        picked_sorted = sorted(
+                            set(picked_raw),
+                            key=lambda i: str(summary_df.iloc[i]["date_str"]),
+                        )
+                        valid_pick_count = len(picked_sorted) in (2, 3)
+                        if not valid_pick_count:
+                            st.warning(t("comp3_need_2_3_warn", n=len(picked_sorted)))
+
+                        ch_clicked = st.button(
+                            t("comp3_btn_run", n=len(picked_sorted)),
+                            type="primary",
+                            width="stretch",
+                            disabled=(not valid_pick_count),
+                            key="tab3_ch_btn",
+                        )
+
+                    if ch_clicked and active_bbox is not None and valid_pick_count:
+                        chosen_groups = [items[i] for i in picked_sorted]
+                        chosen_dates = [str(summary_df.iloc[i]["date_str"]) for i in picked_sorted]
+                        raw_by_date = st.session_state.get("stac_raw_items_by_date") or {}
+                        all_cand_groups = (
+                            list(raw_by_date.values())
+                            if isinstance(raw_by_date, dict) and raw_by_date
+                            else list(items)
+                        )
+                        cands_by_bucket = summary_df.attrs.get("candidates_by_bucket") or None
+                        _cur_season_key = str(
+                            st.session_state.get("yearly_target_season", SEASON_SUMMER)
+                        )
+                        _season_months: tuple[int, ...] | None = None
+                        if (
+                            str(st.session_state.get("temporal_interval", INTERVAL_ALL))
+                            == INTERVAL_YEARLY
+                            and _cur_season_key in YEARLY_SEASON_SPECS
+                        ):
+                            _sm = YEARLY_SEASON_SPECS[_cur_season_key].get("months")
+                            if _sm:
+                                _season_months = tuple(_sm)
+
+                        with st.spinner(
+                            t("comp3_spinner", n=len(chosen_dates), layer=comp_layer_key)
+                        ):
+                            try:
+                                st.session_state["tab3_comp_result"] = None
+                                st.session_state["tab3_change_t1"] = None
+                                st.session_state["tab3_change_t2"] = None
+                                st.session_state["tab3_change_diff"] = None
+                                st.session_state["tab3_change_tif_bytes"] = None
+                                gc.collect()
+
+                                comp_res = render_multi_date_comparison(
+                                    item_groups=chosen_groups,
+                                    date_labels=chosen_dates,
+                                    bbox_4326=active_bbox,
+                                    layer_mode=comp_layer_key,
+                                    target_epsg=target_crs,
+                                    resolution=float(selected_resolution),
+                                    sensor=active_sensor,
+                                    aoi_polygon_4326=active_polygon,
+                                    mask_clouds=ch_mask_clouds,
+                                    all_candidates=all_cand_groups,
+                                    candidates_by_date=cands_by_bucket,
+                                    auto_cloud_fallback=bool(comp_auto_fallback),
+                                    min_clear_pct=75.0,
+                                    same_season_months=_season_months,
+                                )
+                                resolved_dates = list(comp_res.get("dates") or chosen_dates)
+                                diff_da = comp_res.get("diff_da")
+                                da_first = comp_res.get("da_first")
+                                da_last = comp_res.get("da_last")
+                                diff_tif = None
+                                diff_fname = None
+                                if diff_da is not None and da_first is not None and da_last is not None:
+                                    diff_tif = export_to_geotiff_bytes(diff_da, target_epsg=target_crs)
+                                    epsg_num = target_crs.replace("EPSG:", "")
+                                    prefix = active_sensor_cfg["file_prefix"]
+                                    diff_fname = (
+                                        f"{prefix}_delta_{comp_layer_key}_{resolved_dates[0]}_to_{resolved_dates[-1]}_"
+                                        f"EPSG{epsg_num}_{selected_resolution}m.tif"
+                                    )
+                                    # Sinhronizacija za Kartografijo (Workspace 4)
+                                    st.session_state["tab3_change_t1"] = da_first
+                                    st.session_state["tab3_change_t2"] = da_last
+                                    st.session_state["tab3_change_diff"] = diff_da
+                                    st.session_state["tab3_change_meta"] = {
+                                        "sensor": active_sensor,
+                                        "index_key": comp_layer_key,
+                                        "date_t1": resolved_dates[0],
+                                        "date_t2": resolved_dates[-1],
+                                        "crs": target_crs,
+                                        "resolution_m": int(selected_resolution),
+                                    }
+                                    st.session_state["tab3_change_tif_bytes"] = diff_tif
+                                    st.session_state["tab3_change_tif_filename"] = diff_fname
+
+                                comp_res["sensor"] = active_sensor
+                                comp_res["crs"] = target_crs
+                                comp_res["resolution_m"] = int(selected_resolution)
+                                comp_res["tif_bytes"] = diff_tif
+                                comp_res["tif_filename"] = diff_fname
+                                st.session_state["tab3_comp_result"] = comp_res
+                                st.session_state["tab3_swipe_png_t1"] = comp_res["swipe_pngs"][0]
+                                st.session_state["tab3_swipe_png_t2"] = comp_res["swipe_pngs"][-1]
+                                gc.collect()
+                            except Exception as exc:
+                                st.error(t("change_error", err=exc))
+
+                    _render_comp3_swipe_fragment(
+                        active_sensor=active_sensor,
+                        ch_threshold=float(ch_threshold),
+                        lang=lang,
+                        active_bbox=active_bbox,
+                        active_polygon=active_polygon,
+                        bbox_3794=bbox_3794,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                    )
+
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 3.3: VIZUALNI TIMELAPSE (GIF + DRSNIK DATUMOV)
+            # -------------------------------------------------------------------
+            with sub_tl:
+                st.caption(t("t3_sec_c_caption"))
+
+                if not has_t3_scenes:
+                    st.info(t("no_scenes_warn") if search_performed else t("need_search_first"))
+                elif len(items) < 2:
+                    st.info(t("tl_need_two_scenes"))
+                else:
+                    if is_sar_t3:
+                        tl_layer_options = ["VV", "VH", "VV_VH"]
+                    else:
+                        tl_layer_options = ["RGB", "NIR", *t3_opt_indices]
+
+                    def _fmt_tl_layer_pill(code: str, _lang: str = lang) -> str:
+                        return _fmt_index_pill(code, _lang)
+
+                    with st.container(border=True):
+                        col_tl_layer, col_tl_n, col_tl_spd = st.columns(
+                            [1.65, 0.9, 0.9], vertical_alignment="bottom"
+                        )
+                        with col_tl_layer:
+                            tl_layer_code = _touch_selector(
+                                t("tl_layer_label"),
+                                options=tl_layer_options,
+                                default=tl_layer_options[0],
+                                format_func=_fmt_tl_layer_pill,
+                                key=f"tab3_tl_layer_{active_sensor}",
+                                use_pills=True,
+                            )
+                        with col_tl_n:
+                            avail_tl = len(items)
+                            if avail_tl <= 3:
+                                tl_num_frames = avail_tl
+                                st.caption(f"{t('tl_frames_label')} **{avail_tl}**")
+                            else:
+                                tl_max = min(25, avail_tl)
+                                tl_default = (
+                                    min(12, tl_max)
+                                    if t3_interval_cur == INTERVAL_YEARLY
+                                    else min(8, tl_max)
+                                )
+                                tl_num_frames = st.slider(
+                                    t("tl_frames_label"),
+                                    min_value=3,
+                                    max_value=tl_max,
+                                    value=tl_default,
+                                    step=1,
+                                    help=t("tl_frames_help"),
+                                    key=f"tab3_tl_frames_{active_sensor}",
+                                )
+                        with col_tl_spd:
+                            tl_speed_sec = _touch_selector(
+                                t("tl_speed_label"),
+                                options=[0.4, 0.8, 1.2],
+                                default=0.8,
+                                format_func=lambda s: f"{s:.1f} s",
+                                key="tab3_tl_speed",
+                            )
+
+                        if is_sar_t3:
+                            tl_clear_thr = 10
                         else:
-                            selected_items = _select_evenly_spaced_items(items, int(max_epochs))
-                            ts_df = extract_time_series(
-                                items=selected_items,
+                            tl_clear_thr = st.slider(
+                                t("aoi_clear_thr_label"),
+                                min_value=20,
+                                max_value=95,
+                                value=75,
+                                step=5,
+                                help=t("aoi_clear_thr_help"),
+                                key=f"tab3_tl_clear_thr_{active_sensor}",
+                            )
+
+                        tl_clicked = st.button(
+                            t("btn_generate_tl"),
+                            type="primary",
+                            width="stretch",
+                            key="tab3_tl_btn",
+                        )
+
+                    if tl_clicked and active_bbox is not None:
+                        tl_items = _select_evenly_spaced_items(items, int(tl_num_frames))
+                        tl_prog = st.progress(0.0)
+                        tl_status = st.empty()
+
+                        def _on_tl_progress(step: int, total: int, label: str) -> None:
+                            frac = min(max(step / max(total, 1), 0.0), 1.0)
+                            tl_prog.progress(frac)
+                            if step < total:
+                                tl_status.caption(t("tl_progress", cur=step + 1, tot=total, date=label))
+
+                        try:
+                            st.session_state["tab3_timelapse_data"] = None
+                            gc.collect()
+
+                            tl_result = generate_timelapse_frames(
+                                items=tl_items,
                                 bbox_4326=active_bbox,
-                                index_name=ts_metric_key,
+                                layer_mode=tl_layer_code,
                                 target_epsg=target_crs,
                                 resolution=float(selected_resolution),
-                                mask_clouds=ts_mask_clouds,
-                                min_valid_pct=float(ts_clear_thr),
-                                progress_callback=_on_progress,
                                 sensor=active_sensor,
                                 aoi_polygon_4326=active_polygon,
+                                mask_clouds=(not is_sar_t3),
+                                min_valid_pct=float(tl_clear_thr),
+                                duration_ms=int(round(tl_speed_sec * 1000)),
+                                max_width=700,
+                                progress_callback=_on_tl_progress,
                                 min_swath_coverage_pct=min_swath_guard,
                                 candidates_by_date=summary_df.attrs.get("candidates_by_bucket"),
                             )
-                        prog_bar.empty()
-                        status_slot.empty()
+                            tl_prog.empty()
+                            tl_status.empty()
 
-                        st.session_state["tab3_ts_df"] = ts_df
-                        st.session_state["tab3_ts_meta"] = {
-                            "sensor": active_sensor,
-                            "prefix": active_sensor_cfg["file_prefix"],
-                            "index_key": ts_metric_key,
-                            "crs": target_crs,
-                            "resolution_m": int(selected_resolution),
-                            "min_valid_pct": int(ts_clear_thr),
-                            "replaced": ts_df.attrs.get("replaced_epochs", []),
-                            "skipped": ts_df.attrs.get("skipped_epochs", []),
-                            "fusion_active": do_manual_fusion,
-                        }
-                        gc.collect()
-                    except Exception as exc:
-                        prog_bar.empty()
-                        status_slot.empty()
-                        st.error(t("ts_error", err=exc))
-
-                ts_df_show: pd.DataFrame | None = st.session_state["tab3_ts_df"]
-                ts_meta: dict[str, Any] | None = st.session_state["tab3_ts_meta"]
-
-                if ts_df_show is not None and ts_meta is not None and ts_meta.get("sensor") == active_sensor:
-                    replaced_ts = ts_meta.get("replaced", [])
-                    skipped = ts_meta.get("skipped", [])
-                    thr_used = int(ts_meta.get("min_valid_pct", 75))
-                    if replaced_ts:
-                        st.success(t("ts_replaced_info", n=len(replaced_ts)))
-                        with st.expander(t("ts_replaced_expander"), expanded=False):
-                            st.dataframe(pd.DataFrame(replaced_ts), width="stretch", hide_index=True)
-                    if skipped:
-                        st.info(t("ts_skipped_info_thr", n=len(skipped), thr=thr_used))
-                        with st.expander(t("ts_skipped_expander"), expanded=False):
-                            st.dataframe(pd.DataFrame(skipped), width="stretch", hide_index=True)
-
-                    if ts_df_show.empty:
-                        st.warning(t("ts_empty_warn"))
-                    else:
-                        has_arch_rows = (
-                            "analysis_reliable" in ts_df_show.columns
-                            and bool((~ts_df_show["analysis_reliable"].astype(bool)).any())
-                        )
-                        ts_exclude_arch = True
-                        if has_arch_rows:
-                            ts_exclude_arch = st.toggle(
-                                t("ts_reliable_only_toggle", lang=lang),
-                                value=True,
-                                key="tab3_ts_exclude_archive_toggle",
-                            )
-                        ts_unit = (
-                            " dB"
-                            if is_sar_t3
-                            else (" °C" if ts_meta.get("index_key") == "LST" else "")
-                        )
-                        ts_fig = _build_time_series_chart(
-                            ts_df=ts_df_show,
-                            metric_label=ts_meta["index_key"],
-                            target_crs=ts_meta["crs"],
-                            resolution_m=ts_meta["resolution_m"],
-                            unit_suffix=ts_unit,
-                            exclude_archive=ts_exclude_arch,
-                            lang=lang,
-                        )
-                        st.plotly_chart(make_plotly_touch_safe(ts_fig, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab3_ts_plotly_chart")
-
-                        csv_bytes = ts_df_show.to_csv(index=False).encode("utf-8")
-                        st.download_button(
-                            label=t("btn_download_ts_csv"),
-                            data=csv_bytes,
-                            file_name=(
-                                f"{ts_meta['prefix']}_timeseries_{ts_meta['index_key']}_"
-                                f"{ts_meta['resolution_m']}m.csv"
-                            ),
-                            mime="text/csv",
-                            width="stretch",
-                        )
-
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 3.2: PRIMERJAVA 2 ALI 3 DATUMOV (ZAVESA & Δ SPREMEMBE)
-        # -------------------------------------------------------------------
-        with sub_change:
-            st.markdown(f"#### {t('comp3_header')}")
-            st.caption(t("comp3_caption"))
-
-            if not has_t3_scenes:
-                st.info(t("no_scenes_warn") if search_performed else t("need_search_first"))
-            elif len(items) < 2:
-                st.info(t("t3_need_two_scenes"))
-            else:
-                comp_layer_options = (
-                    list(SAR_METRIC_KEYS) if is_sar_t3 else ["RGB", "NIR", *t3_opt_indices]
-                )
-
-                def _fmt_comp_layer_pill(code: str, _lang: str = lang) -> str:
-                    return _fmt_index_pill(code, _lang)
-
-                with st.container(border=True):
-                    col_c_idx, col_c_thr, col_c_scl = st.columns(
-                        [1.5, 0.9, 0.8], vertical_alignment="bottom"
-                    )
-                    with col_c_idx:
-                        comp_layer_key = _touch_selector(
-                            t("comp3_layer_label"),
-                            options=comp_layer_options,
-                            default=comp_layer_options[0],
-                            format_func=_fmt_comp_layer_pill,
-                            key=f"tab3_ch_metric_{active_sensor}",
-                            use_pills=True,
-                        )
-                    is_comp_rgb = (not is_sar_t3) and comp_layer_key in ("RGB", "NIR")
-                    is_comp_lst = (not is_sar_t3) and comp_layer_key == "LST"
-                    if (not is_sar_t3) and comp_layer_key in SPECTRAL_INDICES_META:
-                        _render_index_info_card(comp_layer_key, lang=lang, active_sensor=active_sensor)
-                    with col_c_thr:
-                        if is_sar_t3:
-                            ch_threshold = st.slider(
-                                f"{t('t3_threshold_label')} [dB]",
-                                min_value=0.5,
-                                max_value=8.0,
-                                value=2.0,
-                                step=0.25,
-                                key="tab3_ch_threshold_sar",
-                            )
-                        elif is_comp_lst:
-                            ch_threshold = st.slider(
-                                f"{t('t3_threshold_label')} [°C]",
-                                min_value=0.5,
-                                max_value=12.0,
-                                value=2.0,
-                                step=0.5,
-                                key="tab3_ch_threshold_lst",
-                            )
-                        else:
-                            ch_threshold = st.slider(
-                                t("t3_threshold_label"),
-                                min_value=0.05,
-                                max_value=0.40,
-                                value=0.10,
-                                step=0.01,
-                                disabled=is_comp_rgb,
-                                key="tab3_ch_threshold_opt",
-                            )
-                    with col_c_scl:
-                        if is_sar_t3:
-                            ch_mask_clouds = False
-                            comp_auto_fallback = False
-                            st.caption(t("sar_allweather_note"))
-                        else:
-                            ch_mask_clouds = st.checkbox(
-                                t("scl_toggle_label"),
-                                value=True,
-                                help=t("scl_toggle_help"),
-                                disabled=is_comp_rgb,
-                                key="tab3_ch_scl",
-                            )
-                            comp_auto_fallback = st.checkbox(
-                                t("comp3_auto_fallback_label"),
-                                value=True,
-                                help=t("comp3_auto_fallback_help"),
-                                key="tab3_comp_auto_fallback",
-                            )
-
-                    picked_raw = _multi_date_touch_picker(
-                        t("comp3_dates_label"),
-                        num_scenes=len(items),
-                        pill_labels=scene_pill_labels,
-                        key=f"tab3_comp_dates_{active_sensor}",
-                        lang=lang,
-                    )
-                    # Kronološka razvrstitev izbranih datumov (najstarejši -> najnovejši)
-                    picked_sorted = sorted(
-                        set(picked_raw),
-                        key=lambda i: str(summary_df.iloc[i]["date_str"]),
-                    )
-                    valid_pick_count = len(picked_sorted) in (2, 3)
-                    if not valid_pick_count:
-                        st.warning(t("comp3_need_2_3_warn", n=len(picked_sorted)))
-
-                    ch_clicked = st.button(
-                        t("comp3_btn_run", n=len(picked_sorted)),
-                        type="primary",
-                        width="stretch",
-                        disabled=(not valid_pick_count),
-                        key="tab3_ch_btn",
-                    )
-
-                if ch_clicked and active_bbox is not None and valid_pick_count:
-                    chosen_groups = [items[i] for i in picked_sorted]
-                    chosen_dates = [str(summary_df.iloc[i]["date_str"]) for i in picked_sorted]
-                    raw_by_date = st.session_state.get("stac_raw_items_by_date") or {}
-                    all_cand_groups = (
-                        list(raw_by_date.values())
-                        if isinstance(raw_by_date, dict) and raw_by_date
-                        else list(items)
-                    )
-                    cands_by_bucket = summary_df.attrs.get("candidates_by_bucket") or None
-                    _cur_season_key = str(
-                        st.session_state.get("yearly_target_season", SEASON_SUMMER)
-                    )
-                    _season_months: tuple[int, ...] | None = None
-                    if (
-                        str(st.session_state.get("temporal_interval", INTERVAL_ALL))
-                        == INTERVAL_YEARLY
-                        and _cur_season_key in YEARLY_SEASON_SPECS
-                    ):
-                        _sm = YEARLY_SEASON_SPECS[_cur_season_key].get("months")
-                        if _sm:
-                            _season_months = tuple(_sm)
-
-                    with st.spinner(
-                        t("comp3_spinner", n=len(chosen_dates), layer=comp_layer_key)
-                    ):
-                        try:
-                            st.session_state["tab3_comp_result"] = None
-                            st.session_state["tab3_change_t1"] = None
-                            st.session_state["tab3_change_t2"] = None
-                            st.session_state["tab3_change_diff"] = None
-                            st.session_state["tab3_change_tif_bytes"] = None
-                            gc.collect()
-
-                            comp_res = render_multi_date_comparison(
-                                item_groups=chosen_groups,
-                                date_labels=chosen_dates,
-                                bbox_4326=active_bbox,
-                                layer_mode=comp_layer_key,
-                                target_epsg=target_crs,
-                                resolution=float(selected_resolution),
-                                sensor=active_sensor,
-                                aoi_polygon_4326=active_polygon,
-                                mask_clouds=ch_mask_clouds,
-                                all_candidates=all_cand_groups,
-                                candidates_by_date=cands_by_bucket,
-                                auto_cloud_fallback=bool(comp_auto_fallback),
-                                min_clear_pct=75.0,
-                                same_season_months=_season_months,
-                            )
-                            resolved_dates = list(comp_res.get("dates") or chosen_dates)
-                            diff_da = comp_res.get("diff_da")
-                            da_first = comp_res.get("da_first")
-                            da_last = comp_res.get("da_last")
-                            diff_tif = None
-                            diff_fname = None
-                            if diff_da is not None and da_first is not None and da_last is not None:
-                                diff_tif = export_to_geotiff_bytes(diff_da, target_epsg=target_crs)
-                                epsg_num = target_crs.replace("EPSG:", "")
-                                prefix = active_sensor_cfg["file_prefix"]
-                                diff_fname = (
-                                    f"{prefix}_delta_{comp_layer_key}_{resolved_dates[0]}_to_{resolved_dates[-1]}_"
-                                    f"EPSG{epsg_num}_{selected_resolution}m.tif"
-                                )
-                                # Sinhronizacija za Kartografijo (Workspace 4)
-                                st.session_state["tab3_change_t1"] = da_first
-                                st.session_state["tab3_change_t2"] = da_last
-                                st.session_state["tab3_change_diff"] = diff_da
-                                st.session_state["tab3_change_meta"] = {
-                                    "sensor": active_sensor,
-                                    "index_key": comp_layer_key,
-                                    "date_t1": resolved_dates[0],
-                                    "date_t2": resolved_dates[-1],
-                                    "crs": target_crs,
-                                    "resolution_m": int(selected_resolution),
-                                }
-                                st.session_state["tab3_change_tif_bytes"] = diff_tif
-                                st.session_state["tab3_change_tif_filename"] = diff_fname
-
-                            comp_res["sensor"] = active_sensor
-                            comp_res["crs"] = target_crs
-                            comp_res["resolution_m"] = int(selected_resolution)
-                            comp_res["tif_bytes"] = diff_tif
-                            comp_res["tif_filename"] = diff_fname
-                            st.session_state["tab3_comp_result"] = comp_res
-                            st.session_state["tab3_swipe_png_t1"] = comp_res["swipe_pngs"][0]
-                            st.session_state["tab3_swipe_png_t2"] = comp_res["swipe_pngs"][-1]
+                            tl_result["duration_ms"] = int(round(tl_speed_sec * 1000))
+                            tl_result["prefix"] = active_sensor_cfg["file_prefix"]
+                            tl_result["resolution_m"] = int(selected_resolution)
+                            tl_result["min_valid_pct"] = int(tl_clear_thr)
+                            st.session_state["tab3_timelapse_data"] = tl_result
                             gc.collect()
                         except Exception as exc:
-                            st.error(t("change_error", err=exc))
+                            tl_prog.empty()
+                            tl_status.empty()
+                            st.error(t("tl_error", err=exc))
 
-                _render_comp3_swipe_fragment(
-                    active_sensor=active_sensor,
-                    ch_threshold=float(ch_threshold),
-                    lang=lang,
-                    active_bbox=active_bbox,
-                    active_polygon=active_polygon,
-                    bbox_3794=bbox_3794,
-                    center_lat=center_lat,
-                    center_lon=center_lon,
-                )
+                    tl_data: dict[str, Any] | None = st.session_state["tab3_timelapse_data"]
+                    if tl_data is not None and tl_data.get("sensor") == active_sensor:
+                        tl_frames: list[dict[str, Any]] = tl_data.get("frames", [])
+                        tl_replaced = tl_data.get("replaced", [])
+                        tl_skipped = tl_data.get("skipped", [])
+                        tl_thr_used = int(tl_data.get("min_valid_pct", 75))
 
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 3.3: VIZUALNI TIMELAPSE (GIF + DRSNIK DATUMOV)
-        # -------------------------------------------------------------------
-        with sub_tl:
-            st.caption(t("t3_sec_c_caption"))
+                        if tl_replaced:
+                            st.success(t("ts_replaced_info", n=len(tl_replaced)))
+                            with st.expander(t("ts_replaced_expander"), expanded=False):
+                                st.dataframe(pd.DataFrame(tl_replaced), width="stretch", hide_index=True)
+                        if tl_skipped:
+                            st.info(t("ts_skipped_info_thr", n=len(tl_skipped), thr=tl_thr_used))
+                            with st.expander(t("ts_skipped_expander"), expanded=False):
+                                st.dataframe(pd.DataFrame(tl_skipped), width="stretch", hide_index=True)
 
-            if not has_t3_scenes:
-                st.info(t("no_scenes_warn") if search_performed else t("need_search_first"))
-            elif len(items) < 2:
-                st.info(t("tl_need_two_scenes"))
-            else:
-                if is_sar_t3:
-                    tl_layer_options = ["VV", "VH", "VV_VH"]
-                else:
-                    tl_layer_options = ["RGB", "NIR", *t3_opt_indices]
+                        if not tl_frames:
+                            st.warning(t("tl_empty_warn"))
+                        else:
+                            desired_ms = int(round(tl_speed_sec * 1000))
+                            render_interactive_timelapse_panel(
+                                tl_frames,
+                                key_prefix=f"ws3_tl_{active_sensor}_{tl_data['layer_mode']}",
+                                index_label=str(tl_data.get("layer_mode") or "RGB"),
+                                place_stem=str(tl_data.get("prefix") or "AOI"),
+                                lang=lang,
+                                duration_ms_override=desired_ms,
+                                show_mode_and_fps=False,
+                                fixed_mode="rgb",
+                            )
 
-                def _fmt_tl_layer_pill(code: str, _lang: str = lang) -> str:
-                    return _fmt_index_pill(code, _lang)
+                            # Interaktivni drsnik po datumih (frame-by-frame scrubber)
+                            st.markdown(f"#### {t('tl_scrubber_header')}")
+                            if len(tl_frames) == 1:
+                                chosen_frame = tl_frames[0]
+                            else:
+                                frame_indices = list(range(len(tl_frames)))
+                                scrub_idx = st.select_slider(
+                                    t("tl_scrubber_label"),
+                                    options=frame_indices,
+                                    value=len(tl_frames) - 1,
+                                    format_func=lambda idx: (
+                                        f"{tl_frames[idx]['date_str']} ({tl_frames[idx]['platform']})"
+                                        + (
+                                            f" [{t('ai_frame_archive_tag', lang=lang)}]"
+                                            if str(tl_frames[idx].get("date_str", ""))[:4] < "1990"
+                                            else ""
+                                        )
+                                    ),
+                                    key=f"tab3_tl_scrubber_{active_sensor}_{tl_data['layer_mode']}",
+                                )
+                                chosen_frame = tl_frames[int(scrub_idx)]
+
+                            col_sc_l, col_sc_c, col_sc_r = st.columns([0.12, 0.76, 0.12])
+                            with col_sc_c:
+                                st.image(chosen_frame["png_bytes"], width="stretch")
+                                st.caption(
+                                    t(
+                                        "tl_frame_caption",
+                                        date=chosen_frame["date_str"],
+                                        platform=chosen_frame["platform"],
+                                        valid=chosen_frame["valid_pct"],
+                                        scene_id=chosen_frame["scene_id"],
+                                    )
+                                )
+
+            # -------------------------------------------------------------------
+            # PODZAVIHEK 3.4: HITRA OCENA NARAVNIH NESREČ (PRED / MED / PO)
+            # -------------------------------------------------------------------
+            with sub_dis:
+                st.subheader(t("dis_header"))
+                st.caption(t("dis_intro"))
 
                 with st.container(border=True):
-                    col_tl_layer, col_tl_n, col_tl_spd = st.columns(
-                        [1.65, 0.9, 0.9], vertical_alignment="bottom"
+                    # 1. Hitri primeri resničnih dogodkov v Sloveniji
+                    preset_name_key = "name_en" if lang == "en" else "name_sl"
+                    dis_preset_id = _touch_selector(
+                        t("dis_preset_label"),
+                        options=DISASTER_PRESET_KEYS,
+                        default="custom",
+                        format_func=lambda pid, _nk=preset_name_key: SLOVENIA_CASE_STUDIES[pid][_nk],
+                        key="tab5_preset_selector",
                     )
-                    with col_tl_layer:
-                        tl_layer_code = _touch_selector(
-                            t("tl_layer_label"),
-                            options=tl_layer_options,
-                            default=tl_layer_options[0],
-                            format_func=_fmt_tl_layer_pill,
-                            key=f"tab3_tl_layer_{active_sensor}",
-                            use_pills=True,
-                        )
-                    with col_tl_n:
-                        avail_tl = len(items)
-                        if avail_tl <= 3:
-                            tl_num_frames = avail_tl
-                            st.caption(f"{t('tl_frames_label')} **{avail_tl}**")
-                        else:
-                            tl_max = min(25, avail_tl)
-                            tl_default = (
-                                min(12, tl_max)
-                                if t3_interval_cur == INTERVAL_YEARLY
-                                else min(8, tl_max)
+                    preset_cfg = SLOVENIA_CASE_STUDIES[dis_preset_id]
+
+                    # Ob izbiri slovenskega primera samodejno nastavi vrsto nesreče in datum dogodka
+                    if st.session_state.get("tab5_last_preset") != dis_preset_id:
+                        st.session_state["tab5_last_preset"] = dis_preset_id
+                        if dis_preset_id != "custom":
+                            st.session_state["tab5_disaster_type_selector"] = preset_cfg["disaster_type"]
+                            st.session_state["tab5_event_date_input"] = preset_cfg["event_date"]
+
+                    if "tab5_event_date_input" not in st.session_state:
+                        st.session_state["tab5_event_date_input"] = date(2023, 8, 4)
+
+                    if dis_preset_id != "custom":
+                        full_t_key = "full_title_en" if lang == "en" else "full_title_sl"
+                        desc_key = "desc_en" if lang == "en" else "desc_sl"
+                        st.info(
+                            t(
+                                "dis_active_preset_note",
+                                title=preset_cfg[full_t_key],
+                                desc=preset_cfg[desc_key],
+                                lat=float(preset_cfg["lat"]),
+                                lon=float(preset_cfg["lon"]),
+                                rad=int(preset_cfg["radius_m"]),
                             )
-                            tl_num_frames = st.slider(
-                                t("tl_frames_label"),
-                                min_value=3,
-                                max_value=tl_max,
-                                value=tl_default,
-                                step=1,
-                                help=t("tl_frames_help"),
-                                key=f"tab3_tl_frames_{active_sensor}",
-                            )
-                    with col_tl_spd:
-                        tl_speed_sec = _touch_selector(
-                            t("tl_speed_label"),
-                            options=[0.4, 0.8, 1.2],
-                            default=0.8,
-                            format_func=lambda s: f"{s:.1f} s",
-                            key="tab3_tl_speed",
                         )
 
-                    if is_sar_t3:
-                        tl_clear_thr = 10
+                    # 2. Vrsta nesreče (touch pills)
+                    dis_type = _touch_selector(
+                        t("dis_type_label"),
+                        options=DISASTER_TYPE_KEYS,
+                        default=DISASTER_FLOOD,
+                        format_func=lambda k, _lang=lang: t(DISASTER_TYPE_I18N[k], lang=_lang),
+                        key="tab5_disaster_type_selector",
+                    )
+
+                    # 3. Datum dogodka, iskalno okno in prag za poplave
+                    if dis_type == DISASTER_FLOOD:
+                        dc1, dc2, dc3 = st.columns([1.0, 1.0, 1.0])
                     else:
-                        tl_clear_thr = st.slider(
-                            t("aoi_clear_thr_label"),
-                            min_value=20,
-                            max_value=95,
-                            value=75,
-                            step=5,
-                            help=t("aoi_clear_thr_help"),
-                            key=f"tab3_tl_clear_thr_{active_sensor}",
-                        )
+                        dc1, dc2 = st.columns([1.0, 1.0])
+                        dc3 = None
 
-                    tl_clicked = st.button(
-                        t("btn_generate_tl"),
+                    with dc1:
+                        _dis_max_d = date.today()
+                        _clamp_session_date("tab5_event_date_input", _dis_max_d, HISTORICAL_MIN_DATE, _dis_max_d)
+                        dis_event_date = st.date_input(
+                            t("dis_event_date_label"),
+                            min_value=HISTORICAL_MIN_DATE,
+                            max_value=_dis_max_d,
+                            key="tab5_event_date_input",
+                        )
+                    with dc2:
+                        dis_window_days = st.slider(
+                            t("dis_window_label"),
+                            min_value=30,
+                            max_value=120,
+                            value=60,
+                            step=5,
+                            key="tab5_window_days",
+                        )
+                    dis_flood_thr = -16.0
+                    if dc3 is not None:
+                        with dc3:
+                            dis_flood_thr = st.slider(
+                                t("dis_flood_thr_label"),
+                                min_value=-22.0,
+                                max_value=-10.0,
+                                value=-16.0,
+                                step=0.5,
+                                key="tab5_flood_thr_db",
+                            )
+
+                    btn_run_disaster = st.button(
+                        t("dis_btn_run"),
                         type="primary",
                         width="stretch",
-                        key="tab3_tl_btn",
+                        key="tab5_btn_run",
                     )
 
-                if tl_clicked and active_bbox is not None:
-                    tl_items = _select_evenly_spaced_items(items, int(tl_num_frames))
-                    tl_prog = st.progress(0.0)
-                    tl_status = st.empty()
+                if btn_run_disaster:
+                    if dis_preset_id != "custom" and preset_cfg["lat"] is not None:
+                        dis_bbox_4326, _dis_bbox_3794 = bbox_from_point_wgs84(
+                            float(preset_cfg["lat"]),
+                            float(preset_cfg["lon"]),
+                            float(preset_cfg["radius_m"]),
+                        )
+                        dis_poly = None
+                        dis_res_m = max(int(selected_resolution), 10)
+                    else:
+                        dis_bbox_4326 = active_bbox or bbox_4326
+                        dis_poly = active_polygon
+                        dis_res_m = max(int(selected_resolution), 10)
 
-                    def _on_tl_progress(step: int, total: int, label: str) -> None:
-                        frac = min(max(step / max(total, 1), 0.0), 1.0)
-                        tl_prog.progress(frac)
-                        if step < total:
-                            tl_status.caption(t("tl_progress", cur=step + 1, tot=total, date=label))
+                    dis_prog = st.progress(0.0)
+                    dis_status = st.empty()
+
+                    def _on_dis_prog(frac: float, msg: str) -> None:
+                        dis_prog.progress(min(max(float(frac), 0.0), 1.0))
+                        dis_status.caption(msg)
 
                     try:
-                        st.session_state["tab3_timelapse_data"] = None
-                        gc.collect()
-
-                        tl_result = generate_timelapse_frames(
-                            items=tl_items,
-                            bbox_4326=active_bbox,
-                            layer_mode=tl_layer_code,
-                            target_epsg=target_crs,
-                            resolution=float(selected_resolution),
-                            sensor=active_sensor,
-                            aoi_polygon_4326=active_polygon,
-                            mask_clouds=(not is_sar_t3),
-                            min_valid_pct=float(tl_clear_thr),
-                            duration_ms=int(round(tl_speed_sec * 1000)),
-                            max_width=700,
-                            progress_callback=_on_tl_progress,
-                            min_swath_coverage_pct=min_swath_guard,
-                            candidates_by_date=summary_df.attrs.get("candidates_by_bucket"),
+                        dis_out = run_disaster_assessment(
+                            disaster_type=str(dis_type),
+                            bbox_4326=dis_bbox_4326,
+                            event_date=dis_event_date,
+                            target_crs=target_crs,
+                            resolution=int(dis_res_m),
+                            search_window_days=int(dis_window_days),
+                            flood_threshold_db=float(dis_flood_thr),
+                            aoi_polygon_4326=dis_poly,
+                            lang=lang,
+                            progress_cb=_on_dis_prog,
                         )
-                        tl_prog.empty()
-                        tl_status.empty()
-
-                        tl_result["duration_ms"] = int(round(tl_speed_sec * 1000))
-                        tl_result["prefix"] = active_sensor_cfg["file_prefix"]
-                        tl_result["resolution_m"] = int(selected_resolution)
-                        tl_result["min_valid_pct"] = int(tl_clear_thr)
-                        st.session_state["tab3_timelapse_data"] = tl_result
+                        st.session_state["tab5_disaster_result"] = dis_out
+                        st.session_state["tab5_sent_to_carto"] = False
+                        dis_prog.empty()
+                        dis_status.empty()
                         gc.collect()
                     except Exception as exc:
-                        tl_prog.empty()
-                        tl_status.empty()
-                        st.error(t("tl_error", err=exc))
+                        dis_prog.empty()
+                        dis_status.empty()
+                        st.error(t("dis_error", err=exc))
 
-                tl_data: dict[str, Any] | None = st.session_state["tab3_timelapse_data"]
-                if tl_data is not None and tl_data.get("sensor") == active_sensor:
-                    tl_frames: list[dict[str, Any]] = tl_data.get("frames", [])
-                    tl_replaced = tl_data.get("replaced", [])
-                    tl_skipped = tl_data.get("skipped", [])
-                    tl_thr_used = int(tl_data.get("min_valid_pct", 75))
+                dis_res_show: dict[str, Any] | None = st.session_state.get("tab5_disaster_result")
+                if isinstance(dis_res_show, dict) and dis_res_show.get("class_da") is not None:
+                    st.divider()
+                    d_sum = dis_res_show["summary"]
+                    d_type_show = str(dis_res_show["disaster_type"])
+                    d_crs_show = str(dis_res_show["crs"])
+                    d_sensor_cfg = SENSOR_META.get(dis_res_show["sensor"], SENSOR_META[SENSOR_S1])
 
-                    if tl_replaced:
-                        st.success(t("ts_replaced_info", n=len(tl_replaced)))
-                        with st.expander(t("ts_replaced_expander"), expanded=False):
-                            st.dataframe(pd.DataFrame(tl_replaced), width="stretch", hide_index=True)
-                    if tl_skipped:
-                        st.info(t("ts_skipped_info_thr", n=len(tl_skipped), thr=tl_thr_used))
-                        with st.expander(t("ts_skipped_expander"), expanded=False):
-                            st.dataframe(pd.DataFrame(tl_skipped), width="stretch", hide_index=True)
-
-                    if not tl_frames:
-                        st.warning(t("tl_empty_warn"))
-                    else:
-                        desired_ms = int(round(tl_speed_sec * 1000))
-                        render_interactive_timelapse_panel(
-                            tl_frames,
-                            key_prefix=f"ws3_tl_{active_sensor}_{tl_data['layer_mode']}",
-                            index_label=str(tl_data.get("layer_mode") or "RGB"),
-                            place_stem=str(tl_data.get("prefix") or "AOI"),
-                            lang=lang,
-                            duration_ms_override=desired_ms,
-                            show_mode_and_fps=False,
-                            fixed_mode="rgb",
-                        )
-
-                        # Interaktivni drsnik po datumih (frame-by-frame scrubber)
-                        st.markdown(f"#### {t('tl_scrubber_header')}")
-                        if len(tl_frames) == 1:
-                            chosen_frame = tl_frames[0]
-                        else:
-                            frame_indices = list(range(len(tl_frames)))
-                            scrub_idx = st.select_slider(
-                                t("tl_scrubber_label"),
-                                options=frame_indices,
-                                value=len(tl_frames) - 1,
-                                format_func=lambda idx: (
-                                    f"{tl_frames[idx]['date_str']} ({tl_frames[idx]['platform']})"
-                                    + (
-                                        f" [{t('ai_frame_archive_tag', lang=lang)}]"
-                                        if str(tl_frames[idx].get("date_str", ""))[:4] < "1990"
-                                        else ""
-                                    )
-                                ),
-                                key=f"tab3_tl_scrubber_{active_sensor}_{tl_data['layer_mode']}",
-                            )
-                            chosen_frame = tl_frames[int(scrub_idx)]
-
-                        col_sc_l, col_sc_c, col_sc_r = st.columns([0.12, 0.76, 0.12])
-                        with col_sc_c:
-                            st.image(chosen_frame["png_bytes"], width="stretch")
-                            st.caption(
-                                t(
-                                    "tl_frame_caption",
-                                    date=chosen_frame["date_str"],
-                                    platform=chosen_frame["platform"],
-                                    valid=chosen_frame["valid_pct"],
-                                    scene_id=chosen_frame["scene_id"],
-                                )
-                            )
-
-        # -------------------------------------------------------------------
-        # PODZAVIHEK 3.4: HITRA OCENA NARAVNIH NESREČ (PRED / MED / PO)
-        # -------------------------------------------------------------------
-        with sub_dis:
-            st.subheader(t("dis_header"))
-            st.caption(t("dis_intro"))
-
-            with st.container(border=True):
-                # 1. Hitri primeri resničnih dogodkov v Sloveniji
-                preset_name_key = "name_en" if lang == "en" else "name_sl"
-                dis_preset_id = _touch_selector(
-                    t("dis_preset_label"),
-                    options=DISASTER_PRESET_KEYS,
-                    default="custom",
-                    format_func=lambda pid, _nk=preset_name_key: SLOVENIA_CASE_STUDIES[pid][_nk],
-                    key="tab5_preset_selector",
-                )
-                preset_cfg = SLOVENIA_CASE_STUDIES[dis_preset_id]
-
-                # Ob izbiri slovenskega primera samodejno nastavi vrsto nesreče in datum dogodka
-                if st.session_state.get("tab5_last_preset") != dis_preset_id:
-                    st.session_state["tab5_last_preset"] = dis_preset_id
-                    if dis_preset_id != "custom":
-                        st.session_state["tab5_disaster_type_selector"] = preset_cfg["disaster_type"]
-                        st.session_state["tab5_event_date_input"] = preset_cfg["event_date"]
-
-                if "tab5_event_date_input" not in st.session_state:
-                    st.session_state["tab5_event_date_input"] = date(2023, 8, 4)
-
-                if dis_preset_id != "custom":
-                    full_t_key = "full_title_en" if lang == "en" else "full_title_sl"
-                    desc_key = "desc_en" if lang == "en" else "desc_sl"
-                    st.info(
-                        t(
-                            "dis_active_preset_note",
-                            title=preset_cfg[full_t_key],
-                            desc=preset_cfg[desc_key],
-                            lat=float(preset_cfg["lat"]),
-                            lon=float(preset_cfg["lon"]),
-                            rad=int(preset_cfg["radius_m"]),
-                        )
+                    # 1. KPI Metric Row
+                    k1, k2, k3, k4 = st.columns(4)
+                    k1.metric(
+                        t("dis_kpi_dates"),
+                        f"{dis_res_show['date_pre']} → {dis_res_show['date_event']}",
+                    )
+                    k2.metric(
+                        t("dis_kpi_affected_ha"),
+                        f"{d_sum['affected_area_ha']:,.2f} ha",
+                        delta=f"{d_sum['affected_area_km2']:.3f} km²",
+                        delta_color="off",
+                    )
+                    k3.metric(
+                        t("dis_kpi_affected_pct"),
+                        f"{d_sum['affected_pct']:.2f} %",
+                    )
+                    k4.metric(
+                        t("dis_kpi_crs"),
+                        f"{d_crs_show} · {d_sensor_cfg['short_name']}",
                     )
 
-                # 2. Vrsta nesreče (touch pills)
-                dis_type = _touch_selector(
-                    t("dis_type_label"),
-                    options=DISASTER_TYPE_KEYS,
-                    default=DISASTER_FLOOD,
-                    format_func=lambda k, _lang=lang: t(DISASTER_TYPE_I18N[k], lang=_lang),
-                    key="tab5_disaster_type_selector",
-                )
+                    if d_type_show == DISASTER_FLOOD:
+                        st.caption(
+                            t(
+                                "dis_perm_water_note",
+                                perm=d_sum.get("permanent_water_ha", 0.0),
+                                flood=d_sum.get("newly_flooded_ha", d_sum["affected_area_ha"]),
+                                km2=d_sum["affected_area_km2"],
+                                thr=d_sum.get("threshold_db", -16.0),
+                            )
+                        )
 
-                # 3. Datum dogodka, iskalno okno in prag za poplave
-                if dis_type == DISASTER_FLOOD:
-                    dc1, dc2, dc3 = st.columns([1.0, 1.0, 1.0])
-                else:
-                    dc1, dc2 = st.columns([1.0, 1.0])
-                    dc3 = None
-
-                with dc1:
-                    _dis_max_d = date.today()
-                    _clamp_session_date("tab5_event_date_input", _dis_max_d, HISTORICAL_MIN_DATE, _dis_max_d)
-                    dis_event_date = st.date_input(
-                        t("dis_event_date_label"),
-                        min_value=HISTORICAL_MIN_DATE,
-                        max_value=_dis_max_d,
-                        key="tab5_event_date_input",
-                    )
-                with dc2:
-                    dis_window_days = st.slider(
-                        t("dis_window_label"),
-                        min_value=30,
-                        max_value=120,
-                        value=60,
+                    # 2. Interactive Slippy Map Overlay
+                    st.markdown(f"#### {t('dis_map_header')}")
+                    dis_opacity_pct = st.slider(
+                        t("dis_opacity_label"),
+                        min_value=0,
+                        max_value=100,
+                        value=85,
                         step=5,
-                        key="tab5_window_days",
+                        key="tab5_dis_opacity",
                     )
-                dis_flood_thr = -16.0
-                if dc3 is not None:
-                    with dc3:
-                        dis_flood_thr = st.slider(
-                            t("dis_flood_thr_label"),
-                            min_value=-22.0,
-                            max_value=-10.0,
-                            value=-16.0,
-                            step=0.5,
-                            key="tab5_flood_thr_db",
-                        )
-
-                btn_run_disaster = st.button(
-                    t("dis_btn_run"),
-                    type="primary",
-                    width="stretch",
-                    key="tab5_btn_run",
-                )
-
-            if btn_run_disaster:
-                if dis_preset_id != "custom" and preset_cfg["lat"] is not None:
-                    dis_bbox_4326, _dis_bbox_3794 = bbox_from_point_wgs84(
-                        float(preset_cfg["lat"]),
-                        float(preset_cfg["lon"]),
-                        float(preset_cfg["radius_m"]),
+                    specs_show = get_class_specs(d_type_show)
+                    lbl_k = "en" if lang == "en" else "sl"
+                    swatch_items = [
+                        (str(sp[lbl_k]), str(sp["hex"]))
+                        for sp in specs_show
+                        if sp["affected"] or (d_type_show == DISASTER_FLOOD and sp["code"] == 1)
+                    ]
+                    st.markdown(
+                        build_horizontal_colorbar_html(
+                            cmap_name="Greys",
+                            vmin=0.0,
+                            vmax=1.0,
+                            label=t(DISASTER_TYPE_I18N[d_type_show]),
+                            discrete_items=swatch_items,
+                        ),
+                        unsafe_allow_html=True,
                     )
-                    dis_poly = None
-                    dis_res_m = max(int(selected_resolution), 10)
-                else:
-                    dis_bbox_4326 = active_bbox or bbox_4326
-                    dis_poly = active_polygon
-                    dis_res_m = max(int(selected_resolution), 10)
-
-                dis_prog = st.progress(0.0)
-                dis_status = st.empty()
-
-                def _on_dis_prog(frac: float, msg: str) -> None:
-                    dis_prog.progress(min(max(float(frac), 0.0), 1.0))
-                    dis_status.caption(msg)
-
-                try:
-                    dis_out = run_disaster_assessment(
-                        disaster_type=str(dis_type),
-                        bbox_4326=dis_bbox_4326,
-                        event_date=dis_event_date,
-                        target_crs=target_crs,
-                        resolution=int(dis_res_m),
-                        search_window_days=int(dis_window_days),
-                        flood_threshold_db=float(dis_flood_thr),
-                        aoi_polygon_4326=dis_poly,
+                    dis_uri, dis_bounds = raster_to_map_overlay_png(
+                        dis_res_show["class_da"],
+                        src_epsg=d_crs_show,
+                        is_rgb=False,
+                        discrete_rgba_map=build_slippy_rgba_map(d_type_show),
+                    )
+                    d_bbox = dis_res_show.get("bbox_4326") or active_bbox
+                    c_lat_d = 0.5 * (d_bbox[1] + d_bbox[3]) if d_bbox is not None else center_lat
+                    c_lon_d = 0.5 * (d_bbox[0] + d_bbox[2]) if d_bbox is not None else center_lon
+                    slippy_dis = build_satellite_slippy_map(
+                        center_lat=c_lat_d,
+                        center_lon=c_lon_d,
+                        zoom=None,
+                        basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
+                        overlay_layers=[
+                            {
+                                "name": f"🚨 {t(DISASTER_TYPE_I18N[d_type_show])} ({dis_res_show['date_event']})",
+                                "image": dis_uri,
+                                "bounds": dis_bounds,
+                                "opacity": float(dis_opacity_pct) / 100.0,
+                                "show": True,
+                                "zindex": 18,
+                            }
+                        ],
+                        aoi_bbox_4326=d_bbox,
+                        aoi_polygon_geojson=dis_res_show.get("polygon_4326"),
+                        aoi_outline_label=t("slippy_aoi_outline"),
                         lang=lang,
-                        progress_cb=_on_dis_prog,
                     )
-                    st.session_state["tab5_disaster_result"] = dis_out
-                    st.session_state["tab5_sent_to_carto"] = False
-                    dis_prog.empty()
-                    dis_status.empty()
-                    gc.collect()
-                except Exception as exc:
-                    dis_prog.empty()
-                    dis_status.empty()
-                    st.error(t("dis_error", err=exc))
-
-            dis_res_show: dict[str, Any] | None = st.session_state.get("tab5_disaster_result")
-            if isinstance(dis_res_show, dict) and dis_res_show.get("class_da") is not None:
-                st.divider()
-                d_sum = dis_res_show["summary"]
-                d_type_show = str(dis_res_show["disaster_type"])
-                d_crs_show = str(dis_res_show["crs"])
-                d_sensor_cfg = SENSOR_META.get(dis_res_show["sensor"], SENSOR_META[SENSOR_S1])
-
-                # 1. KPI Metric Row
-                k1, k2, k3, k4 = st.columns(4)
-                k1.metric(
-                    t("dis_kpi_dates"),
-                    f"{dis_res_show['date_pre']} → {dis_res_show['date_event']}",
-                )
-                k2.metric(
-                    t("dis_kpi_affected_ha"),
-                    f"{d_sum['affected_area_ha']:,.2f} ha",
-                    delta=f"{d_sum['affected_area_km2']:.3f} km²",
-                    delta_color="off",
-                )
-                k3.metric(
-                    t("dis_kpi_affected_pct"),
-                    f"{d_sum['affected_pct']:.2f} %",
-                )
-                k4.metric(
-                    t("dis_kpi_crs"),
-                    f"{d_crs_show} · {d_sensor_cfg['short_name']}",
-                )
-
-                if d_type_show == DISASTER_FLOOD:
-                    st.caption(
-                        t(
-                            "dis_perm_water_note",
-                            perm=d_sum.get("permanent_water_ha", 0.0),
-                            flood=d_sum.get("newly_flooded_ha", d_sum["affected_area_ha"]),
-                            km2=d_sum["affected_area_km2"],
-                            thr=d_sum.get("threshold_db", -16.0),
-                        )
+                    st_folium(
+                        slippy_dis,
+                        height=470,
+                        use_container_width=True,
+                        returned_objects=[],
+                        key=(
+                            f"tab5_dis_slippy_{d_type_show}_{dis_res_show['date_pre']}_"
+                            f"{dis_res_show['date_event']}_{dis_opacity_pct}_"
+                            f"{st.session_state.get('map_basemap', 'satellite')}"
+                        ),
                     )
+                    st.caption(t("geodetic_separation_caption", crs=d_crs_show))
 
-                # 2. Interactive Slippy Map Overlay
-                st.markdown(f"#### {t('dis_map_header')}")
-                dis_opacity_pct = st.slider(
-                    t("dis_opacity_label"),
-                    min_value=0,
-                    max_value=100,
-                    value=85,
-                    step=5,
-                    key="tab5_dis_opacity",
-                )
-                specs_show = get_class_specs(d_type_show)
-                lbl_k = "en" if lang == "en" else "sl"
-                swatch_items = [
-                    (str(sp[lbl_k]), str(sp["hex"]))
-                    for sp in specs_show
-                    if sp["affected"] or (d_type_show == DISASTER_FLOOD and sp["code"] == 1)
-                ]
-                st.markdown(
-                    build_horizontal_colorbar_html(
-                        cmap_name="Greys",
-                        vmin=0.0,
-                        vmax=1.0,
-                        label=t(DISASTER_TYPE_I18N[d_type_show]),
-                        discrete_items=swatch_items,
-                    ),
-                    unsafe_allow_html=True,
-                )
-                dis_uri, dis_bounds = raster_to_map_overlay_png(
-                    dis_res_show["class_da"],
-                    src_epsg=d_crs_show,
-                    is_rgb=False,
-                    discrete_rgba_map=build_slippy_rgba_map(d_type_show),
-                )
-                d_bbox = dis_res_show.get("bbox_4326") or active_bbox
-                c_lat_d = 0.5 * (d_bbox[1] + d_bbox[3]) if d_bbox is not None else center_lat
-                c_lon_d = 0.5 * (d_bbox[0] + d_bbox[2]) if d_bbox is not None else center_lon
-                slippy_dis = build_satellite_slippy_map(
-                    center_lat=c_lat_d,
-                    center_lon=c_lon_d,
-                    zoom=None,
-                    basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
-                    overlay_layers=[
-                        {
-                            "name": f"🚨 {t(DISASTER_TYPE_I18N[d_type_show])} ({dis_res_show['date_event']})",
-                            "image": dis_uri,
-                            "bounds": dis_bounds,
-                            "opacity": float(dis_opacity_pct) / 100.0,
-                            "show": True,
-                            "zindex": 18,
-                        }
-                    ],
-                    aoi_bbox_4326=d_bbox,
-                    aoi_polygon_geojson=dis_res_show.get("polygon_4326"),
-                    aoi_outline_label=t("slippy_aoi_outline"),
-                    lang=lang,
-                )
-                st_folium(
-                    slippy_dis,
-                    height=470,
-                    use_container_width=True,
-                    returned_objects=[],
-                    key=(
-                        f"tab5_dis_slippy_{d_type_show}_{dis_res_show['date_pre']}_"
-                        f"{dis_res_show['date_event']}_{dis_opacity_pct}_"
-                        f"{st.session_state.get('map_basemap', 'satellite')}"
-                    ),
-                )
-                st.caption(t("geodetic_separation_caption", crs=d_crs_show))
-
-                # 3. Before / After Zoomable Leaflet Curtain Swipe Comparison
-                has_dis_zoom_swipe = bool(
-                    dis_res_show.get("overlay_uri_pre")
-                    and dis_res_show.get("overlay_uri_post")
-                    and dis_res_show.get("overlay_bounds_pre")
-                    and dis_res_show.get("overlay_bounds_post")
-                )
-                if has_dis_zoom_swipe or (
-                    dis_res_show.get("swipe_png_pre") and dis_res_show.get("swipe_png_post")
-                ):
-                    st.markdown(f"#### {t('dis_swipe_header')}")
-                    if has_dis_zoom_swipe:
-                        st.caption(t("swipe_zoom_hint"))
-                        dis_swipe_html = build_zoomable_swipe_map(
-                            overlay_uri_t1=dis_res_show["overlay_uri_pre"],
-                            bounds_t1=dis_res_show["overlay_bounds_pre"],
-                            overlay_uri_t2=dis_res_show["overlay_uri_post"],
-                            bounds_t2=dis_res_show["overlay_bounds_post"],
-                            label_t1=t("dis_swipe_pre_lbl", date=dis_res_show["date_pre"]),
-                            label_t2=t("dis_swipe_post_lbl", date=dis_res_show["date_event"]),
-                            center_lat=c_lat_d,
-                            center_lon=c_lon_d,
-                            basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
-                            aoi_bbox_4326=d_bbox,
-                            aoi_polygon_geojson=dis_res_show.get("polygon_4326"),
-                            aoi_outline_label=t("slippy_aoi_outline"),
-                            height=470,
-                            opacity=1.0,
-                            lang=lang,
-                        )
-                        components.html(dis_swipe_html, height=480, scrolling=False)
-                    else:
-                        _render_before_after_swipe_html(
-                            png_t1_bytes=dis_res_show["swipe_png_pre"],
-                            png_t2_bytes=dis_res_show["swipe_png_post"],
-                            label_t1=t("dis_swipe_pre_lbl", date=dis_res_show["date_pre"]),
-                            label_t2=t("dis_swipe_post_lbl", date=dis_res_show["date_event"]),
-                            height=500,
-                        )
-
-                # 4. Severity / Area Breakdown Table + Plotly Bar Chart
-                st.markdown(f"#### {t('dis_breakdown_header')}")
-                bdf: pd.DataFrame = dis_res_show["breakdown_df"]
-                col_tbl, col_bar = st.columns([1.05, 1.15], gap="medium")
-                with col_tbl:
-                    show_tbl = pd.DataFrame(
-                        {
-                            t("dis_col_class"): bdf["class_label"],
-                            t("dis_col_ha"): bdf["area_ha"],
-                            t("dis_col_km2"): bdf["area_km2"],
-                            t("dis_col_pct"): bdf["pct"],
-                        }
+                    # 3. Before / After Zoomable Leaflet Curtain Swipe Comparison
+                    has_dis_zoom_swipe = bool(
+                        dis_res_show.get("overlay_uri_pre")
+                        and dis_res_show.get("overlay_uri_post")
+                        and dis_res_show.get("overlay_bounds_pre")
+                        and dis_res_show.get("overlay_bounds_post")
                     )
-                    st.dataframe(show_tbl, width="stretch", hide_index=True)
-                with col_bar:
-                    fig_bar = go.Figure(
-                        data=[
-                            go.Bar(
-                                x=bdf["area_ha"],
-                                y=bdf["class_label"],
-                                orientation="h",
-                                marker=dict(color=bdf["hex"].tolist(), line=dict(color="#334155", width=0.8)),
-                                text=[f"{v:,.1f} ha ({p:.1f}%)" for v, p in zip(bdf["area_ha"], bdf["pct"])],
-                                textposition="auto",
-                            )
-                        ]
-                    )
-                    fig_bar.update_layout(
-                        title=dict(text=t("dis_chart_title", crs=d_crs_show), font=dict(size=13, color="#0F172A")),
-                        xaxis_title=t("dis_col_ha"),
-                        yaxis=dict(autorange="reversed"),
-                        height=max(240, 56 * len(bdf) + 90),
-                        margin=dict(l=12, r=24, t=42, b=36),
-                        plot_bgcolor="#FFFFFF",
-                        paper_bgcolor="#FFFFFF",
-                        font=dict(color="#0F172A", size=11),
-                    )
-                    st.plotly_chart(make_plotly_touch_safe(fig_bar, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab5_dis_breakdown_bar")
-
-                # 5. Export GeoTIFF + 1-Click Send to Cartography (Workspace 4)
-                act_c1, act_c2 = st.columns(2)
-                with act_c1:
-                    st.download_button(
-                        label=t("dis_btn_dl_tif"),
-                        data=dis_res_show["tif_bytes"],
-                        file_name=dis_res_show["tif_filename"],
-                        mime="image/tiff",
-                        width="stretch",
-                        key="tab5_dl_tif",
-                    )
-                with act_c2:
-                    if st.button(
-                        t("dis_btn_send_carto"),
-                        type="primary",
-                        width="stretch",
-                        key="tab5_btn_send_carto",
+                    if has_dis_zoom_swipe or (
+                        dis_res_show.get("swipe_png_pre") and dis_res_show.get("swipe_png_post")
                     ):
-                        st.session_state["tab4_pending_source_select"] = "tab5_disaster"
-                        st.session_state["tab5_sent_to_carto"] = True
-                        st.session_state["pending_workspace"] = "ws_geo"
-                        st.rerun()
+                        st.markdown(f"#### {t('dis_swipe_header')}")
+                        if has_dis_zoom_swipe:
+                            st.caption(t("swipe_zoom_hint"))
+                            dis_swipe_html = build_zoomable_swipe_map(
+                                overlay_uri_t1=dis_res_show["overlay_uri_pre"],
+                                bounds_t1=dis_res_show["overlay_bounds_pre"],
+                                overlay_uri_t2=dis_res_show["overlay_uri_post"],
+                                bounds_t2=dis_res_show["overlay_bounds_post"],
+                                label_t1=t("dis_swipe_pre_lbl", date=dis_res_show["date_pre"]),
+                                label_t2=t("dis_swipe_post_lbl", date=dis_res_show["date_event"]),
+                                center_lat=c_lat_d,
+                                center_lon=c_lon_d,
+                                basemap_mode=str(st.session_state.get("map_basemap", "satellite")),
+                                aoi_bbox_4326=d_bbox,
+                                aoi_polygon_geojson=dis_res_show.get("polygon_4326"),
+                                aoi_outline_label=t("slippy_aoi_outline"),
+                                height=470,
+                                opacity=1.0,
+                                lang=lang,
+                            )
+                            components.html(dis_swipe_html, height=480, scrolling=False)
+                        else:
+                            _render_before_after_swipe_html(
+                                png_t1_bytes=dis_res_show["swipe_png_pre"],
+                                png_t2_bytes=dis_res_show["swipe_png_post"],
+                                label_t1=t("dis_swipe_pre_lbl", date=dis_res_show["date_pre"]),
+                                label_t2=t("dis_swipe_post_lbl", date=dis_res_show["date_event"]),
+                                height=500,
+                            )
 
-                if st.session_state.get("tab5_sent_to_carto"):
-                    st.success(t("dis_sent_carto_ok"))
+                    # 4. Severity / Area Breakdown Table + Plotly Bar Chart
+                    st.markdown(f"#### {t('dis_breakdown_header')}")
+                    bdf: pd.DataFrame = dis_res_show["breakdown_df"]
+                    col_tbl, col_bar = st.columns([1.05, 1.15], gap="medium")
+                    with col_tbl:
+                        show_tbl = pd.DataFrame(
+                            {
+                                t("dis_col_class"): bdf["class_label"],
+                                t("dis_col_ha"): bdf["area_ha"],
+                                t("dis_col_km2"): bdf["area_km2"],
+                                t("dis_col_pct"): bdf["pct"],
+                            }
+                        )
+                        st.dataframe(show_tbl, width="stretch", hide_index=True)
+                    with col_bar:
+                        fig_bar = go.Figure(
+                            data=[
+                                go.Bar(
+                                    x=bdf["area_ha"],
+                                    y=bdf["class_label"],
+                                    orientation="h",
+                                    marker=dict(color=bdf["hex"].tolist(), line=dict(color="#334155", width=0.8)),
+                                    text=[f"{v:,.1f} ha ({p:.1f}%)" for v, p in zip(bdf["area_ha"], bdf["pct"])],
+                                    textposition="auto",
+                                )
+                            ]
+                        )
+                        fig_bar.update_layout(
+                            title=dict(text=t("dis_chart_title", crs=d_crs_show), font=dict(size=13, color="#0F172A")),
+                            xaxis_title=t("dis_col_ha"),
+                            yaxis=dict(autorange="reversed"),
+                            height=max(240, 56 * len(bdf) + 90),
+                            margin=dict(l=12, r=24, t=42, b=36),
+                            plot_bgcolor="#FFFFFF",
+                            paper_bgcolor="#FFFFFF",
+                            font=dict(color="#0F172A", size=11),
+                        )
+                        st.plotly_chart(make_plotly_touch_safe(fig_bar, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab5_dis_breakdown_bar")
+
+                    # 5. Export GeoTIFF + 1-Click Send to Cartography (Workspace 4)
+                    act_c1, act_c2 = st.columns(2)
+                    with act_c1:
+                        st.download_button(
+                            label=t("dis_btn_dl_tif"),
+                            data=dis_res_show["tif_bytes"],
+                            file_name=dis_res_show["tif_filename"],
+                            mime="image/tiff",
+                            width="stretch",
+                            key="tab5_dl_tif",
+                        )
+                    with act_c2:
+                        if st.button(
+                            t("dis_btn_send_carto"),
+                            type="primary",
+                            width="stretch",
+                            key="tab5_btn_send_carto",
+                        ):
+                            st.session_state["tab4_pending_source_select"] = "tab5_disaster"
+                            st.session_state["tab5_sent_to_carto"] = True
+                            st.session_state["pending_workspace"] = "ws_geo"
+                            st.rerun(scope="app")
+
+                    if st.session_state.get("tab5_sent_to_carto"):
+                        st.success(t("dis_sent_carto_ok"))
+
+        _render_ws2_analysis_tabs()
 
     # =======================================================================
     # WORKSPACE 5: KONVERZACIJSKI AI AGENT ZA DALJINSKO ZAZNAVANJE (GEMINI)
@@ -15343,6 +15444,9 @@ def main() -> None:
             summary_df=summary_df,
             default_scene_idx=int(default_scene_idx),
             lang=lang,
+            center_lat=float(center_lat),
+            center_lon=float(center_lon),
+            fallback_bbox=bbox_4326,
         )
 
     # =======================================================================
