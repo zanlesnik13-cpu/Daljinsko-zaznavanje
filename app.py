@@ -14,6 +14,7 @@ import base64
 import gc
 import html
 import importlib
+import inspect
 import json
 import os
 import re
@@ -55,8 +56,10 @@ _LOCAL_MODULES_ORDER: tuple[str, ...] = (
     "casovne_vrste",
     "relief",
     "nesrece",
-    "ai_pomocnik",
+    "gee_engine",
+    "gnss_ephemerides",
     "gnss_plan",
+    "ai_pomocnik",
     "i18n",
 )
 
@@ -302,7 +305,13 @@ from relief import (
 )
 import gee_engine as _gee_mod
 
-if not (hasattr(_gee_mod, "gee_build_composite_and_tiles") and hasattr(_gee_mod, "gee_compute_spectral_index_map")):
+_gee_needs_reload = not (
+    hasattr(_gee_mod, "gee_build_composite_and_tiles")
+    and hasattr(_gee_mod, "gee_compute_spectral_index_map")
+    and "progress_cb" in inspect.signature(_gee_mod.gee_build_composite_and_tiles).parameters
+    and "progress_cb" in inspect.signature(_gee_mod.gee_compute_spectral_index_map).parameters
+)
+if _gee_needs_reload:
     _gee_mod = importlib.reload(_gee_mod)
 
 from gee_engine import (

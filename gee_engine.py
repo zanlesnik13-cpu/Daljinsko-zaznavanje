@@ -1818,7 +1818,8 @@ def gee_build_composite_and_tiles(
     max_cloud_pct: float = 20.0,
     vis_mode: str = "RGB",
     polygon_geojson: Mapping[str, Any] | None = None,
-    progress_cb: Any = None,
+    progress_cb: Callable[[str], None] | None = None,
+    **_kwargs: Any,
 ) -> dict[str, Any]:
     """Build a seamless cloud-free GEE composite and return a fast native Leaflet XYZ Tile URL."""
     if not is_gee_ready():
@@ -1899,7 +1900,8 @@ def gee_compute_spectral_index_map(
     end_date: Any = None,
     max_cloud_pct: float = 20.0,
     polygon_geojson: Mapping[str, Any] | None = None,
-    progress_cb: Any = None,
+    progress_cb: Callable[[str], None] | None = None,
+    **_kwargs: Any,
 ) -> dict[str, Any]:
     """Compute a server-side spectral index on a cloud-free GEE composite and return XYZ tiles + exact stats."""
     if not is_gee_ready():
