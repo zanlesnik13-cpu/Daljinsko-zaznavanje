@@ -4102,11 +4102,16 @@ def _render_before_after_swipe_html(
 
 def _build_index_histogram(
     index_da: xr.DataArray,
-    stats: dict[str, float | int],
-    index_key: str,
-    date_str: str,
+    stats: dict[str, float | int] | None = None,
+    index_key: str = "",
+    date_str: str = "",
 ) -> go.Figure:
     valid_vals = index_da.values[np.isfinite(index_da.values)]
+    if not isinstance(stats, dict):
+        stats = {
+            "mean": float(np.mean(valid_vals)) if valid_vals.size else float("nan"),
+            "median": float(np.median(valid_vals)) if valid_vals.size else float("nan"),
+        }
     fig = go.Figure()
     fig.add_trace(
         go.Histogram(
@@ -4117,23 +4122,25 @@ def _build_index_histogram(
             name=index_key,
         )
     )
-    if np.isfinite(stats["mean"]):
+    mean_v = float(stats.get("mean", float("nan")))
+    med_v = float(stats.get("median", float("nan")))
+    if np.isfinite(mean_v):
         fig.add_vline(
-            x=float(stats["mean"]),
+            x=mean_v,
             line_width=2,
             line_dash="solid",
             line_color="#0F172A",
-            annotation_text=f"{t('m_mean')}: {stats['mean']:.3f}",
+            annotation_text=f"{t('m_mean')}: {mean_v:.3f}",
             annotation_position="top right",
             annotation_font=dict(size=11, color="#0F172A"),
         )
-    if np.isfinite(stats["median"]):
+    if np.isfinite(med_v):
         fig.add_vline(
-            x=float(stats["median"]),
+            x=med_v,
             line_width=1.8,
             line_dash="dash",
             line_color="#B45309",
-            annotation_text=f"{t('m_median')}: {stats['median']:.3f}",
+            annotation_text=f"{t('m_median')}: {med_v:.3f}",
             annotation_position="top left",
             annotation_font=dict(size=11, color="#B45309"),
         )
@@ -5883,6 +5890,7 @@ def _render_tab2_index_viewer_fragment(
 
     fig_hist = _build_index_histogram(
         index_da=idx_da,
+        stats=st.session_state.get("tab2_stats"),
         index_key=idx_meta["index_key"],
         date_str=idx_meta["date_str"],
     )
