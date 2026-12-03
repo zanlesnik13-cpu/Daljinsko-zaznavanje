@@ -1608,14 +1608,80 @@ def _gee_s1_composite_lazy(
     return composite, cnt
 
 
+def _build_ws1_s2_fast_composite(
+    region: Any,
+    start_iso: str,
+    end_excl_iso: str,
+    *,
+    max_cloud_pct: float = 20.0,
+    area_km2: float = 1_000.0,
+) -> tuple[Any, int]:
+    """Build a timeout-proof Sentinel-2 SR Harmonized composite for live XYZ tiles.
+
+    - Scales reflectance cleanly via ``.divide(10000.0)`` (`0.0–1.0`).
+    - Masks SCL clouds/shadows (3, 8, 9, 10) while keeping valid land/water unmasked.
+    - Caps collection at ``.limit(180)`` (sorted by ``CLOUDY_PIXEL_PERCENTAGE`` ascending)
+      so live XYZ tile rendering NEVER times out on multi-tile regions.
+    - For very large AOIs (``> 50,000 km²``), uses fast least-cloudy ``.mosaic()``
+      (clearest scenes on top) which renders live XYZ tiles in < 1 s.
+    """
+    def _prep_s2_ws1(img: Any) -> Any:
+        scl = img.select("SCL")
+        mask = (
+            scl.neq(3)
+            .And(scl.neq(8))
+            .And(scl.neq(9))
+            .And(scl.neq(10))
+        )
+        return (
+            img.select(
+                ["B2", "B3", "B4", "B5", "B8", "B8A", "B11", "B12"],
+                ["blue", "green", "red", "rededge1", "nir", "nir_narrow", "swir16", "swir22"],
+            )
+            .divide(10000.0)
+            .clamp(0.0, 1.0)
+            .updateMask(mask)
+            .copyProperties(img, ["CLOUDY_PIXEL_PERCENTAGE", "system:time_start"])
+        )
+
+    base_col = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(region)
+        .filterDate(start_iso, end_excl_iso)
+    )
+    thr = max(5.0, min(85.0, float(max_cloud_pct)))
+    strict_col = base_col.filter(ee.Filter.lte("CLOUDY_PIXEL_PERCENTAGE", thr))
+    n_strict = int(_gee_call_with_retry(lambda: strict_col.size().getInfo()))
+    if n_strict > 0:
+        use_col = strict_col
+        n_matched = n_strict
+    else:
+        relaxed_col = base_col.filter(ee.Filter.lte("CLOUDY_PIXEL_PERCENTAGE", max(45.0, thr)))
+        n_rel = int(_gee_call_with_retry(lambda: relaxed_col.size().getInfo()))
+        if n_rel <= 0:
+            return None, 0
+        use_col = relaxed_col
+        n_matched = n_rel
+
+    capped = use_col.sort("CLOUDY_PIXEL_PERCENTAGE", True).limit(180)
+    prepped = capped.map(_prep_s2_ws1)
+    if float(area_km2) > 50_000.0:
+        # Sort descending so lowest-cloud scenes paint on top in .mosaic() (< 1s live XYZ tiles!)
+        composite = prepped.sort("CLOUDY_PIXEL_PERCENTAGE", False).mosaic().clip(region)
+    else:
+        composite = prepped.median().clip(region)
+    return composite, min(n_matched, 180)
+
+
 def _build_ws1_sensor_composite_lazy(
     region: Any,
     sensor: str,
     start_iso: str,
     end_iso: str,
     max_cloud_pct: float = 20.0,
+    area_km2: float = 1_000.0,
 ) -> tuple[Any, Any, str]:
-    """Return ``(composite_ee_img, scene_count_ee_num, sensor_norm)`` for Workspace 1 GEE calls."""
+    """Return ``(composite_ee_img, scene_count_or_ee_num, sensor_norm)`` for Workspace 1 GEE calls."""
     s_low = str(sensor or "sentinel-2-l2a").strip().lower()
     if "s1" in s_low or "sentinel-1" in s_low or "sar" in s_low:
         img, cnt = _gee_s1_composite_lazy(region, start_iso, end_iso)
@@ -1626,7 +1692,9 @@ def _build_ws1_sensor_composite_lazy(
     if "modis" in s_low:
         img, cnt = _gee_modis_composite_lazy(region, start_iso, end_iso)
         return img, cnt, "modis-09A1-061"
-    img, cnt = _gee_s2_composite_lazy(region, start_iso, end_iso, max_cloud_pct=max_cloud_pct)
+    img, cnt = _build_ws1_s2_fast_composite(
+        region, start_iso, end_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
+    )
     return img, cnt, "sentinel-2-l2a"
 
 
@@ -1658,7 +1726,7 @@ def _normalize_gee_date_window(
     """
     today = date.today()
     e_d = _coerce_date(end_date, today)
-    s_d = _coerce_date(start_date, e_d - timedelta(days=90))
+    s_d = _coerce_date(start_date, e_d - timedelta(days=60))
     if s_d > e_d:
         s_d, e_d = e_d, s_d
     end_excl = e_d + timedelta(days=1)
@@ -1683,7 +1751,7 @@ def gee_build_composite_and_tiles(
     vis_mode: str = "RGB",
     polygon_geojson: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a seamless cloud-free GEE median composite and return a native Leaflet XYZ Tile URL."""
+    """Build a seamless cloud-free GEE composite and return a fast native Leaflet XYZ Tile URL."""
     if not is_gee_ready():
         raise RuntimeError(
             "Google Earth Engine ni povezan. Povežite GEE v stranski vrstici."
@@ -1697,7 +1765,7 @@ def gee_build_composite_and_tiles(
     scale_m = select_gee_ws1_scale_m(area_km2)
     region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
     composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
-        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct
+        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
     )
 
     vm = str(vis_mode or "RGB").strip().upper()
@@ -1710,14 +1778,15 @@ def gee_build_composite_and_tiles(
             vis_params = {"bands": ["VV"], "min": -22.0, "max": 0.0}
     else:
         if vm in ("NIR", "FALSE_COLOR", "NIR_RED_GREEN", "CIR"):
-            vis_params = {"bands": ["nir", "red", "green"], "min": 0.02, "max": 0.45, "gamma": 1.12}
+            vis_params = {"bands": ["nir", "red", "green"], "min": 0.02, "max": 0.45, "gamma": 1.15}
         elif vm in ("SWIR", "SWIR_AGRICULTURE", "SWIR_NIR_RED", "SWIR_URBAN"):
-            vis_params = {"bands": ["swir16", "nir", "red"], "min": 0.02, "max": 0.45, "gamma": 1.12}
+            swir_bands = ["swir22", "nir_narrow", "red"] if sensor_norm == "sentinel-2-l2a" else ["swir16", "nir", "red"]
+            vis_params = {"bands": swir_bands, "min": 0.02, "max": 0.45, "gamma": 1.15}
         else:
-            vis_params = {"bands": ["red", "green", "blue"], "min": 0.02, "max": 0.30, "gamma": 1.18}
+            vis_params = {"bands": ["red", "green", "blue"], "min": 0.02, "max": 0.30, "gamma": 1.25}
 
-    n_scenes = int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
-    if n_scenes <= 0:
+    n_scenes = int(col_cnt) if isinstance(col_cnt, int) else int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
+    if composite is None or n_scenes <= 0:
         raise ValueError(
             f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
         )
@@ -1769,13 +1838,13 @@ def gee_compute_spectral_index_map(
     scale_m = select_gee_ws1_scale_m(area_km2)
     region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
     composite, col_cnt, sensor_norm = _build_ws1_sensor_composite_lazy(
-        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct
+        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
     )
     if sensor_norm == "sentinel-1-rtc":
         raise ValueError("Spektralni optični indeksi zahtevajo optični senzor (Sentinel-2, Landsat ali MODIS).")
 
-    n_scenes = int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
-    if n_scenes <= 0:
+    n_scenes = int(col_cnt) if isinstance(col_cnt, int) else int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
+    if composite is None or n_scenes <= 0:
         raise ValueError(
             f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
         )

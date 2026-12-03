@@ -436,8 +436,11 @@ section[data-testid="stSidebar"] h2, section[data-testid="stSidebar"] h3 { color
 /* Buttons: Calm Utility Secondary & Modern Steel-Cobalt Primary */
 .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button { min-height: 2.5rem; font-family: var(--font-sans); font-size: var(--text-body); font-weight: 500; border-radius: 8px; border: 1px solid #CBD5E1; background-color: #F1F5F9; color: #0F172A; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1); }
 .stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover { background-color: #E2E8F0; border-color: #94A3B8; color: #0F172A; }
-.stButton > button[kind="primary"], [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] { background-color: #2563EB !important; border-color: #2563EB !important; color: #FFFFFF !important; font-weight: 600 !important; }
-.stButton > button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover { background-color: #1E40AF !important; border-color: #1E40AF !important; color: #FFFFFF !important; }
+.stButton > button[kind="primary"], [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] { background-color: #E0EEFF !important; border: 1.5px solid #60A5FA !important; color: #1E40AF !important; font-weight: 600 !important; min-height: 2.5rem !important; border-radius: 8px !important; }
+.stButton > button[kind="primary"] p, [data-testid="stBaseButton-primary"] p, [data-testid="stBaseButton-primaryFormSubmit"] p { color: #1E40AF !important; font-weight: 600 !important; }
+.stButton > button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover { background-color: #DBEAFE !important; border-color: #2563EB !important; color: #1E3A8A !important; }
+.stButton > button[kind="primary"]:hover p, [data-testid="stBaseButton-primary"]:hover p, [data-testid="stBaseButton-primaryFormSubmit"]:hover p { color: #1E3A8A !important; }
+.stButton > button[kind="primary"]:active, .stButton > button[kind="primary"]:focus-visible, [data-testid="stBaseButton-primary"]:active, [data-testid="stBaseButton-primary"]:focus-visible { background-color: #BFDBFE !important; border-color: #2563EB !important; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.20) !important; }
 .stDownloadButton > button { background-color: #FFFFFF; color: #1D4ED8; border-color: #CBD5E1; font-weight: 500; }
 .stDownloadButton > button:hover { background-color: #E0EEFF; border-color: #2563EB; color: #1E40AF; }
 /* Subtabs */
@@ -1045,7 +1048,8 @@ YEARLY_SEASON_I18N: dict[str, str] = {
 def _init_session_state() -> None:
     """Inicializira spremenljivke seje."""
     today = date.today()
-    default_start = today - timedelta(days=183)
+    default_start = today - timedelta(days=60)
+    default_ts_start = today - timedelta(days=180)
     defaults: dict[str, Any] = {
         "lang": "sl",
         "active_workspace": "ws_explore",
@@ -1062,7 +1066,9 @@ def _init_session_state() -> None:
         "search_end_date": today,
         "sidebar_start_date": default_start,
         "sidebar_end_date": today,
-        "tab3_start_date": default_start,
+        "ws1_start_date": default_start,
+        "ws1_end_date": today,
+        "tab3_start_date": default_ts_start,
         "tab3_end_date": today,
         "search_max_cloud": 20,
         "sidebar_max_cloud": 20,
@@ -2008,7 +2014,7 @@ def _clamp_dates_for_sensor(sensor_key: str) -> None:
     _ = sensor_key
     today = date.today()
     min_d: date = HISTORICAL_MIN_DATE
-    cur_start: date = st.session_state.get("search_start_date", today - timedelta(days=183))
+    cur_start: date = st.session_state.get("search_start_date", today - timedelta(days=60))
     cur_end: date = st.session_state.get("search_end_date", today)
     if cur_start < min_d:
         cur_start = min_d
@@ -2025,8 +2031,12 @@ def _clamp_dates_for_sensor(sensor_key: str) -> None:
     st.session_state["search_end_date"] = cur_end
     st.session_state["sidebar_start_date"] = cur_start
     st.session_state["sidebar_end_date"] = cur_end
-    st.session_state["tab3_start_date"] = cur_start
-    st.session_state["tab3_end_date"] = cur_end
+    st.session_state["ws1_start_date"] = cur_start
+    st.session_state["ws1_end_date"] = cur_end
+    if "tab3_start_date" not in st.session_state:
+        st.session_state["tab3_start_date"] = today - timedelta(days=180)
+    if "tab3_end_date" not in st.session_state:
+        st.session_state["tab3_end_date"] = cur_end
 
 
 def _sync_sensor_state(source_key: str | None = None, explicit_sensor: str | None = None) -> None:
@@ -4283,11 +4293,13 @@ def _is_gee_engine_active() -> bool:
 
 
 def _get_effective_max_radius_m(sensor: str, resolution_m: float) -> int:
-    """Unlock large AOI radii (up to 250,000 m for all sensors, 1,500,000 m when GEE is active)."""
-    if _is_gee_engine_active() or is_gee_ready():
-        return 1_500_000
-    dyn = int(get_dynamic_aoi_limits(sensor, resolution_m)["max_radius_m"])
-    return max(LARGE_AOI_MIN_RADIUS_CAP_M, dyn)
+    """Cap S2/Landsat/S1 at regional 250,000 m (preventing Europe-wide GEE tile timeouts) while keeping MODIS continental up to 1,500,000 m."""
+    s_norm = str(sensor or SENSOR_S2).strip().lower()
+    if s_norm.startswith("modis"):
+        if _is_gee_engine_active() or is_gee_ready():
+            return 1_500_000
+        return max(LARGE_AOI_MIN_RADIUS_CAP_M, int(get_dynamic_aoi_limits(sensor, resolution_m)["max_radius_m"]))
+    return LARGE_AOI_MIN_RADIUS_CAP_M
 
 
 def should_use_gee_for_ws1(sensor: str, area_km2: float) -> tuple[bool, bool]:
@@ -4349,6 +4361,7 @@ def _render_ws1_gee_tile_map(
         overlay=True,
         control=True,
         opacity=float(max(0.0, min(1.0, opacity))),
+        max_zoom=18,
     ).add_to(fmap)
     if aoi_polygon_4326 is not None:
         folium.GeoJson(
@@ -11708,18 +11721,22 @@ def main() -> None:
 
             # Kompaktna vrstica datumov in oblačnosti neposredno v zgornjem iskalnem oknu
             _ws1_today = date.today()
-            _clamp_session_date(
-                "ws1_start_date",
-                st.session_state.get("search_start_date", start_date),
-                HISTORICAL_MIN_DATE,
-                _ws1_today,
-            )
-            _clamp_session_date(
-                "ws1_end_date",
-                st.session_state.get("search_end_date", end_date),
-                HISTORICAL_MIN_DATE,
-                _ws1_today,
-            )
+            if "ws1_start_date" not in st.session_state:
+                st.session_state["ws1_start_date"] = _clamp_date(
+                    st.session_state.get("search_start_date", _ws1_today - timedelta(days=60)),
+                    HISTORICAL_MIN_DATE,
+                    _ws1_today,
+                )
+            else:
+                _clamp_session_date("ws1_start_date", _ws1_today - timedelta(days=60), HISTORICAL_MIN_DATE, _ws1_today)
+            if "ws1_end_date" not in st.session_state:
+                st.session_state["ws1_end_date"] = _clamp_date(
+                    st.session_state.get("search_end_date", _ws1_today),
+                    HISTORICAL_MIN_DATE,
+                    _ws1_today,
+                )
+            else:
+                _clamp_session_date("ws1_end_date", _ws1_today, HISTORICAL_MIN_DATE, _ws1_today)
             if "ws1_max_cloud" not in st.session_state:
                 st.session_state["ws1_max_cloud"] = int(st.session_state.get("search_max_cloud", max_cloud_cover))
             else:
@@ -11771,21 +11788,17 @@ def main() -> None:
                     )
                 )
 
-            # 1-klik gumb za iskanje posnetkov (ali takojšen GEE mozaik za velika območja)
-            _ws1_btn_lbl = (
-                t("ws1_gee_btn_composite", lang=lang, vis="VV" if sensor == SENSOR_S1 else "RGB")
-                if ws1_use_gee_auto
-                else t("btn_search")
-            )
-            search_clicked = st.button(
-                _ws1_btn_lbl,
-                type="primary",
-                width="stretch",
-                disabled=(not can_search) or ws1_needs_gee_prompt,
-                key="ws1_search_btn",
-            )
-            if search_clicked:
-                _run_ws1_scene_search()
+            # 1-klik gumb za iskanje posnetkov (v GEE načinu je enoten gumb neposredno v spodnjem zavihku)
+            if not ws1_use_gee_auto:
+                search_clicked = st.button(
+                    t("btn_search"),
+                    type="primary",
+                    width="stretch",
+                    disabled=(not can_search) or ws1_needs_gee_prompt,
+                    key="ws1_search_btn",
+                )
+                if search_clicked:
+                    _run_ws1_scene_search()
 
         ws1_scene_tab, ws2_idx_tab, ws2_comp_tab, ws2_rel_tab = st.tabs(
             [
