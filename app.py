@@ -7268,16 +7268,32 @@ def _build_gnss_open_sky_folium_map(
     wc_uri = (
         (os_inf.get("worldcover_overlay_uri") if isinstance(os_inf, dict) else None)
         or gnss_res.get("worldcover_overlay_uri")
+        or s2_inf.get("worldcover_overlay_uri")
+    )
+    wc_bnds = (
+        (os_inf.get("worldcover_bounds_4326") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("worldcover_bounds_4326")
+        or s2_inf.get("worldcover_bounds_4326")
+        or s2_rgb_bnds
+        or open_sky_bnds
     )
     ndvi_uri = (
         (os_inf.get("ndvi_overlay_uri") if isinstance(os_inf, dict) else None)
         or gnss_res.get("ndvi_overlay_uri")
+        or s2_inf.get("ndvi_overlay_uri")
+    )
+    ndvi_bnds = (
+        (os_inf.get("ndvi_bounds_4326") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("ndvi_bounds_4326")
+        or s2_inf.get("ndvi_bounds_4326")
+        or s2_rgb_bnds
+        or open_sky_bnds
     )
 
     has_s2_rgb = bool(s2_rgb_uri and s2_rgb_bnds)
     has_dem = bool(dem_uri and dem_bnds)
-    has_wc = bool(wc_uri and open_sky_bnds)
-    has_ndvi = bool(ndvi_uri and open_sky_bnds)
+    has_wc = bool(wc_uri and wc_bnds)
+    has_ndvi = bool(ndvi_uri and ndvi_bnds)
 
     sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
     scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
@@ -7286,7 +7302,7 @@ def _build_gnss_open_sky_folium_map(
 
     m_sky = folium.Map(
         location=[sta_lat, sta_lon],
-        zoom_start=15 if eff_extra in ("s2_rgb", "dem") else 16,
+        zoom_start=15 if eff_extra in ("s2_rgb", "dem", "worldcover", "ndvi") else 16,
         tiles=None,
         control_scale=True,
         scrollWheelZoom=True,
@@ -7306,7 +7322,7 @@ def _build_gnss_open_sky_folium_map(
         show=False,
     ).add_to(m_sky)
 
-    # Render selectable thematic context layers BELOW the ±350 m Open-Sky overlay (zindex=200 < 300)
+    # Render selectable ±1.4 km thematic context layers BELOW the ±350 m Open-Sky overlay (zindex=200..215 < 300)
     if has_s2_rgb:
         folium.raster_layers.ImageOverlay(
             image=s2_rgb_uri,
@@ -7328,7 +7344,7 @@ def _build_gnss_open_sky_folium_map(
     if has_wc:
         folium.raster_layers.ImageOverlay(
             image=wc_uri,
-            bounds=open_sky_bnds,
+            bounds=wc_bnds,
             opacity=thematic_op,
             zindex=210,
             show=(eff_extra == "worldcover"),
@@ -7337,7 +7353,7 @@ def _build_gnss_open_sky_folium_map(
     if has_ndvi:
         folium.raster_layers.ImageOverlay(
             image=ndvi_uri,
-            bounds=open_sky_bnds,
+            bounds=ndvi_bnds,
             opacity=thematic_op,
             zindex=215,
             show=(eff_extra == "ndvi"),
@@ -7483,16 +7499,32 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
     wc_uri = (
         (os_inf.get("worldcover_overlay_uri") if isinstance(os_inf, dict) else None)
         or gnss_res.get("worldcover_overlay_uri")
+        or s2_inf.get("worldcover_overlay_uri")
+    )
+    wc_bnds = (
+        (os_inf.get("worldcover_bounds_4326") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("worldcover_bounds_4326")
+        or s2_inf.get("worldcover_bounds_4326")
+        or s2_rgb_bnds
+        or open_sky_bnds
     )
     ndvi_uri = (
         (os_inf.get("ndvi_overlay_uri") if isinstance(os_inf, dict) else None)
         or gnss_res.get("ndvi_overlay_uri")
+        or s2_inf.get("ndvi_overlay_uri")
+    )
+    ndvi_bnds = (
+        (os_inf.get("ndvi_bounds_4326") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("ndvi_bounds_4326")
+        or s2_inf.get("ndvi_bounds_4326")
+        or s2_rgb_bnds
+        or open_sky_bnds
     )
 
     has_s2_rgb = bool(s2_rgb_uri and s2_rgb_bnds)
     has_dem = bool(dem_uri and dem_bnds)
-    has_wc = bool(wc_uri and open_sky_bnds)
-    has_ndvi = bool(ndvi_uri and open_sky_bnds)
+    has_wc = bool(wc_uri and wc_bnds)
+    has_ndvi = bool(ndvi_uri and ndvi_bnds)
 
     sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
     scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
@@ -9166,15 +9198,25 @@ def _render_ai_chat_analysis_fragment(
     )
 
     # 1. Compact Geodetic Plan Pills (cartographic teal & slate, zero purple)
+    _place_chip_txt = (
+        f'{ai_res_show.get("resolved_place", pl["place_name"])}'
+        if ai_kind_show == "gnss_plan"
+        else f'{ai_res_show.get("resolved_place", pl["place_name"])} ({pl["radius_m"]} m)'
+    )
+    _eng_chip_html = (
+        ""
+        if ai_kind_show == "gnss_plan"
+        else f'<span style="background:#FFFFFF;color:#475569;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:11.5px;">{eng_lbl}</span>'
+    )
     plan_pills_html = (
         f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px 0;">'
         f"{gee_pill_html}"
         f"{fusion_pill_html}"
-        f'<span style="background:#F0FDFA;color:#0F766E;border:1px solid #99F6E4;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">📍 {t("ai_plan_place")}: {ai_res_show.get("resolved_place", pl["place_name"])} ({pl["radius_m"]} m)</span>'
+        f'<span style="background:#F0FDFA;color:#0F766E;border:1px solid #99F6E4;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">📍 {t("ai_plan_place")}: {_place_chip_txt}</span>'
         f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">🛰️ {t("ai_plan_sensor")}: {ai_sensor_short}</span>'
         f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">📅 {t("ai_plan_period")}: {period_txt}</span>'
         f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">📐 {t("ai_plan_crs")}: {ai_crs_show} · {_actual_res_m} m</span>'
-        f'<span style="background:#FFFFFF;color:#475569;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:11.5px;">{eng_lbl}</span>'
+        f"{_eng_chip_html}"
         f'</div>'
     )
     st.markdown(plan_pills_html, unsafe_allow_html=True)
@@ -9726,15 +9768,16 @@ def _render_ai_chat_analysis_fragment(
         )
         svf_val = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
 
-        # Responsive single-row 5-card KPI strip (desktop & landscape tablet)
+        # Responsive single-row 5-card KPI strip (desktop & tablet; 2-col only on narrow phones < 520px)
         _k_card_st = (
-            "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:7px 9px;"
+            "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:8px 10px;"
             "display:flex;flex-direction:column;gap:2px;min-width:0;"
         )
         _k_lbl_st = "font-size:10.5px;font-weight:600;color:#64748B;text-transform:uppercase;letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
-        _k_val_st = "font-size:14.5px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;white-space:nowrap;"
+        _k_val_st = "font-size:14.5px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
         st.markdown(
-            f'<div class="dz-kpi-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px;margin:6px 0 10px 0;">'
+            f'<style>@media (max-width:520px){{.dz-gnss-kpi-5{{grid-template-columns:repeat(2,minmax(0,1fr))!important;}}}}</style>'
+            f'<div class="dz-kpi-grid dz-gnss-kpi-5" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:6px 0 10px 0;">'
             f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">{"Vidni sateliti" if lang == "sl" else "Visible Sats"}</div>'
             f'<div class="dz-kpi-val" style="{_k_val_st}">{float(g_sum.get("avg_vis_real", 0.0)):.1f} / {float(g_sum.get("avg_vis_open", 0.0)):.1f}</div></div>'
             f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">Min / Povp. PDOP</div>'
@@ -9788,8 +9831,10 @@ def _render_ai_chat_analysis_fragment(
                 )
                 st.plotly_chart(make_plotly_touch_safe(fig_g, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"ai_chat_gnss_plotly_{result_id}")
 
-        # Action buttons: Transfer directly to Workspace 5 & Download Field Plan (.txt)
-        act_c1, act_c2 = st.columns(2)
+        # Action buttons: Transfer to Workspace 4 + Download Field Plan (.txt) + Download Mission Plan (.csv)
+        csv_dl = ai_res_show.get("csv_bytes") or g_res.get("csv_bytes")
+        csv_fn = str(ai_res_show.get("csv_filename") or g_res.get("csv_filename") or f"GNSS_Plan_{g_res.get('plan_date', 'plan')}.csv")
+        act_c1, act_c2, act_c3 = st.columns(3)
         with act_c1:
             if st.button(
                 t("ai_gnss_open_ws5_btn"),
@@ -9831,6 +9876,16 @@ def _render_ai_chat_analysis_fragment(
                     type="primary",
                     width="stretch",
                     key=f"ai_gnss_dl_txt_{result_id}",
+                )
+        with act_c3:
+            if csv_dl:
+                st.download_button(
+                    label="💾 Prenesi GNSS načrt izmere (.csv)" if lang == "sl" else "💾 Download GNSS Mission Plan (.csv)",
+                    data=csv_dl,
+                    file_name=csv_fn,
+                    mime="text/csv",
+                    width="stretch",
+                    key=f"ai_chat_dl_csv_{result_id}",
                 )
 
     elif ai_kind_show == "gnss_ephemeris_download":
@@ -10626,17 +10681,9 @@ def _render_ai_chat_analysis_fragment(
         else:
             _draw_ts_plotly_and_table()
 
-    # 3. Export & Cartography Handoff Bar (CSV is already inside Tab 5 for time_series -> zero duplicate CSV buttons!)
+    # 3. Export & Cartography Handoff Bar (GNSS buttons are in the 3-column footer above; CSV is inside Tab 5 for time_series)
     if ai_kind_show == "gnss_plan":
-        if ai_res_show.get("csv_bytes"):
-            st.download_button(
-                label="💾 Prenesi GNSS načrt izmere (.csv)" if lang == "sl" else "💾 Download GNSS Mission Plan (.csv)",
-                data=ai_res_show["csv_bytes"],
-                file_name=ai_res_show["csv_filename"],
-                mime="text/csv",
-                width="stretch",
-                key=f"ai_chat_dl_csv_{result_id}",
-            )
+        pass
     elif ai_kind_show in ("time_series", "time_series_and_comparison"):
         if ai_res_show.get("tif_bytes"):
             _crs_btn_lbl = format_crs_label(ai_crs_show, short=True)

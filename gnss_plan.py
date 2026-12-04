@@ -1228,6 +1228,11 @@ def fetch_sentinel2_obstacle_mask(
         "rgb_u8": None,
         "s2_rgb_overlay_uri": None,
         "s2_rgb_bounds_4326": None,
+        "worldcover_overlay_uri": None,
+        "worldcover_bounds_4326": None,
+        "ndvi_overlay_uri": None,
+        "ndvi_bounds_4326": None,
+        "context_bounds_4326": None,
         "open_sky_bounds_4326": None,
         "overlay_bounds_4326": None,
         "obs_cls": None,
@@ -1290,6 +1295,7 @@ def fetch_sentinel2_obstacle_mask(
             else ["B04", "B03", "B02", "B08", "B11", "SCL"]
         )
         rgb_band_names = ("red", "green", "blue") if is_landsat else ("B04", "B03", "B02")
+        nir_band_name = "nir08" if is_landsat else "B08"
         green_band_name = "green" if is_landsat else "B03"
         swir1_band_name = "swir16" if is_landsat else "B11"
         load_res = 30 if is_landsat else 10
@@ -1312,7 +1318,8 @@ def fetch_sentinel2_obstacle_mask(
             rgb_u8_out = np.stack(ch_list, axis=-1)
             rgba_rgb = np.dstack([rgb_u8_out, np.where(valid_rgb, 255, 0).astype(np.uint8)])
             rgba_north = rgba_rgb[::-1, :, :] if (y_r.size > 1 and y_r[0] < y_r[-1]) else rgba_rgb
-            uri_out = _rgba_to_png_data_uri(rgba_north)
+            rgba_compact = _downsample_grid_max(rgba_north, max_dim=260)
+            uri_out = _rgba_to_png_data_uri(rgba_compact)
             min_x, max_x = float(np.min(x_r)), float(np.max(x_r))
             min_y, max_y = float(np.min(y_r)), float(np.max(y_r))
             sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
@@ -1347,10 +1354,77 @@ def fetch_sentinel2_obstacle_mask(
                 green_np = np.asarray(ds_m[green_band_name].values, dtype=np.float32) if green_band_name in ds_m else None
                 swir1_np = np.asarray(ds_m[swir1_band_name].values, dtype=np.float32) if swir1_band_name in ds_m else None
 
-                # Primary 10 m land cover from ESA WorldCover (graceful fallback to spectral darkness + NDVI)
-                wc_np = fetch_esa_worldcover_grid(
-                    bbox_4326, x_vals, y_vals, target_epsg=target_epsg, timeout_s=10.0
-                )
+                # Inner ±350 m bounds + preview RGB
+                rgb_u8, rgb_overlay_uri, inner_bounds_4326 = _render_rgb_uri(ds, x_vals, y_vals)
+                s2_rgb_bounds_4326 = inner_bounds_4326
+                wide_wc_uri: str | None = None
+                wide_wc_bounds_4326: list[list[float]] | None = None
+                wide_ndvi_uri: str | None = None
+                wide_ndvi_bounds_4326: list[list[float]] | None = None
+                wc_np: np.ndarray | None = None
+
+                # Unified ±1400 m context layers: Sentinel-2 RGB + NDVI + ESA WorldCover 10 m
+                try:
+                    ds_wide = load_scene(
+                        sensor=chosen_sensor,
+                        item=best_group,
+                        bbox_4326=wide_bbox_4326,
+                        bands=list(rgb_band_names) + [nir_band_name],
+                        target_epsg=target_epsg,
+                        resolution=load_res,
+                    )
+                    wx = np.asarray(ds_wide[rgb_band_names[0]].coords["x"].values, dtype=np.float64)
+                    wy = np.asarray(ds_wide[rgb_band_names[0]].coords["y"].values, dtype=np.float64)
+                    _, wide_uri, wide_bnds = _render_rgb_uri(ds_wide, wx, wy)
+                    if wide_uri and wide_bnds:
+                        rgb_overlay_uri = wide_uri
+                        s2_rgb_bounds_4326 = wide_bnds
+
+                    # Wide ±1400 m NDVI directly from B04/red & B08/nir08 of the same scene
+                    try:
+                        red_w = np.asarray(ds_wide[rgb_band_names[0]].values, dtype=np.float32)
+                        nir_w = np.asarray(ds_wide[nir_band_name].values, dtype=np.float32)
+                        denom_w = nir_w + red_w
+                        valid_w = np.isfinite(red_w) & np.isfinite(nir_w) & (np.abs(denom_w) > 1e-6)
+                        ndvi_w = np.where(valid_w, (nir_w - red_w) / np.where(valid_w, denom_w, 1.0), np.nan).astype(np.float32)
+                        wide_ndvi_uri = _build_ndvi_overlay_png(ndvi_w, y_coords=wy)
+                        if wide_ndvi_uri and wide_bnds:
+                            wide_ndvi_bounds_4326 = wide_bnds
+                    except Exception as ndvi_w_exc:
+                        logger.warning("Wider ±1400 m NDVI overlay build failed: %s", ndvi_w_exc)
+
+                    # Single ±1400 m ESA WorldCover 10 m read -> wide overlay + inner ±350 m sub-window
+                    try:
+                        wc_wide = fetch_esa_worldcover_grid(
+                            wide_bbox_4326, wx, wy, target_epsg=target_epsg, timeout_s=10.0
+                        )
+                        if wc_wide is not None:
+                            wide_wc_uri = _build_worldcover_overlay_png(wc_wide, y_coords=wy)
+                            if wide_wc_uri and wide_bnds:
+                                wide_wc_bounds_4326 = wide_bnds
+                            ix_idx = np.argmin(np.abs(wx[:, None] - x_vals[None, :]), axis=0)
+                            iy_idx = np.argmin(np.abs(wy[:, None] - y_vals[None, :]), axis=0)
+                            wc_np = wc_wide[np.ix_(iy_idx, ix_idx)].copy()
+                    except Exception as wc_w_exc:
+                        logger.warning("Wider ±1400 m WorldCover read failed: %s", wc_w_exc)
+
+                    del ds_wide
+                except Exception as wide_exc:
+                    logger.warning("Wider ±1400 m context load fell back to inner bbox: %s", wide_exc)
+
+                # Fallback to inner ±350 m WorldCover read only if wide read did not yield wc_np
+                if wc_np is None:
+                    wc_np = fetch_esa_worldcover_grid(
+                        bbox_4326, x_vals, y_vals, target_epsg=target_epsg, timeout_s=10.0
+                    )
+                    if wc_np is not None and wide_wc_uri is None:
+                        wide_wc_uri = _build_worldcover_overlay_png(wc_np, y_coords=y_vals)
+                        wide_wc_bounds_4326 = inner_bounds_4326
+
+                if wide_ndvi_uri is None:
+                    wide_ndvi_uri = _build_ndvi_overlay_png(ndvi_np, y_coords=y_vals)
+                    wide_ndvi_bounds_4326 = inner_bounds_4326
+
                 _, _, lc_source = classify_surface_obstruction_heights(
                     ndvi_np,
                     ndbi_np,
@@ -1377,30 +1451,6 @@ def fetch_sentinel2_obstacle_mask(
                     max_dist_m=float(radius_m),
                 )
 
-                # Inner ±350 m bounds + preview RGB
-                rgb_u8, rgb_overlay_uri, inner_bounds_4326 = _render_rgb_uri(ds, x_vals, y_vals)
-                s2_rgb_bounds_4326 = inner_bounds_4326
-
-                # Wider ±1400 m Sentinel-2 / Landsat RGB context overlay (~280x280 px at 10 m)
-                try:
-                    ds_wide = load_scene(
-                        sensor=chosen_sensor,
-                        item=best_group,
-                        bbox_4326=wide_bbox_4326,
-                        bands=list(rgb_band_names),
-                        target_epsg=target_epsg,
-                        resolution=load_res,
-                    )
-                    wx = np.asarray(ds_wide[rgb_band_names[0]].coords["x"].values, dtype=np.float64)
-                    wy = np.asarray(ds_wide[rgb_band_names[0]].coords["y"].values, dtype=np.float64)
-                    _, wide_uri, wide_bnds = _render_rgb_uri(ds_wide, wx, wy)
-                    if wide_uri and wide_bnds:
-                        rgb_overlay_uri = wide_uri
-                        s2_rgb_bounds_4326 = wide_bnds
-                    del ds_wide
-                except Exception as wide_exc:
-                    logger.warning("Wider ±1400 m RGB context load fell back to inner bbox: %s", wide_exc)
-
                 del ds, ds_m, ndvi_da, ndbi_da
                 gc.collect()
 
@@ -1413,6 +1463,11 @@ def fetch_sentinel2_obstacle_mask(
                     "rgb_u8": rgb_u8,
                     "s2_rgb_overlay_uri": rgb_overlay_uri,
                     "s2_rgb_bounds_4326": s2_rgb_bounds_4326,
+                    "worldcover_overlay_uri": wide_wc_uri,
+                    "worldcover_bounds_4326": wide_wc_bounds_4326,
+                    "ndvi_overlay_uri": wide_ndvi_uri,
+                    "ndvi_bounds_4326": wide_ndvi_bounds_4326,
+                    "context_bounds_4326": s2_rgb_bounds_4326,
                     "open_sky_bounds_4326": inner_bounds_4326,
                     "overlay_bounds_4326": inner_bounds_4326,
                     "obs_cls": obs_cls,
@@ -1843,6 +1898,10 @@ def run_gnss_mission_plan(
                 rgb_u8=s2_info.get("rgb_u8"),
                 s2_rgb_overlay_uri=s2_info.get("s2_rgb_overlay_uri"),
                 s2_rgb_bounds_4326=s2_info.get("s2_rgb_bounds_4326"),
+                worldcover_overlay_uri=s2_info.get("worldcover_overlay_uri"),
+                worldcover_bounds_4326=s2_info.get("worldcover_bounds_4326"),
+                ndvi_overlay_uri=s2_info.get("ndvi_overlay_uri"),
+                ndvi_bounds_4326=s2_info.get("ndvi_bounds_4326"),
                 station_svf_override=svf_pct,
             )
         except Exception:
@@ -2123,8 +2182,19 @@ def run_gnss_mission_plan(
         "dem_bounds_4326": dem_ov_info.get("dem_bounds_4326"),
         "dem_min_m": dem_ov_info.get("dem_min_m"),
         "dem_max_m": dem_ov_info.get("dem_max_m"),
-        "worldcover_overlay_uri": open_sky_info.get("worldcover_overlay_uri") if isinstance(open_sky_info, dict) else None,
-        "ndvi_overlay_uri": open_sky_info.get("ndvi_overlay_uri") if isinstance(open_sky_info, dict) else None,
+        "s2_rgb_overlay_uri": open_sky_info.get("s2_rgb_overlay_uri") if isinstance(open_sky_info, dict) else s2_info.get("s2_rgb_overlay_uri"),
+        "s2_rgb_bounds_4326": open_sky_info.get("s2_rgb_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("s2_rgb_bounds_4326"),
+        "worldcover_overlay_uri": open_sky_info.get("worldcover_overlay_uri") if isinstance(open_sky_info, dict) else s2_info.get("worldcover_overlay_uri"),
+        "worldcover_bounds_4326": open_sky_info.get("worldcover_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("worldcover_bounds_4326"),
+        "ndvi_overlay_uri": open_sky_info.get("ndvi_overlay_uri") if isinstance(open_sky_info, dict) else s2_info.get("ndvi_overlay_uri"),
+        "ndvi_bounds_4326": open_sky_info.get("ndvi_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("ndvi_bounds_4326"),
+        "context_bounds_4326": (
+            (open_sky_info.get("context_bounds_4326") if isinstance(open_sky_info, dict) else None)
+            or s2_info.get("context_bounds_4326")
+            or s2_info.get("s2_rgb_bounds_4326")
+            or dem_ov_info.get("dem_bounds_4326")
+        ),
+        "open_sky_bounds_4326": open_sky_info.get("open_sky_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("open_sky_bounds_4326"),
         "suggested_open_point": open_sky_info.get("nearest_open_point") if isinstance(open_sky_info, dict) else None,
         "s2_info": s2_info,
         "open_sky_info": open_sky_info,
@@ -2191,6 +2261,10 @@ def compute_open_sky_suitability_grid(
     rgb_u8: np.ndarray | None = None,
     s2_rgb_overlay_uri: str | None = None,
     s2_rgb_bounds_4326: list[list[float]] | None = None,
+    worldcover_overlay_uri: str | None = None,
+    worldcover_bounds_4326: list[list[float]] | None = None,
+    ndvi_overlay_uri: str | None = None,
+    ndvi_bounds_4326: list[list[float]] | None = None,
     station_svf_override: float | None = None,
 ) -> dict[str, Any]:
     """Fuse terrain horizon + 10 m ESA WorldCover / Sentinel-2 obstacle heights into an Open-Sky GNSS Suitability grid.
@@ -2337,8 +2411,8 @@ def compute_open_sky_suitability_grid(
 
     open_sky_uri = _rgba_to_png_data_uri(rgba_out)
     final_s2_rgb_uri = s2_rgb_overlay_uri or (_rgba_to_png_data_uri(rgb_out) if rgb_out is not None else None)
-    worldcover_uri = _build_worldcover_overlay_png(worldcover_arr, y_coords=yv)
-    ndvi_uri = _build_ndvi_overlay_png(ndvi, y_coords=yv)
+    final_worldcover_uri = worldcover_overlay_uri or _build_worldcover_overlay_png(worldcover_arr, y_coords=yv)
+    final_ndvi_uri = ndvi_overlay_uri or _build_ndvi_overlay_png(ndvi, y_coords=yv)
 
     min_x, max_x = float(np.min(xv)), float(np.max(xv))
     min_y, max_y = float(np.min(yv)), float(np.max(yv))
@@ -2346,6 +2420,8 @@ def compute_open_sky_suitability_grid(
     ne_lon, ne_lat = transform_coords(max_x, max_y, target_epsg, EPSG_WGS84)
     open_sky_bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
     final_s2_rgb_bounds = s2_rgb_bounds_4326 or open_sky_bounds_4326
+    final_wc_bounds = worldcover_bounds_4326 or (final_s2_rgb_bounds if worldcover_overlay_uri else open_sky_bounds_4326)
+    final_ndvi_bounds = ndvi_bounds_4326 or (final_s2_rgb_bounds if ndvi_overlay_uri else open_sky_bounds_4326)
 
     n_valid = max(1, int(np.count_nonzero(suit_cls > 0)))
     return {
@@ -2361,10 +2437,13 @@ def compute_open_sky_suitability_grid(
         "nearest_open_point": nearest_open,
         "open_sky_overlay_uri": open_sky_uri,
         "s2_rgb_overlay_uri": final_s2_rgb_uri,
-        "worldcover_overlay_uri": worldcover_uri,
-        "ndvi_overlay_uri": ndvi_uri,
+        "worldcover_overlay_uri": final_worldcover_uri,
+        "ndvi_overlay_uri": final_ndvi_uri,
         "open_sky_bounds_4326": open_sky_bounds_4326,
         "s2_rgb_bounds_4326": final_s2_rgb_bounds,
+        "worldcover_bounds_4326": final_wc_bounds,
+        "ndvi_bounds_4326": final_ndvi_bounds,
+        "context_bounds_4326": final_s2_rgb_bounds,
         "overlay_bounds_4326": open_sky_bounds_4326,
     }
 
