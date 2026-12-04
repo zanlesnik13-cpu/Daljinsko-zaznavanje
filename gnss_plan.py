@@ -941,16 +941,181 @@ def fetch_esa_worldcover_grid(
         return None
 
 
-def fetch_copernicus_dem_mask(
+def _downsample_grid_max(arr: np.ndarray, max_dim: int = 260) -> np.ndarray:
+    """Stride-downsample a 2D/3D raster cleanly so PNG overlays stay compact (< 80 KB)."""
+    h, w = arr.shape[:2]
+    step = max(1, int(math.ceil(max(h, w) / float(max_dim))))
+    return arr[::step, ::step] if step > 1 else arr
+
+
+def _build_dem_relief_overlay_png(
+    dem_arr: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    station_e: float,
+    station_n: float,
+    target_epsg: str,
+    *,
+    crop_radius_m: float = 1400.0,
+) -> tuple[str | None, list[list[float]] | None, float | None, float | None]:
+    """Build a crisp hypsometric terrain + hillshade PNG data URI from an already-loaded DEM array."""
+    try:
+        from matplotlib import colormaps as _mpl_cmaps
+
+        vals = np.asarray(dem_arr, dtype=np.float32)
+        xv = np.asarray(x_coords, dtype=np.float64)
+        yv = np.asarray(y_coords, dtype=np.float64)
+        if vals.ndim != 2 or vals.size < 4 or xv.size < 2 or yv.size < 2:
+            return None, None, None, None
+
+        x_mask = (xv >= float(station_e) - crop_radius_m) & (xv <= float(station_e) + crop_radius_m)
+        y_mask = (yv >= float(station_n) - crop_radius_m) & (yv <= float(station_n) + crop_radius_m)
+        if np.count_nonzero(x_mask) >= 4 and np.count_nonzero(y_mask) >= 4:
+            vals = vals[np.ix_(y_mask, x_mask)]
+            xv = xv[x_mask]
+            yv = yv[y_mask]
+
+        # Ensure north-up orientation before hillshade & encoding
+        if yv.size > 1 and yv[0] < yv[-1]:
+            vals = vals[::-1, :]
+            yv = yv[::-1]
+
+        vals_ds = _downsample_grid_max(vals, max_dim=260)
+        valid = np.isfinite(vals_ds)
+        if not np.any(valid):
+            return None, None, None, None
+
+        fin = vals_ds[valid]
+        dem_min = float(np.nanmin(fin))
+        dem_max = float(np.nanmax(fin))
+        p2 = float(np.nanpercentile(fin, 2))
+        p98 = float(np.nanpercentile(fin, 98))
+        span = max(p98 - p2, 10.0)
+        norm = np.clip((vals_ds - p2) / span, 0.0, 1.0)
+        norm_clean = np.where(valid, norm, 0.0)
+
+        # Hypsometric terrain ramp blended with NW (315 deg, 45 deg alt) hillshade
+        cmap = _mpl_cmaps.get_cmap("terrain")
+        rgb = (cmap(norm_clean)[..., :3]).astype(np.float32)
+
+        dx = abs(float(xv[-1] - xv[0])) / max(1, vals_ds.shape[1] - 1)
+        dy = abs(float(yv[-1] - yv[0])) / max(1, vals_ds.shape[0] - 1)
+        filled = np.where(valid, vals_ds, float(np.nanmedian(fin)))
+        gz_y, gz_x = np.gradient(filled, max(dy, 1.0), max(dx, 1.0))
+        slope = np.arctan(np.hypot(gz_x, gz_y) * 1.4)
+        aspect = np.arctan2(-gz_x, gz_y)
+        az_rad = math.radians(315.0)
+        alt_rad = math.radians(45.0)
+        hs = (
+            math.sin(alt_rad) * np.cos(slope)
+            + math.cos(alt_rad) * np.sin(slope) * np.cos(az_rad - aspect)
+        )
+        hs = np.clip(hs, 0.0, 1.0)
+        shade_factor = (0.58 + 0.55 * hs)[..., None]
+        rgb_shaded = np.clip(rgb * shade_factor, 0.0, 1.0)
+
+        rgba = np.zeros((*vals_ds.shape, 4), dtype=np.uint8)
+        rgba[..., :3] = (rgb_shaded * 255.0).astype(np.uint8)
+        rgba[..., 3] = np.where(valid, 235, 0).astype(np.uint8)
+
+        sw_lon, sw_lat = transform_coords(float(np.min(xv)), float(np.min(yv)), target_epsg, EPSG_WGS84)
+        ne_lon, ne_lat = transform_coords(float(np.max(xv)), float(np.max(yv)), target_epsg, EPSG_WGS84)
+        bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]
+        return _rgba_to_png_data_uri(rgba), bounds_4326, round(dem_min, 1), round(dem_max, 1)
+    except Exception:
+        return None, None, None, None
+
+
+def _build_worldcover_overlay_png(
+    worldcover_arr: np.ndarray | None,
+    y_coords: np.ndarray | None = None,
+) -> str | None:
+    """Build a crisp official ESA WorldCover 10 m RGBA PNG data URI (compact <= 260 px)."""
+    if worldcover_arr is None:
+        return None
+    try:
+        wc = np.asarray(worldcover_arr)
+        if wc.ndim != 2 or wc.size < 4 or not np.any(wc > 0):
+            return None
+        if y_coords is not None:
+            yv = np.asarray(y_coords, dtype=np.float64)
+            if yv.size > 1 and yv[0] < yv[-1]:
+                wc = wc[::-1, :]
+        wc_ds = _downsample_grid_max(wc, max_dim=260)
+        rgba = np.zeros((*wc_ds.shape, 4), dtype=np.uint8)
+        # Official ESA WorldCover 10 m color palette
+        wc_palette = {
+            10: (0, 100, 0, 225),       # Tree cover (#006400)
+            20: (255, 187, 34, 220),    # Shrubland (#FFBB22)
+            30: (255, 255, 76, 210),    # Grassland (#FFFF4C)
+            40: (240, 150, 255, 210),   # Cropland (#F096FF)
+            50: (250, 0, 0, 230),       # Built-up (#FA0000)
+            60: (180, 180, 180, 210),   # Bare / sparse (#B4B4B4)
+            70: (240, 240, 240, 220),   # Snow & ice (#F0F0F0)
+            80: (0, 100, 200, 225),     # Water (#0064C8)
+            90: (0, 150, 160, 220),     # Herbaceous wetland (#0096A0)
+            95: (0, 207, 117, 220),     # Mangroves (#00CF75)
+            100: (250, 230, 160, 210),  # Moss & lichen (#FAE6A0)
+        }
+        for code, color in wc_palette.items():
+            rgba[wc_ds == code] = color
+        if not np.any(rgba[..., 3] > 0):
+            return None
+        return _rgba_to_png_data_uri(rgba)
+    except Exception:
+        return None
+
+
+def _build_ndvi_overlay_png(
+    ndvi_arr: np.ndarray | None,
+    y_coords: np.ndarray | None = None,
+) -> str | None:
+    """Build a crisp Sentinel-2 NDVI (RdYlGn, -0.2 .. 0.9) RGBA PNG data URI (compact <= 260 px)."""
+    if ndvi_arr is None:
+        return None
+    try:
+        from matplotlib import colormaps as _mpl_cmaps
+
+        ndvi = np.asarray(ndvi_arr, dtype=np.float32)
+        if ndvi.ndim != 2 or ndvi.size < 4:
+            return None
+        if y_coords is not None:
+            yv = np.asarray(y_coords, dtype=np.float64)
+            if yv.size > 1 and yv[0] < yv[-1]:
+                ndvi = ndvi[::-1, :]
+        ndvi_ds = _downsample_grid_max(ndvi, max_dim=260)
+        valid = np.isfinite(ndvi_ds)
+        if not np.any(valid):
+            return None
+        norm = np.clip((ndvi_ds - (-0.2)) / (0.9 - (-0.2)), 0.0, 1.0)
+        norm_clean = np.where(valid, norm, 0.0)
+        cmap = _mpl_cmaps.get_cmap("RdYlGn")
+        rgb = (cmap(norm_clean)[..., :3] * 255.0).astype(np.uint8)
+        rgba = np.zeros((*ndvi_ds.shape, 4), dtype=np.uint8)
+        rgba[..., :3] = rgb
+        rgba[..., 3] = np.where(valid, 225, 0).astype(np.uint8)
+        return _rgba_to_png_data_uri(rgba)
+    except Exception:
+        return None
+
+
+def fetch_copernicus_dem_mask_and_overlay(
     lat_deg: float,
     lon_deg: float,
     *,
     ant_height_m: float = 2.0,
     radius_m: float = 5000.0,
+    overlay_radius_m: float = 1400.0,
     target_epsg: str = CRS_D96TM,
-) -> tuple[np.ndarray, float, bool]:
-    """Stream Copernicus DEM 30 m (`cop-dem-glo-30`) around station and compute 360° terrain mask."""
+) -> tuple[np.ndarray, float, bool, dict[str, Any]]:
+    """Stream Copernicus DEM 30 m once and return ``(mask_deg, h_sta, ok, dem_overlay_info)``."""
     zeros = np.zeros(N_AZ_SECTORS, dtype=np.float64)
+    empty_ov: dict[str, Any] = {
+        "dem_relief_overlay_uri": None,
+        "dem_bounds_4326": None,
+        "dem_min_m": None,
+        "dem_max_m": None,
+    }
     try:
         bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, radius_m)
         sta_e, sta_n = transform_coords(lon_deg, lat_deg, EPSG_WGS84, target_epsg)
@@ -966,7 +1131,7 @@ def fetch_copernicus_dem_mask(
         )
         items = list(search.items())
         if not items:
-            return zeros, 300.0, False
+            return zeros, 300.0, False, empty_ov
 
         ds = odc.stac.load(
             items,
@@ -978,21 +1143,58 @@ def fetch_copernicus_dem_mask(
         )
         da = ds["data"].isel(time=0).compute().astype(np.float32)
         da = da.where(da > -500.0)
+        dem_vals = da.values
+        x_vals = da.coords["x"].values
+        y_vals = da.coords["y"].values
         mask_deg, h_sta = compute_horizon_mask_from_dem_array(
-            da.values,
-            da.coords["x"].values,
-            da.coords["y"].values,
+            dem_vals,
+            x_vals,
+            y_vals,
             sta_e,
             sta_n,
             ant_height_m=ant_height_m,
             min_dist_m=30.0,
             max_dist_m=radius_m,
         )
+        dem_uri, dem_bnds, dem_min, dem_max = _build_dem_relief_overlay_png(
+            dem_vals,
+            x_vals,
+            y_vals,
+            sta_e,
+            sta_n,
+            target_epsg,
+            crop_radius_m=float(overlay_radius_m),
+        )
+        ov_info = {
+            "dem_relief_overlay_uri": dem_uri,
+            "dem_bounds_4326": dem_bnds,
+            "dem_min_m": dem_min,
+            "dem_max_m": dem_max,
+        }
         del ds, da
         gc.collect()
-        return mask_deg, h_sta, True
+        return mask_deg, h_sta, True, ov_info
     except Exception:
-        return zeros, 300.0, False
+        return zeros, 300.0, False, empty_ov
+
+
+def fetch_copernicus_dem_mask(
+    lat_deg: float,
+    lon_deg: float,
+    *,
+    ant_height_m: float = 2.0,
+    radius_m: float = 5000.0,
+    target_epsg: str = CRS_D96TM,
+) -> tuple[np.ndarray, float, bool]:
+    """Stream Copernicus DEM 30 m (`cop-dem-glo-30`) around station and compute 360° terrain mask."""
+    mask_deg, h_sta, ok, _ov = fetch_copernicus_dem_mask_and_overlay(
+        lat_deg,
+        lon_deg,
+        ant_height_m=ant_height_m,
+        radius_m=radius_m,
+        target_epsg=target_epsg,
+    )
+    return mask_deg, h_sta, ok
 
 
 def fetch_sentinel2_obstacle_mask(
@@ -1535,13 +1737,20 @@ def run_gnss_mission_plan(
     terrain_mask = np.zeros(N_AZ_SECTORS, dtype=np.float64)
     h_station_m = float(station_height_override_m) if station_height_override_m is not None else 300.0
     dem_ok = False
+    dem_ov_info: dict[str, Any] = {
+        "dem_relief_overlay_uri": None,
+        "dem_bounds_4326": None,
+        "dem_min_m": None,
+        "dem_max_m": None,
+    }
     if use_dem:
         _prog(0.18, "Prenašam Copernicus DEM 30 m (5 km okolica) za terenske ovire...")
-        terrain_mask, dem_h_m, dem_ok = fetch_copernicus_dem_mask(
+        terrain_mask, dem_h_m, dem_ok, dem_ov_info = fetch_copernicus_dem_mask_and_overlay(
             lat_deg,
             lon_deg,
             ant_height_m=ant_height_m,
             radius_m=5000.0,
+            overlay_radius_m=1400.0,
             target_epsg=target_epsg,
         )
         if station_height_override_m is None and dem_ok:
@@ -1647,6 +1856,8 @@ def run_gnss_mission_plan(
             dem_ok=dem_ok,
             radius_m=350.0,
         )
+    if isinstance(open_sky_info, dict):
+        open_sky_info.update(dem_ov_info)
 
     # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
     _prog(0.65, "Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
@@ -1908,6 +2119,13 @@ def run_gnss_mission_plan(
         "orbit_source": orbit_source,
         "ephemeris_meta": ephemeris_meta,
         "dem_ok": dem_ok,
+        "dem_relief_overlay_uri": dem_ov_info.get("dem_relief_overlay_uri"),
+        "dem_bounds_4326": dem_ov_info.get("dem_bounds_4326"),
+        "dem_min_m": dem_ov_info.get("dem_min_m"),
+        "dem_max_m": dem_ov_info.get("dem_max_m"),
+        "worldcover_overlay_uri": open_sky_info.get("worldcover_overlay_uri") if isinstance(open_sky_info, dict) else None,
+        "ndvi_overlay_uri": open_sky_info.get("ndvi_overlay_uri") if isinstance(open_sky_info, dict) else None,
+        "suggested_open_point": open_sky_info.get("nearest_open_point") if isinstance(open_sky_info, dict) else None,
         "s2_info": s2_info,
         "open_sky_info": open_sky_info,
         "az_centers_deg": AZ_SECTOR_CENTERS_DEG,
@@ -2119,6 +2337,8 @@ def compute_open_sky_suitability_grid(
 
     open_sky_uri = _rgba_to_png_data_uri(rgba_out)
     final_s2_rgb_uri = s2_rgb_overlay_uri or (_rgba_to_png_data_uri(rgb_out) if rgb_out is not None else None)
+    worldcover_uri = _build_worldcover_overlay_png(worldcover_arr, y_coords=yv)
+    ndvi_uri = _build_ndvi_overlay_png(ndvi, y_coords=yv)
 
     min_x, max_x = float(np.min(xv)), float(np.max(xv))
     min_y, max_y = float(np.min(yv)), float(np.max(yv))
@@ -2141,6 +2361,8 @@ def compute_open_sky_suitability_grid(
         "nearest_open_point": nearest_open,
         "open_sky_overlay_uri": open_sky_uri,
         "s2_rgb_overlay_uri": final_s2_rgb_uri,
+        "worldcover_overlay_uri": worldcover_uri,
+        "ndvi_overlay_uri": ndvi_uri,
         "open_sky_bounds_4326": open_sky_bounds_4326,
         "s2_rgb_bounds_4326": final_s2_rgb_bounds,
         "overlay_bounds_4326": open_sky_bounds_4326,

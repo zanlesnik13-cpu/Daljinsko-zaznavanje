@@ -2342,18 +2342,30 @@ def build_analysis_context_dict(
             except Exception:
                 horizon_sectors = []
 
-        sug_pt = g_res.get("suggested_open_point") or g_sum.get("suggested_open_point")
-        compact_sug = (
-            {
-                "lat": round(float(sug_pt["lat"]), 6),
-                "lon": round(float(sug_pt["lon"]), 6),
-                "distance_m": round(float(sug_pt.get("distance_m", 0.0)), 1),
-                "azimuth_deg": round(float(sug_pt.get("azimuth_deg", 0.0)), 0),
-                "target_svf_pct": round(float(sug_pt.get("svf_pct", sug_pt.get("target_svf_pct", 0.0))), 1),
-            }
-            if isinstance(sug_pt, dict) and sug_pt.get("lat") is not None and sug_pt.get("lon") is not None
-            else None
+        os_inf_ctx = g_res.get("open_sky_info") if isinstance(g_res.get("open_sky_info"), dict) else {}
+        sug_pt = (
+            os_inf_ctx.get("nearest_open_point")
+            or g_res.get("suggested_open_point")
+            or g_sum.get("suggested_open_point")
         )
+        compact_sug: dict[str, Any] | None = None
+        if isinstance(sug_pt, dict) and sug_pt.get("lat") is not None and sug_pt.get("lon") is not None:
+            _s_lat = round(float(sug_pt["lat"]), 6)
+            _s_lon = round(float(sug_pt["lon"]), 6)
+            _s_all = convert_from_wgs84_all(_s_lat, _s_lon)
+            _s_dist = round(float(sug_pt.get("dist_m", sug_pt.get("distance_m", 0.0))), 1)
+            _s_az = round(float(sug_pt.get("az_deg", sug_pt.get("azimuth_deg", 0.0))), 0)
+            _s_svf = round(float(sug_pt.get("svf_pct", sug_pt.get("target_svf_pct", 0.0))), 1)
+            compact_sug = {
+                "lat": _s_lat,
+                "lon": _s_lon,
+                "d96_e": round(float(_s_all["d96_e"]), 2) if _s_all.get("d96_e") is not None else None,
+                "d96_n": round(float(_s_all["d96_n"]), 2) if _s_all.get("d96_n") is not None else None,
+                "distance_m": _s_dist,
+                "azimuth_deg": _s_az,
+                "svf_pct": _s_svf,
+                "target_svf_pct": _s_svf,
+            }
 
         photo_obs = g_res.get("photo_obstruction")
         compact_photo = (
@@ -6981,8 +6993,8 @@ def _build_gnss_narrative_system_prompt(lang_name: str, lang: str) -> str:
         f"{s3}: Concrete, tailored operational adjustments based on the actual numbers:\n"
         f"  - **Method & duration:** Exact recommendation (e.g., RTK VRS SIGNAL with 2× independent initializations vs. Rapid Static 20–30 min vs. Static 45–60 min + RINEX post-processing).\n"
         f"  - **Optimal time windows:** Cite the exact top 2–3 time windows (hours, avg/max PDOP, min/mean satellites) and state which window is safest for continuous lock.\n"
-        f"  - **Receiver & equipment setup:** Concrete advice on antenna pole height (e.g., raising from 2.0 m to 2.5–3.0 m or using a tripod), elevation cut-off mask (15° vs. 10°–12° in obstructed sites vs. 15°–20° to suppress low-angle multipath), enabling all 4 constellations (`GPS + GLONASS + Galileo + BeiDou`), and IMU tilt-compensation limits.\n"
-        f"  - **Point relocation or eccentric survey:** If a nearby open point is present in the JSON (distance in m, azimuth °, target SVF %, coordinates), explicitly recommend moving there OR setting up an eccentric RTK auxiliary point + total station (tahimetrija) tie-in.\n"
+        f"  - **Receiver & equipment setup:** Concrete advice on antenna pole height (e.g., raising from 2.0 m to 2.5–3.0 m or using a tripod), elevation cut-off mask (in Slovenian ALWAYS write **elevacijska maska** or **kot odseka** — NEVER write 'nadmorska maska'!), 15° vs. 10°–12° in obstructed sites vs. 15°–20° to suppress low-angle multipath, enabling all 4 constellations (`GPS + GLONASS + Galileo + BeiDou`), and IMU tilt-compensation limits.\n"
+        f"  - **Point relocation or eccentric survey:** If `suggested_open_point` is present (non-null) in the JSON, ALWAYS cite its exact distance (`distance_m` m), azimuth (`azimuth_deg`°), target SVF (`svf_pct` %), and exact WGS84 & D96/TM coordinates — NEVER claim no open point was found! Recommend moving there OR setting up an eccentric RTK auxiliary point + total station (tahimetrija) tie-in.\n"
         f"{s4}: At most 2–3 brief, practical one-line follow-ups (e.g., uploading a skyward field photo for local overhang/powerline verification, or downloading RINEX/SP3/EOM ephemerides for that exact date)."
     )
 

@@ -7226,16 +7226,19 @@ def _build_gnss_open_sky_folium_map(
     chosen_ep_idx: int = 0,
     show_open_sky: bool = True,
     show_s2_rgb: bool = False,
+    extra_layer: str = "none",
     open_sky_opacity_pct: int = 45,
     lang: str = "sl",
 ) -> folium.Map:
-    """Build the Leaflet Open-Sky GNSS suitability + satellite azimuth projection map."""
+    """Build the Leaflet Open-Sky GNSS suitability + thematic layers (DEM / WorldCover / NDVI / S2 RGB) + satellite projection map."""
     from folium.plugins import Fullscreen
 
     sta_lat = float(gnss_res["lat"])
     sta_lon = float(gnss_res["lon"])
     os_inf = gnss_res.get("open_sky_info")
     s2_inf = gnss_res.get("s2_info") or {}
+
+    eff_extra = str(extra_layer or ("s2_rgb" if show_s2_rgb else "none")).strip().lower()
 
     s2_rgb_uri = (
         (os_inf.get("s2_rgb_overlay_uri") if isinstance(os_inf, dict) else None)
@@ -7252,13 +7255,38 @@ def _build_gnss_open_sky_folium_map(
         or s2_inf.get("s2_rgb_bounds_4326")
         or open_sky_bnds
     )
+    dem_uri = (
+        (os_inf.get("dem_relief_overlay_uri") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("dem_relief_overlay_uri")
+    )
+    dem_bnds = (
+        (os_inf.get("dem_bounds_4326") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("dem_bounds_4326")
+        or s2_rgb_bnds
+        or open_sky_bnds
+    )
+    wc_uri = (
+        (os_inf.get("worldcover_overlay_uri") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("worldcover_overlay_uri")
+    )
+    ndvi_uri = (
+        (os_inf.get("ndvi_overlay_uri") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("ndvi_overlay_uri")
+    )
+
     has_s2_rgb = bool(s2_rgb_uri and s2_rgb_bnds)
+    has_dem = bool(dem_uri and dem_bnds)
+    has_wc = bool(wc_uri and open_sky_bnds)
+    has_ndvi = bool(ndvi_uri and open_sky_bnds)
+
     sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
     scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
+    layer_op = max(0.15, min(0.85, float(open_sky_opacity_pct) / 100.0))
+    thematic_op = max(0.35, min(0.92, layer_op + 0.25))
 
     m_sky = folium.Map(
         location=[sta_lat, sta_lon],
-        zoom_start=15 if (show_s2_rgb and has_s2_rgb) else 16,
+        zoom_start=15 if eff_extra in ("s2_rgb", "dem") else 16,
         tiles=None,
         control_scale=True,
         scrollWheelZoom=True,
@@ -7278,21 +7306,49 @@ def _build_gnss_open_sky_folium_map(
         show=False,
     ).add_to(m_sky)
 
-    # Render wider ±1400 m Sentinel-2 RGB context BELOW the ±350 m Open-Sky analysis overlay
+    # Render selectable thematic context layers BELOW the ±350 m Open-Sky overlay (zindex=200 < 300)
     if has_s2_rgb:
         folium.raster_layers.ImageOverlay(
             image=s2_rgb_uri,
             bounds=s2_rgb_bnds,
             opacity=0.90,
             zindex=200,
-            show=bool(show_s2_rgb),
-            name=f"{sensor_lbl} RGB ±1.4 km ({scene_dt_lbl})" if scene_dt_lbl else f"{sensor_lbl} RGB ±1.4 km",
+            show=(eff_extra == "s2_rgb"),
+            name=f"🛰️ {sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"🛰️ {sensor_lbl} RGB",
         ).add_to(m_sky)
+    if has_dem:
+        folium.raster_layers.ImageOverlay(
+            image=dem_uri,
+            bounds=dem_bnds,
+            opacity=thematic_op,
+            zindex=205,
+            show=(eff_extra == "dem"),
+            name="🏔️ Copernicus DEM (Relief)" if lang == "sl" else "🏔️ Copernicus DEM (Relief)",
+        ).add_to(m_sky)
+    if has_wc:
+        folium.raster_layers.ImageOverlay(
+            image=wc_uri,
+            bounds=open_sky_bnds,
+            opacity=thematic_op,
+            zindex=210,
+            show=(eff_extra == "worldcover"),
+            name="🌲 ESA WorldCover 10 m (Pokrovnost)" if lang == "sl" else "🌲 ESA WorldCover 10 m (Land Cover)",
+        ).add_to(m_sky)
+    if has_ndvi:
+        folium.raster_layers.ImageOverlay(
+            image=ndvi_uri,
+            bounds=open_sky_bnds,
+            opacity=thematic_op,
+            zindex=215,
+            show=(eff_extra == "ndvi"),
+            name="🌿 Vegetacija (Sentinel-2 NDVI)" if lang == "sl" else "🌿 Vegetation (Sentinel-2 NDVI)",
+        ).add_to(m_sky)
+
     if isinstance(os_inf, dict) and open_sky_bnds and os_inf.get("open_sky_overlay_uri"):
         folium.raster_layers.ImageOverlay(
             image=os_inf["open_sky_overlay_uri"],
             bounds=open_sky_bnds,
-            opacity=max(0.15, min(0.85, float(open_sky_opacity_pct) / 100.0)),
+            opacity=layer_op,
             zindex=300,
             show=bool(show_open_sky),
             name="🩵 Območje odprtega neba (±350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (±350 m)",
@@ -7388,7 +7444,7 @@ def _build_gnss_open_sky_folium_map(
 
 @st.fragment
 def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
-    """Fragment za satelitsko karto odprtega neba (Esri + S2/Landsat RGB + Open-Sky maska + projekcija satelitov)."""
+    """Fragment za satelitsko karto odprtega neba (Esri + S2 RGB / DEM / WorldCover / NDVI + Open-Sky + projekcija satelitov)."""
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
     t_labels = tl_df["time_str"].tolist()
     if not t_labels:
@@ -7414,7 +7470,30 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         or s2_inf.get("s2_rgb_bounds_4326")
         or open_sky_bnds
     )
+    dem_uri = (
+        (os_inf.get("dem_relief_overlay_uri") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("dem_relief_overlay_uri")
+    )
+    dem_bnds = (
+        (os_inf.get("dem_bounds_4326") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("dem_bounds_4326")
+        or s2_rgb_bnds
+        or open_sky_bnds
+    )
+    wc_uri = (
+        (os_inf.get("worldcover_overlay_uri") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("worldcover_overlay_uri")
+    )
+    ndvi_uri = (
+        (os_inf.get("ndvi_overlay_uri") if isinstance(os_inf, dict) else None)
+        or gnss_res.get("ndvi_overlay_uri")
+    )
+
     has_s2_rgb = bool(s2_rgb_uri and s2_rgb_bnds)
+    has_dem = bool(dem_uri and dem_bnds)
+    has_wc = bool(wc_uri and open_sky_bnds)
+    has_ndvi = bool(ndvi_uri and open_sky_bnds)
+
     sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
     scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
     lc_src_lbl = str(
@@ -7422,17 +7501,10 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         or s2_inf.get("landcover_source")
         or ""
     ).strip()
-    rgb_cb_label = (
-        f"🛰️ {sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"🛰️ {sensor_lbl} RGB"
-    )
-    s2_err_reason = str(s2_inf.get("error") or (
-        "Optični posnetek za to stojišče trenutno ni bil naložen (preverite kljukico Sentinel-2 v nastavitvah)."
-        if lang == "sl"
-        else "Optical imagery was not loaded for this station (check Sentinel-2 toggle in settings)."
-    ))
 
-    mc1, mc2, mc3, mc4 = st.columns([1.8, 0.9, 1.1, 1.1], vertical_alignment="center")
-    with mc1:
+    # Build clean non-truncating 2-row control bar (tablet & desktop safe)
+    r1_c1, r1_c2 = st.columns([1.85, 1.0], vertical_alignment="center")
+    with r1_c1:
         chosen_ep_idx = st.select_slider(
             "⏱️ Čas projekcije satelitov na satelitsko karto"
             if lang == "sl"
@@ -7442,40 +7514,55 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             format_func=lambda idx: f"{t_labels[idx]} ({gnss_res['tz_name']})",
             key=f"{key_prefix}_open_sky_map_epoch_slider",
         )
-    with mc2:
-        show_open_sky = st.checkbox(
-            "🩵 Odprto nebo" if lang == "sl" else "🩵 Open-Sky mask",
-            value=True,
-            key=f"{key_prefix}_map_show_open_sky",
-        )
-    with mc3:
-        show_s2_rgb = st.checkbox(
-            rgb_cb_label,
-            value=False,
-            disabled=not has_s2_rgb,
-            help=(None if has_s2_rgb else s2_err_reason),
-            key=f"{key_prefix}_map_show_s2_rgb",
-        )
-    with mc4:
+    with r1_c2:
         open_sky_opacity_pct = st.slider(
-            "Prosojnost sloja odprtega neba [%]"
-            if lang == "sl"
-            else "Open-Sky opacity [%]",
+            "Prosojnost slojev [%]" if lang == "sl" else "Layer opacity [%]",
             min_value=15,
             max_value=85,
             value=45,
             step=5,
-            disabled=not show_open_sky,
             key=f"{key_prefix}_map_open_sky_opacity",
         )
-    if not has_s2_rgb:
-        st.caption(f"ℹ️ {rgb_cb_label}: {s2_err_reason}")
+
+    extra_opts: list[str] = ["none"]
+    extra_lbls: dict[str, str] = {
+        "none": "Brez (Esri satelit)" if lang == "sl" else "None (Esri Satellite)",
+    }
+    if has_s2_rgb:
+        extra_opts.append("s2_rgb")
+        extra_lbls["s2_rgb"] = f"{sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"{sensor_lbl} RGB"
+    if has_dem:
+        extra_opts.append("dem")
+        extra_lbls["dem"] = "Copernicus DEM (Relief)"
+    if has_wc:
+        extra_opts.append("worldcover")
+        extra_lbls["worldcover"] = "ESA WorldCover 10 m (Pokrovnost)" if lang == "sl" else "ESA WorldCover 10 m (Land Cover)"
+    if has_ndvi:
+        extra_opts.append("ndvi")
+        extra_lbls["ndvi"] = "Vegetacija (Sentinel-2 NDVI)" if lang == "sl" else "Vegetation (Sentinel-2 NDVI)"
+
+    r2_c1, r2_c2 = st.columns([1.05, 1.95], vertical_alignment="center")
+    with r2_c1:
+        show_open_sky = st.checkbox(
+            "🩵 Odprto nebo (SVF)" if lang == "sl" else "🩵 Open-Sky (SVF)",
+            value=True,
+            key=f"{key_prefix}_map_show_open_sky",
+        )
+    with r2_c2:
+        sel_extra_layer = st.selectbox(
+            "Dodatni sloj" if lang == "sl" else "Thematic layer",
+            options=extra_opts,
+            index=0,
+            format_func=lambda k: extra_lbls.get(k, k),
+            label_visibility="collapsed",
+            key=f"{key_prefix}_map_extra_thematic_layer",
+        )
 
     m_sky = _build_gnss_open_sky_folium_map(
         gnss_res,
         chosen_ep_idx=int(chosen_ep_idx),
         show_open_sky=bool(show_open_sky),
-        show_s2_rgb=bool(show_s2_rgb),
+        extra_layer=str(sel_extra_layer),
         open_sky_opacity_pct=int(open_sky_opacity_pct),
         lang=lang,
     )
@@ -7484,13 +7571,48 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         height=470,
         width=None,
         returned_objects=[],
-        key=f"{key_prefix}_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{int(show_s2_rgb)}_{int(open_sky_opacity_pct)}",
+        key=f"{key_prefix}_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{sel_extra_layer}_{int(open_sky_opacity_pct)}",
     )
+
+    # Compact matching mini-legend for active thematic layer (DEM / WorldCover / NDVI)
+    dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
+    if sel_extra_layer == "dem":
+        _dmin = (os_inf.get("dem_min_m") if isinstance(os_inf, dict) else None) or gnss_res.get("dem_min_m")
+        _dmax = (os_inf.get("dem_max_m") if isinstance(os_inf, dict) else None) or gnss_res.get("dem_max_m")
+        _drng = f"{float(_dmin):.0f} – {float(_dmax):.0f} m n. m." if (_dmin is not None and _dmax is not None) else "Copernicus DEM 30 m"
+        st.markdown(
+            f'<div style="font-size:12px;color:#334155;margin:4px 0 4px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+            f'<b>🏔️ {"Relief (DEM)" if lang == "sl" else "Relief (DEM)"}:</b> '
+            f'<span style="display:inline-block;width:90px;height:9px;border-radius:4px;background:linear-gradient(90deg,#333399,#00A65A,#F4E04D,#A6611A,#FFFFFF);border:1px solid #CBD5E1;"></span> '
+            f'<span>{_drng}</span></div>',
+            unsafe_allow_html=True,
+        )
+    elif sel_extra_layer == "worldcover":
+        st.markdown(
+            f'<div style="font-size:12px;color:#334155;margin:4px 0 4px 0;line-height:1.5;">'
+            f'<b>🌲 ESA WorldCover 10 m:</b> '
+            f'<span style="{dot_style}background:#006400;"></span>{"Gozd" if lang == "sl" else "Trees"} · '
+            f'<span style="{dot_style}background:#FA0000;"></span>{"Stavbe" if lang == "sl" else "Built-up"} · '
+            f'<span style="{dot_style}background:#FFFF4C;"></span>{"Travnik" if lang == "sl" else "Grassland"} · '
+            f'<span style="{dot_style}background:#F096FF;"></span>{"Njive" if lang == "sl" else "Cropland"} · '
+            f'<span style="{dot_style}background:#FFBB22;"></span>{"Grmičevje" if lang == "sl" else "Shrubland"} · '
+            f'<span style="{dot_style}background:#0064C8;"></span>{"Voda" if lang == "sl" else "Water"} · '
+            f'<span style="{dot_style}background:#B4B4B4;"></span>{"Golo" if lang == "sl" else "Bare"}</div>',
+            unsafe_allow_html=True,
+        )
+    elif sel_extra_layer == "ndvi":
+        st.markdown(
+            f'<div style="font-size:12px;color:#334155;margin:4px 0 4px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+            f'<b>🌿 Sentinel-2 NDVI:</b> '
+            f'<span>-0.2</span>'
+            f'<span style="display:inline-block;width:100px;height:9px;border-radius:4px;background:linear-gradient(90deg,#A50026,#F46D43,#FEE08B,#A6D96A,#006837);border:1px solid #CBD5E1;"></span>'
+            f'<span>+0.9 ({"gost gozd" if lang == "sl" else "dense canopy"})</span></div>',
+            unsafe_allow_html=True,
+        )
 
     # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + land-cover source badge
     near_pt = os_inf.get("nearest_open_point") if isinstance(os_inf, dict) else None
     if isinstance(os_inf, dict):
-        dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
         lc_badge = f" · <b>{'Model' if lang == 'sl' else 'Model'}:</b> {html.escape(lc_src_lbl)}" if lc_src_lbl else ""
         st.markdown(
             f'<div style="font-size:12.5px;color:#334155;margin:4px 0 8px 0;line-height:1.5;">'
@@ -9056,8 +9178,6 @@ def _render_ai_chat_analysis_fragment(
         f'</div>'
     )
     st.markdown(plan_pills_html, unsafe_allow_html=True)
-    if fb_note:
-        st.caption(f"ℹ️ {fb_note}")
     if ai_res_show.get("gee_fallback_note"):
         st.caption(f"🌍 {ai_res_show['gee_fallback_note']}")
 
@@ -9606,15 +9726,15 @@ def _render_ai_chat_analysis_fragment(
         )
         svf_val = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
 
-        # Responsive horizontal 5-card KPI strip
+        # Responsive single-row 5-card KPI strip (desktop & landscape tablet)
         _k_card_st = (
-            "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:8px 10px;"
+            "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:7px 9px;"
             "display:flex;flex-direction:column;gap:2px;min-width:0;"
         )
-        _k_lbl_st = "font-size:11px;font-weight:600;color:#64748B;text-transform:uppercase;letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
-        _k_val_st = "font-size:16px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;white-space:nowrap;"
+        _k_lbl_st = "font-size:10.5px;font-weight:600;color:#64748B;text-transform:uppercase;letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
+        _k_val_st = "font-size:14.5px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;white-space:nowrap;"
         st.markdown(
-            f'<div class="dz-kpi-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:6px 0 10px 0;">'
+            f'<div class="dz-kpi-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px;margin:6px 0 10px 0;">'
             f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">{"Vidni sateliti" if lang == "sl" else "Visible Sats"}</div>'
             f'<div class="dz-kpi-val" style="{_k_val_st}">{float(g_sum.get("avg_vis_real", 0.0)):.1f} / {float(g_sum.get("avg_vis_open", 0.0)):.1f}</div></div>'
             f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">Min / Povp. PDOP</div>'
@@ -9624,7 +9744,7 @@ def _render_ai_chat_analysis_fragment(
             f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">NOAA Kp</div>'
             f'<div class="dz-kpi-val" style="{_k_val_st}">{kp_i.get("emoji", "🟢")} {kp_i.get("kp", 2.0)}</div></div>'
             f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">{"Optimalno okno" if lang == "sl" else "Best Window"}</div>'
-            f'<div class="dz-kpi-val" style="{_k_val_st}font-size:14.5px;">{html.escape(best_win)}</div></div>'
+            f'<div class="dz-kpi-val" style="{_k_val_st}font-size:13.5px;">{html.escape(best_win)}</div></div>'
             f'</div>',
             unsafe_allow_html=True,
         )
