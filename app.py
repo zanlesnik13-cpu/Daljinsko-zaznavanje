@@ -7814,13 +7814,14 @@ def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None
     eom_step_s = 300
     if "EOM" in sel_prods:
         _eom_step_lbls = {
+            150: "150 s (2,5 min)" if lang == "sl" else "150 s (2.5 min)",
             300: "300 s (5 min SP3)",
             900: "900 s (15 min SP3)",
             3600: "3600 s (1 h)",
         }
         eom_step_sel = st.pills(
             t("gnss_ephem_eom_step_lbl"),
-            options=[300, 900, 3600],
+            options=[150, 300, 900, 3600],
             default=300,
             selection_mode="single",
             format_func=lambda v: _eom_step_lbls.get(v, f"{v} s"),

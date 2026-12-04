@@ -5670,9 +5670,11 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
         _add_p("EOM")
 
     eom_step_seconds = 300
-    m_step = re.search(r"\b(300|900|3600)\s*(?:s|sec|sek)\b", norm)
+    m_step = re.search(r"\b(150|300|900|3600)\s*(?:s|sec|sek|sekund|sekunde|sekundah)\b", norm)
     if m_step:
         eom_step_seconds = int(m_step.group(1))
+    elif any(k in norm for k in ("2.5 min", "2,5 min", "2.5-min", "2,5-min")):
+        eom_step_seconds = 150
     elif "15 min" in norm or "15-min" in norm:
         eom_step_seconds = 900
     elif "1 h" in norm or "1h" in norm or "urni korak" in norm:
