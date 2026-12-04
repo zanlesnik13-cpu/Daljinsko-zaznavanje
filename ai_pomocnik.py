@@ -2304,6 +2304,57 @@ def build_analysis_context_dict(
         ep_m = dict(g_res.get("ephemeris_meta") or {})
         kp_i = dict(g_res.get("kp_info") or {})
         strat = dict(g_res.get("strategy") or g_sum.get("strategy") or {})
+        g_lat = float(g_res.get("lat", result.get("lat", 46.0569)))
+        g_lon = float(g_res.get("lon", result.get("lon", 14.5058)))
+        coords_all = convert_from_wgs84_all(g_lat, g_lon)
+
+        # Compute 8-compass-sector peak obstruction angles from 360-deg horizon profile
+        horizon_sectors: list[dict[str, Any]] = []
+        raw_hor = g_res.get("horizon_profile_deg")
+        if raw_hor is not None:
+            try:
+                h_arr = np.asarray(raw_hor, dtype=float).ravel()
+                if h_arr.size >= 8:
+                    sector_defs = [
+                        ("N (S)", 337.5, 22.5),
+                        ("NE (SV)", 22.5, 67.5),
+                        ("E (V)", 67.5, 112.5),
+                        ("SE (JV)", 112.5, 157.5),
+                        ("S (J)", 157.5, 202.5),
+                        ("SW (JZ)", 202.5, 247.5),
+                        ("W (Z)", 247.5, 292.5),
+                        ("NW (SZ)", 292.5, 337.5),
+                    ]
+                    az_deg = np.linspace(0.0, 360.0, h_arr.size, endpoint=False)
+                    for s_lbl, a0, a1 in sector_defs:
+                        mask = (az_deg >= a0) | (az_deg < a1) if a0 > a1 else (az_deg >= a0) & (az_deg < a1)
+                        vals = h_arr[mask]
+                        vals = vals[np.isfinite(vals)]
+                        if vals.size > 0:
+                            horizon_sectors.append(
+                                {
+                                    "sector": s_lbl,
+                                    "peak_deg": round(float(np.max(vals)), 1),
+                                    "mean_deg": round(float(np.mean(vals)), 1),
+                                }
+                            )
+                    horizon_sectors.sort(key=lambda x: x["peak_deg"], reverse=True)
+            except Exception:
+                horizon_sectors = []
+
+        sug_pt = g_res.get("suggested_open_point") or g_sum.get("suggested_open_point")
+        compact_sug = (
+            {
+                "lat": round(float(sug_pt["lat"]), 6),
+                "lon": round(float(sug_pt["lon"]), 6),
+                "distance_m": round(float(sug_pt.get("distance_m", 0.0)), 1),
+                "azimuth_deg": round(float(sug_pt.get("azimuth_deg", 0.0)), 0),
+                "target_svf_pct": round(float(sug_pt.get("svf_pct", sug_pt.get("target_svf_pct", 0.0))), 1),
+            }
+            if isinstance(sug_pt, dict) and sug_pt.get("lat") is not None and sug_pt.get("lon") is not None
+            else None
+        )
+
         photo_obs = g_res.get("photo_obstruction")
         compact_photo = (
             {
@@ -2321,6 +2372,13 @@ def build_analysis_context_dict(
         )
         ctx.update(
             {
+                "wgs84_lat": round(g_lat, 6),
+                "wgs84_lon": round(g_lon, 6),
+                "d96_e": round(float(coords_all["d96_e"]), 2) if coords_all.get("d96_e") is not None else None,
+                "d96_n": round(float(coords_all["d96_n"]), 2) if coords_all.get("d96_n") is not None else None,
+                "station_elev_m": g_sum.get("station_elev_m"),
+                "ant_height_m": float(g_res.get("ant_height_m", 2.0)),
+                "obstruction_model": "ESA WorldCover 10 m + Copernicus DEM 30 m",
                 "orbit_source": str(g_res.get("orbit_source", "")),
                 "ephemeris_source": str(ep_m.get("source_name") or "CelesTrak / NORAD TLE (SGP4)"),
                 "ephemeris_epoch_utc": str(ep_m.get("ephemeris_epoch_utc") or ""),
@@ -2329,6 +2387,12 @@ def build_analysis_context_dict(
                 "cutoff_deg": float(g_res.get("cutoff_deg", 15.0)),
                 "kp_info": kp_i,
                 "strategy": strat,
+                "horizon_sectors_top": horizon_sectors[:5],
+                "dist_to_building_m": g_sum.get("dist_to_building_m"),
+                "dist_to_forest_m": g_sum.get("dist_to_forest_m"),
+                "max_horizon_deg": g_sum.get("max_horizon_deg"),
+                "pct_azimuth_above_30deg": g_sum.get("pct_azimuth_above_30deg"),
+                "suggested_open_point": compact_sug,
                 "photo_obstruction": compact_photo,
                 "gnss_summary": g_sum,
             }
@@ -2436,6 +2500,62 @@ def build_analysis_context_dict(
     return ctx
 
 
+def _extract_explicit_coords_from_text(message: str) -> tuple[float, float] | None:
+    """Extract explicit WGS84 (lat, lon) or Slovenian D96/TM (E, N) coordinates from user text with highest priority."""
+    txt = str(message or "").strip()
+    if not txt:
+        return None
+
+    # 1. Explicit labeled or parenthesized WGS84 decimal pair: e.g. "(46.159059, 15.055011)" or "WGS84 46.159059, 15.055011"
+    m_wgs = re.search(
+        r"(?:wgs\s*84\s*[:=]?\s*)?\(?\s*(-?\d{1,2}\.\d{3,8})\s*°?\s*[NSns]?\s*[,;\s]\s*(-?\d{1,3}\.\d{3,8})\s*°?\s*[EWew]?\s*\)?",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    if m_wgs:
+        try:
+            la = float(m_wgs.group(1))
+            lo = float(m_wgs.group(2))
+            if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
+                return round(la, 6), round(lo, 6)
+        except ValueError:
+            pass
+
+    # 2. Explicit lat=..., lon=... pair
+    m_kv = re.search(
+        r"(?:lat(?:itude)?|fi|φ)\s*[:=]\s*(-?\d{1,2}\.\d{3,8}).*?(?:lon(?:gitude)?|lambda|λ)\s*[:=]\s*(-?\d{1,3}\.\d{3,8})",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    if m_kv:
+        try:
+            la = float(m_kv.group(1))
+            lo = float(m_kv.group(2))
+            if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
+                return round(la, 6), round(lo, 6)
+        except ValueError:
+            pass
+
+    # 3. Explicit Slovenian D96/TM (EPSG:3794) E/N coordinates: e.g. "E=504250, N=113200"
+    m_d96 = re.search(
+        r"\bE\s*[:=]\s*(\d{6}(?:\.\d+)?)\s*m?\s*[,;\s]+\s*N\s*[:=]\s*(\d{5,6}(?:\.\d+)?)\b",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    if m_d96:
+        try:
+            e_val, n_val = float(m_d96.group(1)), float(m_d96.group(2))
+            if 350000.0 <= e_val <= 650000.0 and 20000.0 <= n_val <= 220000.0:
+                from gnss_plan import convert_to_wgs84 as _conv_wgs84
+
+                la, lo = _conv_wgs84("d96tm", e_val, n_val)
+                return round(float(la), 6), round(float(lo), 6)
+        except Exception:
+            pass
+
+    return None
+
+
 def resolve_plan_coordinates(
     plan: dict[str, Any],
     *,
@@ -2444,14 +2564,28 @@ def resolve_plan_coordinates(
 ) -> tuple[float, float, str]:
     """Resolve unambiguous ``(lat, lon, resolved_label)`` for an AI plan.
 
-    If the plan already carries valid numeric ``(lat, lon)`` from Gemini or the
-    global landmark table, Nominatim is checked only as a label/refinement helper
-    and is strictly rejected if it fails or lands more than 30 km away from the
-    AI's known landmark coordinates (preventing e.g. 'Boca Chica' from hijacking
-    SpaceX Starbase Texas to the Dominican Republic).
+    If the plan carries locked exact coordinates (``coords_locked=True``) or is a
+    GNSS station plan with explicit numeric ``(lat, lon)``, those exact coordinates
+    are preserved to 6 decimal places and NEVER overwritten by forward geocoding.
     """
     place_name = str(plan.get("place_name") or plan.get("location") or "Ljubljana").strip()
     ai_lat, ai_lon = _coerce_valid_lat_lon(plan.get("lat"), plan.get("lon"))
+
+    # Highest priority: explicit coordinates extracted from user query or locked by Workspace 4 GNSS
+    is_gnss_task = str(plan.get("task_type") or "").strip().lower() in ("gnss_plan", "gnss_planning")
+    if (ai_lat is None or is_gnss_task) and plan.get("user_query"):
+        ex_pair = _extract_explicit_coords_from_text(str(plan.get("user_query") or ""))
+        if ex_pair is not None:
+            ai_lat, ai_lon = ex_pair
+            plan["lat"] = ai_lat
+            plan["lon"] = ai_lon
+            plan["coords_locked"] = True
+
+    if ai_lat is not None and ai_lon is not None and (bool(plan.get("coords_locked")) or is_gnss_task):
+        lbl = place_name
+        if not lbl or lbl.lower() in ("ljubljana", "wgs84", "gnss", "stojisce", "stojišče"):
+            lbl = f"WGS84 ({ai_lat:.6f}°, {ai_lon:.6f}°)"
+        return round(float(ai_lat), 6), round(float(ai_lon), 6), lbl
 
     # Also check known global landmarks if AI didn't supply lat/lon
     if ai_lat is None:
@@ -3293,27 +3427,39 @@ def execute_ai_plan(
         gnss_sh = max(0, min(23, int(_sint(plan.get("start_hour"), 7))))
         gnss_eh = max(gnss_sh + 1, min(24, int(_sint(plan.get("end_hour"), 18))))
         gnss_method_hint = str(plan.get("method_hint") or "auto").strip()
+        gnss_ant_h = float(_sfloat(plan.get("ant_height_m"), 2.0))
         photo_obs = plan.get("photo_obstruction") if isinstance(plan.get("photo_obstruction"), dict) else None
-
-        gnss_out = run_gnss_mission_plan(
-            lat_deg=lat,
-            lon_deg=lon,
-            plan_date=plan_dt,
-            constellations=gnss_consts,
-            cutoff_deg=gnss_cutoff,
-            ant_height_m=2.0,
-            use_dem=True,
-            use_s2_obstacles=True,
-            use_live_tle=True,
-            tz_name="Europe/Ljubljana",
-            step_minutes=15,
-            session_start_hour=gnss_sh,
-            session_end_hour=gnss_eh,
-            target_epsg=target_epsg,
-            photo_obstruction=photo_obs,
-            method_hint=gnss_method_hint,
-            progress_cb=lambda f, m: _prog(0.15 + 0.80 * f, m),
+        precomp = plan.get("_precomputed_gnss_result")
+        can_reuse_precomp = (
+            isinstance(precomp, dict)
+            and precomp.get("timeline_df") is not None
+            and photo_obs is None
+            and abs(float(precomp.get("lat", 999.0)) - float(lat)) < 1e-4
+            and abs(float(precomp.get("lon", 999.0)) - float(lon)) < 1e-4
         )
+        if can_reuse_precomp:
+            _prog(0.85, "Uporabljam aktivni GNSS izračun za točno točko..." if lang == "sl" else "Reusing active GNSS calculation for exact station...")
+            gnss_out = precomp
+        else:
+            gnss_out = run_gnss_mission_plan(
+                lat_deg=lat,
+                lon_deg=lon,
+                plan_date=plan_dt,
+                constellations=gnss_consts,
+                cutoff_deg=gnss_cutoff,
+                ant_height_m=gnss_ant_h,
+                use_dem=True,
+                use_s2_obstacles=True,
+                use_live_tle=True,
+                tz_name="Europe/Ljubljana",
+                step_minutes=15,
+                session_start_hour=gnss_sh,
+                session_end_hour=gnss_eh,
+                target_epsg=target_epsg,
+                photo_obstruction=photo_obs,
+                method_hint=gnss_method_hint,
+                progress_cb=lambda f, m: _prog(0.15 + 0.80 * f, m),
+            )
         tl_df: pd.DataFrame = gnss_out["timeline_df"]
         csv_bytes = tl_df.to_csv(index=False).encode("utf-8")
         safe_place = re.sub(r"[^A-Za-z0-9_-]+", "_", str(plan.get("place_name") or "GNSS")).strip("_") or "GNSS"
@@ -5347,8 +5493,17 @@ def _route_user_message_local(
         plan["cutoff_deg"] = gnss_p["cutoff_deg"]
         plan["constellations"] = gnss_p["constellations"]
         plan["method_hint"] = gnss_p["method_hint"]
+        plan["user_query"] = effective_msg
+        ex_coords = _extract_explicit_coords_from_text(effective_msg)
+        if ex_coords is not None:
+            plan["lat"] = ex_coords[0]
+            plan["lon"] = ex_coords[1]
+            plan["coords_locked"] = True
+            if not plan.get("place_name") or str(plan.get("place_name")).strip().lower() in ("ljubljana", "wgs84", "gnss"):
+                plan["place_name"] = f"WGS84 ({ex_coords[0]:.6f}°, {ex_coords[1]:.6f}°)"
         if (
-            refers_same_area
+            ex_coords is None
+            and refers_same_area
             and not has_place
             and isinstance(last_context, dict)
             and last_context.get("place_name")
@@ -6145,6 +6300,13 @@ def route_user_message(
                 plan["constellations"] = list(raw_pl.get("constellations") or gnss_p["constellations"])
                 plan["method_hint"] = str(raw_pl.get("method_hint") or gnss_p["method_hint"])
                 plan["user_query"] = message
+                ex_coords_g = _extract_explicit_coords_from_text(message)
+                if ex_coords_g is not None:
+                    plan["lat"] = ex_coords_g[0]
+                    plan["lon"] = ex_coords_g[1]
+                    plan["coords_locked"] = True
+                    if not plan.get("place_name") or str(plan.get("place_name")).strip().lower() in ("ljubljana", "wgs84", "gnss"):
+                        plan["place_name"] = f"WGS84 ({ex_coords_g[0]:.6f}°, {ex_coords_g[1]:.6f}°)"
                 plan["gemini_model"] = used_model
                 plan["fallback_note_sl"] = fb_sl
                 plan["fallback_note_en"] = fb_en
@@ -6411,25 +6573,56 @@ def _generate_local_conversational_reply(
 
         if kind == "gnss_plan":
             gs = analysis_context.get("gnss_summary") or {}
+            strat = analysis_context.get("strategy") or {}
+            kp_i = analysis_context.get("kp_info") or {}
             wins = ", ".join(gs.get("optimal_windows") or []) or ("ni optimalnega okna" if lang == "sl" else "none")
+            svf_p = float(gs.get("svf_pct", 100.0 - float(gs.get("sky_blocked_pct", 0.0))))
+            score_v = strat.get("score", "—")
+            rec_method = strat.get("method_sl" if lang == "sl" else "method_en", "RTK / Static")
+            mp_risk = strat.get("multipath_sl" if lang == "sl" else "multipath_en", "—")
+            lat_s = analysis_context.get("wgs84_lat", "")
+            lon_s = analysis_context.get("wgs84_lon", "")
+            elev_s = analysis_context.get("station_elev_m")
+            elev_txt = f"{float(elev_s):.1f} m" if elev_s is not None else "—"
+            sug = analysis_context.get("suggested_open_point")
+            sug_line = ""
+            if isinstance(sug, dict):
+                sug_line = (
+                    f"\n- **Premik na bližnjo odprto točko:** `{sug['distance_m']} m` v azimutu `{sug['azimuth_deg']:.0f}°` "
+                    f"(ciljni SVF **`{sug['target_svf_pct']:.1f} %`**, WGS84 `{sug['lat']:.6f}°, {sug['lon']:.6f}°`)."
+                    if lang == "sl"
+                    else f"\n- **Nearby open point:** `{sug['distance_m']} m` at azimuth `{sug['azimuth_deg']:.0f}°` "
+                    f"(target SVF **`{sug['target_svf_pct']:.1f}%`**, WGS84 `{sug['lat']:.6f}°, {sug['lon']:.6f}°`)."
+                )
             if lang == "sl":
                 return (
-                    f"### Načrtovanje 24-urne GNSS izmere — **{place}** (`{analysis_context.get('event_date', '')}`)\n\n"
-                    f"**Metodologija in podatki:** Izračun 24-urne geometrije satelitov **GPS + Galileo + GLONASS** z upoštevanjem realne **360° maske ovir** iz **Copernicus DEM 30 m** (teren v 2,5 km) in zadnjega **Sentinel-2 10 m** (gozd in stavbe v 150 m) v projekciji **{crs}**.\n\n"
-                    f"**Podrobna interpretacija rezultatov:**\n"
-                    f"- **Povprečno število vidnih satelitov:** **`{gs.get('avg_vis_real', 0):.1f}`** (z ovirami) proti **`{gs.get('avg_vis_open', 0):.1f}`** (odprto nebo).\n"
-                    f"- **Geometrija PDOP:** minimalni PDOP **`{gs.get('min_pdop_real', 0):.2f}`**, povprečni PDOP **`{gs.get('mean_pdop_real', 0):.2f}`**.\n"
-                    f"- **Zastiranje neba zaradi reliefa in ovir:** **`{gs.get('sky_blocked_pct', 0):.1f} %`**.\n"
-                    f"- **Optimalna okna za RTK / statično izmero (PDOP ≤ 2,5 in ≥ 6 sat.):** **{wins}**.\n\n"
-                    f"**Predlogi za nadaljevanje:**\n"
-                    f"- *»Razloži, kaj pomeni PDOP in zakaj želimo vrednost pod 2,5.«*\n"
-                    f"- *»Pokaži analizo reliefa (DEM) za isto območje.«*"
+                    f"### 1. Ocena primernosti stojišča\n"
+                    f"Stojišče **{place}** (`WGS84 {lat_s}, {lon_s}`, `H = {elev_txt}`) dosega oceno primernosti **`{score_v}/100`** "
+                    f"(odprto nebo SVF **`{svf_p:.1f} %`**, povprečni PDOP **`{gs.get('mean_pdop_real', 0):.2f}`**, "
+                    f"vidnih **`{gs.get('avg_vis_real', 0):.1f}`** satelitov iz 4 konstelacij `GPS + GLONASS + Galileo + BeiDou`, "
+                    f"NOAA Kp **`{kp_i.get('kp', 2.0)}`**). Priporočena metoda: **{rec_method}**.\n\n"
+                    f"### 2. Glavne ovire in tveganje večpotnosti (Multipath)\n"
+                    f"- **Tveganje večpotnosti:** **{mp_risk}** (model ovir: `ESA WorldCover 10 m + Copernicus DEM 30 m`).\n"
+                    f"- **Zastiranje neba:** **`{100.0 - svf_p:.1f} %`**; največji kot horizonta **`{analysis_context.get('max_horizon_deg', '—')}°`**.\n\n"
+                    f"### 3. Kako prilagoditi in izboljšati izmero na terenu\n"
+                    f"- **Optimalna časovna okna:** **{wins}**.\n"
+                    f"- **Nastavitve sprejemnika:** vklopite vse 4 sisteme (`GPS + GLONASS + Galileo + BeiDou`), "
+                    f"uporabite višji drog (`2,5–3,0 m`) ali stativ ter preverite elevacijsko masko (`{analysis_context.get('cutoff_deg', 15):.0f}°`).{sug_line}\n\n"
+                    f"### 4. Predlog za naslednji korak\n"
+                    f"- Priložite terensko fotografijo neba s stojišča za lokalno preverbo previsov/daljnovodov ali prenesite RINEX/SP3/EOM efemeride za ta datum."
                 )
             return (
-                f"### 24-Hour GNSS Mission Plan — **{place}** (`{analysis_context.get('event_date', '')}`)\n\n"
-                f"- **Avg Visible Satellites:** `{gs.get('avg_vis_real', 0):.1f}` (obstructed) vs `{gs.get('avg_vis_open', 0):.1f}` (open sky).\n"
-                f"- **PDOP:** min `{gs.get('min_pdop_real', 0):.2f}`, mean `{gs.get('mean_pdop_real', 0):.2f}` | **Sky Blocked:** `{gs.get('sky_blocked_pct', 0):.1f}%`.\n"
-                f"- **Optimal Windows (PDOP ≤ 2.5):** **{wins}**."
+                f"### 1. Site Suitability Verdict\n"
+                f"Station **{place}** (`WGS84 {lat_s}, {lon_s}`, `H = {elev_txt}`) scores **`{score_v}/100`** "
+                f"(SVF **`{svf_p:.1f}%`**, mean PDOP **`{gs.get('mean_pdop_real', 0):.2f}`**, "
+                f"**`{gs.get('avg_vis_real', 0):.1f}`** visible satellites across 4 constellations, NOAA Kp **`{kp_i.get('kp', 2.0)}`**). "
+                f"Recommended method: **{rec_method}**.\n\n"
+                f"### 2. Main Obstructions & Multipath Risk\n"
+                f"- **Multipath risk:** **{mp_risk}** (`ESA WorldCover 10 m + Copernicus DEM 30 m`), sky blocked **`{100.0 - svf_p:.1f}%`**.\n\n"
+                f"### 3. Field Survey Adjustments\n"
+                f"- **Optimal Windows:** **{wins}**.{sug_line}\n\n"
+                f"### 4. Next Step\n"
+                f"- Upload a skyward field photo for local overhang checks or download RINEX/SP3/EOM products for this date."
             )
 
         if kind == "cloud_free_composite":
@@ -6754,6 +6947,46 @@ def _format_fusion_rationale_section(analysis_context: dict[str, Any] | None, la
     return "\n\n" + "\n".join(body_lines)
 
 
+def _build_gnss_narrative_system_prompt(lang_name: str, lang: str) -> str:
+    """Dedicated actionable Field-Geodesy system prompt for GNSS suitability & mission planning."""
+    if lang == "sl":
+        s1 = "1. **Ocena primernosti stojišča**"
+        s2 = "2. **Glavne ovire in tveganje večpotnosti (Multipath)**"
+        s3 = "3. **Kako prilagoditi in izboljšati izmero na terenu**"
+        s4 = "4. **Predlog za naslednji korak**"
+        verdict_opts = "*Primerno za RTK / Mejna primernost / Neprimerno za RTK — potrebna statika ali premik*"
+    else:
+        s1 = "1. **Site Suitability Verdict**"
+        s2 = "2. **Main Obstructions & Multipath Risk**"
+        s3 = "3. **How to Adjust & Improve the Field Survey**"
+        s4 = "4. **Suggested Next Step**"
+        verdict_opts = "*Suitable for RTK / Marginal suitability / Unsuitable for RTK — use Static or relocate*"
+
+    return (
+        f"You are a senior Field Geodesy & GNSS Surveying Engineer advising a surveyor about a specific GNSS station. "
+        f"Write a crisp, practical, directly actionable field report in clear, natural {lang_name} using clean Markdown.\n"
+        f"Exact computed GNSS visibility, 360° horizon obstruction (`ESA WorldCover 10 m + Copernicus DEM 30 m`), "
+        f"4-constellation SGP4 (`GPS + GLONASS + Galileo + BeiDou`), and NOAA Kp results are provided in JSON below.\n\n"
+        f"STRICT FORBIDDEN CONTENT (NEVER INCLUDE THESE):\n"
+        f"- NEVER write generic geographic/historical background sections or essays about valleys, towns, or regions.\n"
+        f"- NEVER write a generic remote-sensing methodology section, multi-satellite optical fusion essay, or optical index formulas.\n"
+        f"- NEVER print raw internal JSON/Python key names or draw ASCII bar charts.\n"
+        f"- NEVER invent numbers not present in the JSON.\n\n"
+        f"MANDATORY 4-PART FIELD-ADVISOR STRUCTURE (use these exact 4 headings):\n"
+        f"{s1}: Direct verdict in 2–3 crisp sentences giving the exact Site Score (/100), exact WGS84 & D96/TM (or UTM) coordinates, "
+        f"DEM elevation H [m], SVF %, min/avg PDOP, visible satellites across all 4 active constellations, NOAA Kp, and clear verdict ({verdict_opts}). "
+        f"Follow with a compact 5-row Markdown summary table containing ONLY the key numbers.\n"
+        f"{s2}: Concise diagnosis of WHAT is blocking the sky and from WHICH azimuth sectors (cite exact compass sectors and elevation angles from the horizon sector peaks, "
+        f"distance to nearest building/forest, and max horizon angle), and concretely explain the impact on carrier-phase ambiguity fixing (`Fixed` vs. `Float` / false-fix risk).\n"
+        f"{s3}: Concrete, tailored operational adjustments based on the actual numbers:\n"
+        f"  - **Method & duration:** Exact recommendation (e.g., RTK VRS SIGNAL with 2× independent initializations vs. Rapid Static 20–30 min vs. Static 45–60 min + RINEX post-processing).\n"
+        f"  - **Optimal time windows:** Cite the exact top 2–3 time windows (hours, avg/max PDOP, min/mean satellites) and state which window is safest for continuous lock.\n"
+        f"  - **Receiver & equipment setup:** Concrete advice on antenna pole height (e.g., raising from 2.0 m to 2.5–3.0 m or using a tripod), elevation cut-off mask (15° vs. 10°–12° in obstructed sites vs. 15°–20° to suppress low-angle multipath), enabling all 4 constellations (`GPS + GLONASS + Galileo + BeiDou`), and IMU tilt-compensation limits.\n"
+        f"  - **Point relocation or eccentric survey:** If a nearby open point is present in the JSON (distance in m, azimuth °, target SVF %, coordinates), explicitly recommend moving there OR setting up an eccentric RTK auxiliary point + total station (tahimetrija) tie-in.\n"
+        f"{s4}: At most 2–3 brief, practical one-line follow-ups (e.g., uploading a skyward field photo for local overhang/powerline verification, or downloading RINEX/SP3/EOM ephemerides for that exact date)."
+    )
+
+
 def generate_conversational_reply(
     user_message: str,
     chat_history: Sequence[dict[str, Any]] | None = None,
@@ -6782,6 +7015,8 @@ def generate_conversational_reply(
                 f"metric CRS, theme, element placements for North arrow, Scale bar, Legend, Grid style & spacing, Inset map, custom note if any), "
                 f"and warmly invite the user to ask for any further layout tweaks in natural language (e.g., moving elements, switching theme, changing grid spacing, or adding a caption)."
             )
+        elif is_post_analysis and isinstance(analysis_context, dict) and analysis_context.get("kind") == "gnss_plan":
+            sys_prompt = _build_gnss_narrative_system_prompt(lang_name, lang)
         elif is_post_analysis:
             fusion_instruction = (
                 "\n- **MANDATORY MULTI-SENSOR SUBSECTION**: Because `fusion_mode != 'single'`, you MUST include a dedicated subsection titled "

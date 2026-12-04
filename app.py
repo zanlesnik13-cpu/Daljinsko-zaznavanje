@@ -9008,12 +9008,18 @@ def _render_ai_chat_analysis_fragment(
         "synergy_optical_dem": t("ai_fusion_badge_opt_dem", lang=lang),
     }
     fusion_badge_txt = fusion_badge_map.get(f_mode_show, "")
-    if _actual_s_pills:
+    if ai_kind_show == "gnss_plan":
+        _g_consts_pill = list(((ai_res_show.get("gnss_result") or {}).get("constellations")) or GNSS_CONSTELLATIONS)
+        ai_sensor_short = " + ".join(_g_consts_pill) if _g_consts_pill else "GPS + GLONASS + Galileo + BeiDou"
+        fusion_badge_txt = (
+            "🛰️ Ovire: ESA WorldCover 10 m + Copernicus DEM"
+            if lang == "sl"
+            else "🛰️ Obstructions: ESA WorldCover 10 m + Copernicus DEM"
+        )
+    elif _actual_s_pills:
         ai_sensor_short = " + ".join(_actual_s_pills)
     elif ai_kind_show == "terrain_dem":
         ai_sensor_short = "Copernicus DEM 30 m"
-    elif ai_kind_show == "gnss_plan":
-        ai_sensor_short = "GPS + Galileo + GLONASS"
     elif f_mode_show == "temporal_landsat_s2":
         ai_sensor_short = "Landsat + Sentinel-2"
     elif f_mode_show == "synergy_sar_optical":
@@ -9600,19 +9606,25 @@ def _render_ai_chat_analysis_fragment(
         )
         svf_val = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
 
-        # Responsive 5-card KPI strip
+        # Responsive horizontal 5-card KPI strip
+        _k_card_st = (
+            "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:8px 10px;"
+            "display:flex;flex-direction:column;gap:2px;min-width:0;"
+        )
+        _k_lbl_st = "font-size:11px;font-weight:600;color:#64748B;text-transform:uppercase;letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
+        _k_val_st = "font-size:16px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;white-space:nowrap;"
         st.markdown(
-            f'<div class="dz-kpi-grid" style="margin:6px 0 8px 0;">'
-            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Vidni sateliti" if lang == "sl" else "Visible Sats"}</div>'
-            f'<div class="dz-kpi-val">{float(g_sum.get("avg_vis_real", 0.0)):.1f} / {float(g_sum.get("avg_vis_open", 0.0)):.1f}</div></div>'
-            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">Min / Povp. PDOP</div>'
-            f'<div class="dz-kpi-val">{min_pdop_s} / {mean_pdop_s}</div></div>'
-            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Odprto nebo (SVF)" if lang == "sl" else "Open Sky (SVF)"}</div>'
-            f'<div class="dz-kpi-val">{svf_val:.1f} %</div></div>'
-            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">NOAA Kp</div>'
-            f'<div class="dz-kpi-val">{kp_i.get("emoji", "🟢")} {kp_i.get("kp", 2.0)}</div></div>'
-            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Optimalno okno" if lang == "sl" else "Best Window"}</div>'
-            f'<div class="dz-kpi-val" style="font-size:15px;">{html.escape(best_win)}</div></div>'
+            f'<div class="dz-kpi-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:6px 0 10px 0;">'
+            f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">{"Vidni sateliti" if lang == "sl" else "Visible Sats"}</div>'
+            f'<div class="dz-kpi-val" style="{_k_val_st}">{float(g_sum.get("avg_vis_real", 0.0)):.1f} / {float(g_sum.get("avg_vis_open", 0.0)):.1f}</div></div>'
+            f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">Min / Povp. PDOP</div>'
+            f'<div class="dz-kpi-val" style="{_k_val_st}">{min_pdop_s} / {mean_pdop_s}</div></div>'
+            f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">{"Odprto nebo (SVF)" if lang == "sl" else "Open Sky (SVF)"}</div>'
+            f'<div class="dz-kpi-val" style="{_k_val_st}">{svf_val:.1f} %</div></div>'
+            f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">NOAA Kp</div>'
+            f'<div class="dz-kpi-val" style="{_k_val_st}">{kp_i.get("emoji", "🟢")} {kp_i.get("kp", 2.0)}</div></div>'
+            f'<div class="dz-kpi-card" style="{_k_card_st}"><div class="dz-kpi-lbl" style="{_k_lbl_st}">{"Optimalno okno" if lang == "sl" else "Best Window"}</div>'
+            f'<div class="dz-kpi-val" style="{_k_val_st}font-size:14.5px;">{html.escape(best_win)}</div></div>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -10498,7 +10510,7 @@ def _render_ai_chat_analysis_fragment(
     if ai_kind_show == "gnss_plan":
         if ai_res_show.get("csv_bytes"):
             st.download_button(
-                label=t("ai_btn_dl_csv"),
+                label="💾 Prenesi GNSS načrt izmere (.csv)" if lang == "sl" else "💾 Download GNSS Mission Plan (.csv)",
                 data=ai_res_show["csv_bytes"],
                 file_name=ai_res_show["csv_filename"],
                 mime="text/csv",
@@ -15240,6 +15252,29 @@ def main() -> None:
                         is_gnss_exec = action_now == "gnss_planning" or str(parsed_plan.get("task_type") or "") in ("gnss_plan", "gnss_planning")
                         if is_ephem_exec:
                             parsed_plan["nasa_token"] = st.session_state.get("sidebar_nasa_earthdata_token") or ""
+                        if is_gnss_exec:
+                            _pend_g_ctx = st.session_state.pop("pending_ai_gnss_context", None)
+                            if isinstance(_pend_g_ctx, dict) and _pend_g_ctx.get("lat") is not None and _pend_g_ctx.get("lon") is not None:
+                                parsed_plan["lat"] = round(float(_pend_g_ctx["lat"]), 6)
+                                parsed_plan["lon"] = round(float(_pend_g_ctx["lon"]), 6)
+                                parsed_plan["coords_locked"] = True
+                                if _pend_g_ctx.get("location_name"):
+                                    parsed_plan["place_name"] = str(_pend_g_ctx["location_name"])
+                                if _pend_g_ctx.get("plan_date"):
+                                    parsed_plan["survey_date"] = str(_pend_g_ctx["plan_date"])
+                                    parsed_plan["event_date"] = str(_pend_g_ctx["plan_date"])
+                                if _pend_g_ctx.get("session_start_hour") is not None:
+                                    parsed_plan["start_hour"] = int(_pend_g_ctx["session_start_hour"])
+                                if _pend_g_ctx.get("session_end_hour") is not None:
+                                    parsed_plan["end_hour"] = int(_pend_g_ctx["session_end_hour"])
+                                if _pend_g_ctx.get("ant_height_m") is not None:
+                                    parsed_plan["ant_height_m"] = float(_pend_g_ctx["ant_height_m"])
+                                if _pend_g_ctx.get("cutoff_deg") is not None:
+                                    parsed_plan["cutoff_deg"] = float(_pend_g_ctx["cutoff_deg"])
+                                if _pend_g_ctx.get("constellations"):
+                                    parsed_plan["constellations"] = list(_pend_g_ctx["constellations"])
+                                if isinstance(_pend_g_ctx.get("gnss_result"), dict) and not attached_photo_bytes:
+                                    parsed_plan["_precomputed_gnss_result"] = _pend_g_ctx["gnss_result"]
                         if is_gnss_exec and attached_photo_bytes:
                             _on_ai_prog(
                                 0.07,
@@ -16047,11 +16082,24 @@ def main() -> None:
                 width="stretch",
                 key="ws5_ask_ai_about_gnss_btn",
             ):
-                _q_lat = float(gnss_res["lat"])
-                _q_lon = float(gnss_res["lon"])
+                _q_lat = round(float(gnss_res["lat"]), 6)
+                _q_lon = round(float(gnss_res["lon"]), 6)
                 _q_dt = str(gnss_res.get("plan_date") or date.today().isoformat())
                 _q_sh = int(gnss_res.get("session_start_hour", 7))
                 _q_eh = int(gnss_res.get("session_end_hour", 18))
+                _q_loc = str(st.session_state.get("gnss_location_name") or "").strip()
+                st.session_state["pending_ai_gnss_context"] = {
+                    "lat": _q_lat,
+                    "lon": _q_lon,
+                    "plan_date": _q_dt,
+                    "session_start_hour": _q_sh,
+                    "session_end_hour": _q_eh,
+                    "ant_height_m": float(gnss_res.get("ant_height_m", 2.0)),
+                    "cutoff_deg": float(gnss_res.get("cutoff_deg", 15.0)),
+                    "constellations": list(gnss_res.get("constellations") or list(GNSS_CONSTELLATIONS)),
+                    "location_name": _q_loc or f"WGS84 ({_q_lat:.6f}°, {_q_lon:.6f}°)",
+                    "gnss_result": gnss_res,
+                }
                 st.session_state["ai_pending_chat_prompt"] = (
                     f"Pripravi podroben geodetski GNSS načrt izmere za stojišče WGS84 ({_q_lat:.6f}, {_q_lon:.6f}) "
                     f"za datum {_q_dt} med {_q_sh:02d}:00 in {_q_eh:02d}:00 ter oceni tveganje večpotnosti in priporočeno metodo (RTK/SIGNAL vs. Static)."
