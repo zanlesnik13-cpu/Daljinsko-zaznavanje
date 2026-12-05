@@ -3471,6 +3471,51 @@ def _execute_optical_thermal_synergy(
     return base_out
 
 
+def _sanitize_latin_place_name(
+    name: str | None,
+    *,
+    lat: float | None = None,
+    lon: float | None = None,
+    fallback: str = "",
+) -> str:
+    """Return a clean Latin place name (stripping CJK/Hangul/Arabic/Indic/Thai glyphs to prevent tofu boxes)."""
+    raw = str(name or "").strip()
+
+    def _has_non_latin(s: str) -> bool:
+        for ch in s:
+            cp = ord(ch)
+            if (
+                0x0590 <= cp <= 0x06FF
+                or 0x0750 <= cp <= 0x08FF
+                or 0x0900 <= cp <= 0x109F
+                or 0x1100 <= cp <= 0x11FF
+                or 0x1780 <= cp <= 0x17FF
+                or 0x2E80 <= cp <= 0x33FF
+                or 0x3400 <= cp <= 0x4DBF
+                or 0x4E00 <= cp <= 0x9FFF
+                or 0xAC00 <= cp <= 0xD7AF
+                or 0xF900 <= cp <= 0xFAFF
+                or 0xFB50 <= cp <= 0xFDFF
+                or 0xFE70 <= cp <= 0xFEFF
+                or 0xFF00 <= cp <= 0xFFEF
+            ):
+                return True
+        return False
+
+    if raw and not _has_non_latin(raw):
+        return raw
+    if raw:
+        latin_parts = [p.strip() for p in raw.split(",") if p.strip() and not _has_non_latin(p)]
+        if latin_parts:
+            return ", ".join(latin_parts)
+    fb = str(fallback or "").strip()
+    if fb and not _has_non_latin(fb):
+        return fb
+    if lat is not None and lon is not None:
+        return f"{float(lat):.4f}°, {float(lon):.4f}°"
+    return "AOI"
+
+
 def execute_ai_plan(
     plan: dict[str, Any],
     *,
@@ -3502,6 +3547,9 @@ def execute_ai_plan(
     else:
         _prog(0.08, f"Geokodiram lokacijo: {plan['place_name']}..." if lang == "sl" else f"Geocoding location: {plan['place_name']}...")
         lat, lon, resolved_label = resolve_plan_coordinates(plan, geocode_fn=geocode_fn, lang=lang)
+        resolved_label = _sanitize_latin_place_name(
+            resolved_label, lat=lat, lon=lon, fallback=str(plan.get("place_name") or "")
+        )
         # Always enforce exact local metric projection: EPSG:3794 in Slovenia, local auto-UTM globally!
         target_epsg = resolve_ai_metric_crs(lat, lon)
         bbox_4326, bbox_3794 = bbox_from_point_wgs84(lat, lon, float(plan["radius_m"]))
@@ -7503,7 +7551,7 @@ def generate_conversational_reply(
                 f"- **UNIFIED Δ MATH**: In any summary table or KPI mention, use `ts_start_val`, `ts_end_val`, and `ts_delta` (`ts_end_val - ts_start_val`) consistently so the math holds identically to the KPI card (`end - start == Δ`). Only mention `spatial_delta_mean` separately if explaining pixel-wise raster differences.\n"
                 f"- **EXACT FRAME COUNTS & TERMINOLOGY**: Distinguish clearly between `n_timeseries_points` (število datumov v časovni vrsti) and `n_visual_frames` (število vizualnih časovnih presekov / sličic v galeriji in Timelapse animaciji). In Slovenian, NEVER write 'časovnih okvar' — always write 'časovnih presekov' or 'sličic'.\n"
                 f"- NEVER invent numbers not present in the JSON.\n"
-                f"Organize your response into these 4 clear sections (with crisp headings in {lang_name}):\n"
+                f"Start with a crisp **3-bullet executive summary** titled **📌 Ključne ugotovitve na kratko** (or **📌 Key Findings at a Glance** in EN) highlighting the headline numbers, main spatial/temporal trend, and practical takeaway, and then organize the full report into these 4 clear sections (with crisp headings in {lang_name}):\n"
                 f"1. **Ozadje dogodka in območja** (or Background & Geographic Context in EN): Concise, insightful geographic/historical context about the analyzed place or event.\n"
                 f"2. **Metodologija in podatki** (Methodology & Data): Exact sensors, WHY they were chosen, exact date span, spatial resolution, rectangular AOI area in km², verified index formula, and projected metric CRS.{fusion_instruction}{archive_instruction}\n"
                 f"3. **Podrobna interpretacija rezultatov** (Detailed Interpretation of Results): Thoroughly explain EVERY key computed number from the JSON (`ha`, `km²`, `%`, min/mean/median/max, total Δ change, severity classes, snowline altitude, slope/relief, UHI cooling delta °C, or PDOP/satellite visibility & optimal windows), what those values physically mean on the ground, AND important scientific limitations/caveats.\n"

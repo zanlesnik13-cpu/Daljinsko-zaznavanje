@@ -167,17 +167,17 @@ def _stretch_channel_01(
         is_opt_refl = bool(
             optical_reflectance or (float(np.percentile(finite_vals, 99.0)) <= 1.25 and float(finite_vals.min()) >= -0.05)
         )
-        bright_frac = float(np.mean(finite_vals > 0.45)) if is_opt_refl else 0.0
-        if is_opt_refl and bright_frac > 0.10:
-            p_low, p_high = np.percentile(finite_vals, [1.0, 95.0])
-            land_vals = finite_vals[finite_vals <= 0.45]
-            if land_vals.size >= max(16, int(0.20 * finite_vals.size)):
-                land_p98 = float(np.percentile(land_vals, 98.0))
-                p_high = min(float(p_high), max(land_p98 * 1.20, 0.25))
+        bright_frac = float(np.mean(finite_vals > 0.35)) if is_opt_refl else 0.0
+        if is_opt_refl and bright_frac > 0.02:
+            land_vals = finite_vals[finite_vals <= 0.35]
+            if land_vals.size >= max(16, int(0.15 * finite_vals.size)):
+                p_low, p_high = np.percentile(land_vals, [2.0, 96.0])
+            else:
+                p_low, p_high = np.percentile(finite_vals, [2.0, 92.0])
             if abs(eff_gamma - 1.0) < 1e-6:
-                eff_gamma = 1.25
+                eff_gamma = 1.20
         else:
-            p_low, p_high = np.percentile(finite_vals, [2.0, 98.0])
+            p_low, p_high = np.percentile(finite_vals, [2.0, 96.0 if is_opt_refl else 98.0])
         if p_high <= p_low:
             p_low, p_high = float(finite_vals.min()), float(finite_vals.max())
     else:

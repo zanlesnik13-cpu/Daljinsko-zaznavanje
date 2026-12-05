@@ -414,13 +414,13 @@ table, [data-testid="stDataFrame"], [data-testid="stMetricValue"], .geo-meta-bar
 .geo-meta-strong { color: var(--text-primary); font-weight: 600; }
 .geo-meta-accent { color: var(--accent-text); font-weight: 600; }
 /* Top 5-Workspace Segmented Navigation Bar */
-.st-key-top_workspace_nav { margin-bottom: 0.35rem; }
-.st-key-top_workspace_nav [data-testid="stButtonGroup"] { background-color: #EEF2F6; border: 1px solid #DDE3EA; border-radius: 10px; padding: 4px 5px; display: inline-flex; width: 100%; }
-.st-key-top_workspace_nav [data-testid="stButtonGroup"] > div { flex-wrap: wrap !important; gap: 4px !important; width: 100%; }
-.st-key-top_workspace_nav [data-testid="stBaseButton-pills"], .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_control"] { background-color: transparent !important; border: 1px solid transparent !important; color: #475569 !important; font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 500 !important; border-radius: 7px !important; padding: 0.44rem 0.95rem !important; min-height: 2.4rem !important; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important; }
-.st-key-top_workspace_nav [data-testid="stBaseButton-pills"]:hover, .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_control"]:hover { background-color: #E2E8F0 !important; color: #0F172A !important; border-color: transparent !important; }
-.st-key-top_workspace_nav [data-testid="stBaseButton-pillsActive"], .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_controlActive"] { background-color: var(--nav-active-bg) !important; border: 1px solid var(--nav-active-bg) !important; color: #FFFFFF !important; font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 600 !important; border-radius: 7px !important; padding: 0.44rem 0.95rem !important; min-height: 2.4rem !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16) !important; }
-.st-key-top_workspace_nav [data-testid="stBaseButton-pillsActive"] p, .st-key-top_workspace_nav [data-testid="stBaseButton-segmented_controlActive"] p { color: #FFFFFF !important; font-weight: 600 !important; }
+[class*="st-key-top_workspace_nav"] { margin-bottom: 0.35rem; }
+[class*="st-key-top_workspace_nav"] [data-testid="stButtonGroup"] { background-color: #EEF2F6; border: 1px solid #DDE3EA; border-radius: 10px; padding: 4px 5px; display: inline-flex; width: 100%; }
+[class*="st-key-top_workspace_nav"] [data-testid="stButtonGroup"] > div { flex-wrap: wrap !important; gap: 4px !important; width: 100%; }
+[class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-pills"], [class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-segmented_control"] { background-color: transparent !important; border: 1px solid transparent !important; color: #475569 !important; font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 500 !important; border-radius: 7px !important; padding: 0.44rem 0.95rem !important; min-height: 2.4rem !important; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important; }
+[class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-pills"]:hover, [class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-segmented_control"]:hover { background-color: #E2E8F0 !important; color: #0F172A !important; border-color: transparent !important; }
+[class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-pillsActive"], [class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-segmented_controlActive"] { background-color: var(--nav-active-bg) !important; border: 1px solid var(--nav-active-bg) !important; color: #FFFFFF !important; font-family: var(--font-sans) !important; font-size: var(--text-body) !important; font-weight: 600 !important; border-radius: 7px !important; padding: 0.44rem 0.95rem !important; min-height: 2.4rem !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16) !important; }
+[class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-pillsActive"] p, [class*="st-key-top_workspace_nav"] [data-testid="stBaseButton-segmented_controlActive"] p { color: #FFFFFF !important; font-weight: 600 !important; }
 /* Filter & Mode Pills Across Entire App (Unmistakable Active State) */
 [data-testid="stButtonGroup"] > div { flex-wrap: wrap !important; }
 [data-testid="stBaseButton-pills"], [data-testid="stBaseButton-segmented_control"] { font-family: var(--font-sans) !important; font-size: var(--text-sm) !important; font-weight: 500 !important; border-radius: 7px !important; border: 1px solid #CBD5E1 !important; background-color: #FFFFFF !important; color: #334155 !important; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1) !important; }
@@ -472,6 +472,8 @@ button[data-baseweb="tab"][aria-selected="true"] { color: #1D4ED8 !important; fo
 @media (max-width: 768px) { .block-container { padding-top: 1.5rem !important; padding-left: 0.85rem !important; padding-right: 0.85rem !important; } .geo-header-title { font-size: 1.45rem !important; } .geo-meta-item { padding: 0 0.5rem; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 div[data-baseweb="select"] input, [data-baseweb="select"] input, [data-testid="stSelectbox"] input, .react-aria-ComboBox input { caret-color: transparent !important; cursor: pointer !important; user-select: none !important; -webkit-user-select: none !important; }
+[data-testid="stChatMessage"] [data-testid="stTabs"], [data-testid="stChatMessage"] [data-testid="stVerticalBlock"] { overflow-anchor: none !important; }
+[data-testid="stChatMessage"] [data-testid="stTabs"] [role="tabpanel"] { min-height: 510px; }
 </style>""",
     unsafe_allow_html=True,
 )
@@ -1304,9 +1306,254 @@ def _clear_loaded_products() -> None:
     gc.collect()
 
 
+def _decode_data_uri_to_rgba(uri: str | None) -> np.ndarray | None:
+    """Decode a ``data:image/png;base64,...`` overlay URI into an ``(H, W, 4)`` uint8 RGBA array."""
+    if not uri or not isinstance(uri, str):
+        return None
+    try:
+        import io
+        from PIL import Image
+
+        b64_part = uri.split(",", 1)[1] if "," in uri else uri
+        raw = base64.b64decode(b64_part)
+        with Image.open(io.BytesIO(raw)) as im:
+            return np.asarray(im.convert("RGBA"), dtype=np.uint8)
+    except Exception:
+        return None
+
+
+def _bbox_4326_to_metric_extent(bbox_4326: Sequence[float] | None, target_crs: str) -> tuple[float, float, float, float] | None:
+    """Project WGS84 ``[west, south, east, north]`` into metric ``(min_e, max_e, min_n, max_n)``."""
+    if not bbox_4326 or len(bbox_4326) != 4:
+        return None
+    try:
+        from pyproj import Transformer
+
+        w, s, e, n = [float(v) for v in bbox_4326]
+        tr = Transformer.from_crs("EPSG:4326", str(target_crs), always_xy=True)
+        xs, ys = tr.transform([w, e, w, e], [s, s, n, n])
+        return (float(min(xs)), float(max(xs)), float(min(ys)), float(max(ys)))
+    except Exception:
+        return None
+
+
+def _build_ai_custom_carto_layer(
+    ai_res: dict[str, Any],
+    choice_code: str,
+    *,
+    result_id: str,
+    lang: str = "sl",
+) -> dict[str, Any] | None:
+    """Build a ready-to-print 300 DPI Kartografija source dict from the exact active AI Assistant layer."""
+    if not isinstance(ai_res, dict):
+        return None
+    plan = ai_res.get("plan") or {}
+    ai_crs = str(ai_res.get("crs") or CRS_D96TM)
+    raw_place = str(ai_res.get("resolved_place") or plan.get("place_name") or "AOI").strip()
+    if _has_non_latin_script(raw_place):
+        raw_place = str(plan.get("place_name") or "").strip()
+        if not raw_place or _has_non_latin_script(raw_place):
+            lat_v = ai_res.get("lat")
+            lon_v = ai_res.get("lon")
+            raw_place = f"{float(lat_v):.4f}°, {float(lon_v):.4f}°" if (lat_v is not None and lon_v is not None) else "AOI"
+
+    frames_list: list[dict[str, Any]] = sorted(
+        [f for f in (ai_res.get("frames") or []) if isinstance(f, dict)],
+        key=lambda f: str(f.get("date") or ""),
+    )
+    idx_code = str(plan.get("index_name") or "NDVI").upper()
+    idx_spec = SPECTRAL_INDICES.get(idx_code, SPECTRAL_INDICES["NDVI"])
+    n_fr = len(frames_list)
+
+    # Resolve currently viewed t1, t2, and layer mode from live widget state
+    def_t1 = int(ai_res.get("default_t1_index", 0)) if n_fr else 0
+    if n_fr >= 2 and def_t1 >= n_fr - 1:
+        def_t1 = 0
+    idx_l = int(st.session_state.get(f"ai_mf_left_idx_{result_id}", def_t1)) if n_fr else 0
+    idx_r = int(st.session_state.get(f"ai_mf_right_idx_{result_id}", max(0, n_fr - 1))) if n_fr else 0
+    idx_l = max(0, min(idx_l, max(0, n_fr - 1)))
+    idx_r = max(0, min(idx_r, max(0, n_fr - 1)))
+    sw_mode = str(st.session_state.get(f"ai_chat_ts_sw_mode_{result_id}", "rgb") or "rgb")
+
+    bbox_4326 = ai_res.get("bbox_4326")
+    if not bbox_4326 and n_fr:
+        b_fr = frames_list[idx_r].get("bounds_4326")
+        if isinstance(b_fr, list) and len(b_fr) == 2:
+            bbox_4326 = [float(b_fr[0][1]), float(b_fr[0][0]), float(b_fr[1][1]), float(b_fr[1][0])]
+
+    extent_m = _bbox_4326_to_metric_extent(bbox_4326, ai_crs)
+    res_m = float(ai_res.get("actual_resolution_m") or plan.get("resolution_m") or 20.0)
+    prefix_lbl = "🤖 Iz AI pomočnika:" if lang == "sl" else "🤖 From AI Assistant:"
+
+    # Helper to construct RGBA layer dict from a frame + layer type
+    def _from_frame(fr: dict[str, Any], mode: str) -> dict[str, Any] | None:
+        dt_s = str(fr.get("date") or "")
+        plat_s = str(fr.get("platform") or fr.get("sensor_family") or "Satellite").strip()
+        fr_res = float(fr.get("resolution_m") or res_m)
+        fr_bnds = fr.get("bounds_4326")
+        fr_bbox = (
+            [float(fr_bnds[0][1]), float(fr_bnds[0][0]), float(fr_bnds[1][1]), float(fr_bnds[1][0])]
+            if (isinstance(fr_bnds, list) and len(fr_bnds) == 2)
+            else bbox_4326
+        )
+        fr_ext = _bbox_4326_to_metric_extent(fr_bbox, ai_crs) or extent_m
+
+        if mode == "rgb":
+            uri = fr.get("rgb_overlay_uri") or fr.get("index_overlay_uri")
+            rgba = _decode_data_uri_to_rgba(uri)
+            if rgba is None:
+                return None
+            return {
+                "id": "karto_custom_ai_layer",
+                "label": f"{prefix_lbl} {plat_s} RGB ({dt_s}) — {raw_place}",
+                "pre_styled_rgba": rgba,
+                "extent_m": fr_ext,
+                "raster": None,
+                "crs": ai_crs,
+                "is_rgb": True,
+                "bands": ["B04", "B03", "B02"],
+                "use_percentile_stretch": False,
+                "gamma": 1.0,
+                "cmap_name": "Greys_r",
+                "vmin": 0.0,
+                "vmax": 1.0,
+                "discrete_items": None,
+                "legend_title": f"{plat_s} RGB",
+                "legend_units": "",
+                "stats_summary": [
+                    ("Senzor" if lang == "sl" else "Sensor", plat_s),
+                    ("Datum" if lang == "sl" else "Date", dt_s),
+                    ("Ločljivost" if lang == "sl" else "Resolution", f"{int(round(fr_res))} m"),
+                ],
+                "default_title": f"{plat_s} RGB — {raw_place}",
+                "default_subtitle": f"{dt_s} | {format_crs_label(ai_crs, short=True)}",
+                "sensor_label": plat_s,
+                "date_label": dt_s,
+                "resolution_m": fr_res,
+                "tif_bytes": ai_res.get("tif_bytes"),
+                "tif_filename": ai_res.get("tif_filename") or f"AI_{plat_s}_RGB_{dt_s}.tif".replace(" ", "_"),
+                "file_stem": f"AI_{plat_s}_RGB_{dt_s}".replace(" ", "_"),
+                "aoi_bbox_4326": fr_bbox,
+                "aoi_polygon_4326": None,
+            }
+
+        # Spectral index or complementary layer
+        layer_code = idx_code if mode == "index" else str(mode).upper()
+        l_spec = SPECTRAL_INDICES.get(layer_code, idx_spec)
+        uri = (
+            fr.get("index_overlay_uri")
+            if mode == "index"
+            else (fr.get("extra_overlays") or {}).get(mode) or fr.get("index_overlay_uri")
+        )
+        rgba = _decode_data_uri_to_rgba(uri)
+        if rgba is None:
+            return None
+        is_swir_rgb = layer_code == "SWIR"
+        return {
+            "id": "karto_custom_ai_layer",
+            "label": f"{prefix_lbl} {plat_s} {layer_code} ({dt_s}) — {raw_place}",
+            "pre_styled_rgba": rgba,
+            "extent_m": fr_ext,
+            "raster": None,
+            "crs": ai_crs,
+            "is_rgb": is_swir_rgb,
+            "bands": ["B12", "B08", "B04"] if is_swir_rgb else None,
+            "use_percentile_stretch": False,
+            "gamma": 1.0,
+            "cmap_name": str(l_spec.get("cmap", "RdYlGn")),
+            "vmin": float(l_spec.get("vmin", -1.0)),
+            "vmax": float(l_spec.get("vmax", 1.0)),
+            "discrete_items": None,
+            "legend_title": f"{layer_code} ({plat_s})" if not is_swir_rgb else f"{plat_s} SWIR",
+            "legend_units": "",
+            "stats_summary": [
+                ("Indeks" if lang == "sl" else "Index", layer_code),
+                ("Datum" if lang == "sl" else "Date", dt_s),
+                ("Senzor" if lang == "sl" else "Sensor", plat_s),
+            ],
+            "default_title": f"{layer_code} — {raw_place}",
+            "default_subtitle": f"{plat_s} | {dt_s} | {format_crs_label(ai_crs, short=True)}",
+            "sensor_label": plat_s,
+            "date_label": dt_s,
+            "resolution_m": fr_res,
+            "tif_bytes": ai_res.get("tif_bytes"),
+            "tif_filename": ai_res.get("tif_filename") or f"AI_{layer_code}_{dt_s}.tif".replace(" ", "_"),
+            "file_stem": f"AI_{layer_code}_{dt_s}".replace(" ", "_"),
+            "aoi_bbox_4326": fr_bbox,
+            "aoi_polygon_4326": None,
+        }
+
+    if choice_code == "delta":
+        diff_da = ai_res.get("diff_da")
+        d1_s = frames_list[idx_l]["date"] if n_fr else str(plan.get("start_date") or "")
+        d2_s = frames_list[idx_r]["date"] if n_fr else str(plan.get("end_date") or "")
+        d_cmap = str(ai_res.get("delta_cmap") or "RdBu")
+        d_vmin = float(ai_res.get("delta_vmin", -0.5))
+        d_vmax = float(ai_res.get("delta_vmax", 0.5))
+        rgba_d = None if diff_da is not None else _decode_data_uri_to_rgba(ai_res.get("delta_overlay_uri"))
+        if diff_da is None and rgba_d is None:
+            return _from_frame(frames_list[idx_r], "index") if n_fr else None
+        return {
+            "id": "karto_custom_ai_layer",
+            "label": f"{prefix_lbl} Δ {idx_code} ({d1_s[:4]} → {d2_s[:4]}) — {raw_place}",
+            "pre_styled_rgba": rgba_d,
+            "extent_m": extent_m,
+            "raster": diff_da,
+            "crs": ai_crs,
+            "is_rgb": False,
+            "bands": None,
+            "use_percentile_stretch": False,
+            "gamma": 1.0,
+            "cmap_name": d_cmap,
+            "vmin": d_vmin,
+            "vmax": d_vmax,
+            "discrete_items": None,
+            "legend_title": f"Δ {idx_code} ({d1_s[:4]} → {d2_s[:4]})",
+            "legend_units": "",
+            "stats_summary": [
+                ("Obdobje" if lang == "sl" else "Period", f"{d1_s} → {d2_s}"),
+                ("Indeks" if lang == "sl" else "Index", f"Δ {idx_code}"),
+            ],
+            "default_title": f"Karta sprememb Δ {idx_code} — {raw_place}" if lang == "sl" else f"Change Map Δ {idx_code} — {raw_place}",
+            "default_subtitle": f"{d1_s} → {d2_s} | {format_crs_label(ai_crs, short=True)}",
+            "sensor_label": str(ai_res.get("used_sensors_label") or plan.get("sensor") or "Satellite"),
+            "date_label": f"{d1_s} → {d2_s}",
+            "resolution_m": res_m,
+            "tif_bytes": ai_res.get("tif_bytes"),
+            "tif_filename": ai_res.get("tif_filename") or f"AI_Delta_{idx_code}_{d1_s}_{d2_s}.tif",
+            "file_stem": f"AI_Delta_{idx_code}_{d1_s}_{d2_s}".replace(" ", "_"),
+            "aoi_bbox_4326": bbox_4326,
+            "aoi_polygon_4326": None,
+        }
+
+    if n_fr:
+        if choice_code == "t1_rgb":
+            return _from_frame(frames_list[idx_l], "rgb")
+        if choice_code == "t2_rgb":
+            return _from_frame(frames_list[idx_r], "rgb")
+        if choice_code == "t2_index":
+            return _from_frame(frames_list[idx_r], "index")
+        # "current": match user's exact active comparison layer (RGB / index / extra) on t2
+        return _from_frame(frames_list[idx_r], sw_mode)
+
+    # Fallback to diff_da if no frames list
+    if ai_res.get("diff_da") is not None:
+        return _build_ai_custom_carto_layer(ai_res, "delta", result_id=result_id, lang=lang)
+    return None
+
+
 def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
     """Samodejno odkrije vse trenutno naložene/izračunane rastre iz Zavihkov 1–3 za izdelavo karte."""
     sources: list[dict[str, Any]] = []
+
+    # 0. Explicit active layer sent directly from AI Assistant ("Pošlji v izdelavo karte")
+    custom_ai_layer = st.session_state.get("karto_custom_ai_layer")
+    if isinstance(custom_ai_layer, dict) and (
+        custom_ai_layer.get("pre_styled_rgba") is not None
+        or custom_ai_layer.get("raster") is not None
+        or custom_ai_layer.get("is_lazy_gee")
+    ):
+        sources.append(custom_ai_layer)
 
     # 1. Tab 1: Loaded satellite scene (RGB / NIR / SWIR / SAR VV / VH / SAR_FC)
     ds_t1 = st.session_state.get("loaded_scene_ds")
@@ -12152,42 +12399,104 @@ def _render_ai_chat_analysis_fragment(
     if ai_kind_show == "gnss_plan":
         pass
     elif ai_kind_show in ("time_series", "time_series_and_comparison"):
-        if ai_res_show.get("tif_bytes"):
+        _has_frames_ts = bool(ai_res_show.get("frames"))
+        _has_diff_ts = bool(ai_res_show.get("diff_da") is not None or ai_res_show.get("delta_overlay_uri"))
+        _has_tif_ts = bool(ai_res_show.get("tif_bytes"))
+        if _has_frames_ts or _has_diff_ts or _has_tif_ts:
             _crs_btn_lbl = format_crs_label(ai_crs_show, short=True)
             _send_carto_lbl = (
-                f"🗺️ Pošlji v Izdelavo karte ({_crs_btn_lbl})"
+                f"🗺️ Pošlji v izdelavo karte ({_crs_btn_lbl})"
                 if lang == "sl"
                 else f"🗺️ Send to Map Composer ({_crs_btn_lbl})"
             )
-            ac1, ac2 = st.columns(2)
-            with ac1:
-                st.download_button(
-                    label=t("ai_btn_dl_tif"),
-                    data=ai_res_show["tif_bytes"],
-                    file_name=ai_res_show["tif_filename"],
-                    mime="image/tiff",
-                    width="stretch",
-                    key=f"ai_chat_dl_tif_{result_id}",
-                )
-            with ac2:
-                if st.button(
-                    _send_carto_lbl,
-                    type="primary",
-                    width="stretch",
-                    key=f"ai_chat_send_carto_{result_id}",
-                ):
-                    st.session_state["tab6_ai_result"] = ai_res_show
-                    st.session_state["tab4_pending_source_select"] = "tab6_ai"
-                    st.session_state["tab6_sent_to_carto"] = True
-                    st.session_state["pending_workspace"] = "ws_geo"
-                    st.rerun(scope="app")
+            _export_opts: list[str] = []
+            if _has_frames_ts:
+                _export_opts.extend(["current", "t1_rgb", "t2_rgb", "t2_index"])
+            if _has_diff_ts:
+                _export_opts.append("delta")
+            if not _export_opts:
+                _export_opts = ["delta"]
+            _export_lbls = {
+                "current": "Trenutni prikaz (t2 RGB / indeks)" if lang == "sl" else "Current view (t2 RGB / index)",
+                "t1_rgb": "Začetni posnetek (t1)" if lang == "sl" else "Initial scene (t1)",
+                "t2_rgb": "Končni posnetek (t2)" if lang == "sl" else "Latest scene (t2)",
+                "t2_index": "Spektralni indeks (t2)" if lang == "sl" else "Spectral index (t2)",
+                "delta": "Karta sprememb (Δ)" if lang == "sl" else "Change map (Δ)",
+            }
+            if _has_tif_ts:
+                ac0, ac1, ac2 = st.columns([1.35, 1.0, 1.15], vertical_alignment="bottom")
+                with ac0:
+                    chosen_carto_export = st.selectbox(
+                        "Sloj za izvoz v karto:" if lang == "sl" else "Layer to export to map:",
+                        options=_export_opts,
+                        index=0,
+                        format_func=lambda k: _export_lbls.get(k, k),
+                        key=f"ai_chat_carto_layer_pick_{result_id}",
+                    )
+                with ac1:
+                    st.download_button(
+                        label=t("ai_btn_dl_tif"),
+                        data=ai_res_show["tif_bytes"],
+                        file_name=ai_res_show["tif_filename"],
+                        mime="image/tiff",
+                        width="stretch",
+                        key=f"ai_chat_dl_tif_{result_id}",
+                    )
+                with ac2:
+                    if st.button(
+                        _send_carto_lbl,
+                        type="primary",
+                        width="stretch",
+                        key=f"ai_chat_send_carto_{result_id}",
+                    ):
+                        _custom_l = _build_ai_custom_carto_layer(
+                            ai_res_show, str(chosen_carto_export), result_id=result_id, lang=lang
+                        )
+                        st.session_state["tab6_ai_result"] = ai_res_show
+                        if _custom_l is not None:
+                            st.session_state["karto_custom_ai_layer"] = _custom_l
+                            st.session_state["tab4_pending_source_select"] = "karto_custom_ai_layer"
+                        else:
+                            st.session_state["tab4_pending_source_select"] = "tab6_ai"
+                        st.session_state["tab6_sent_to_carto"] = True
+                        st.session_state["_pending_nav_ws"] = "ws_geo"
+                        st.rerun(scope="app")
+            else:
+                ac0, ac2 = st.columns([1.5, 1.2], vertical_alignment="bottom")
+                with ac0:
+                    chosen_carto_export = st.selectbox(
+                        "Sloj za izvoz v karto:" if lang == "sl" else "Layer to export to map:",
+                        options=_export_opts,
+                        index=0,
+                        format_func=lambda k: _export_lbls.get(k, k),
+                        key=f"ai_chat_carto_layer_pick_{result_id}",
+                    )
+                with ac2:
+                    if st.button(
+                        _send_carto_lbl,
+                        type="primary",
+                        width="stretch",
+                        key=f"ai_chat_send_carto_{result_id}",
+                    ):
+                        _custom_l = _build_ai_custom_carto_layer(
+                            ai_res_show, str(chosen_carto_export), result_id=result_id, lang=lang
+                        )
+                        st.session_state["tab6_ai_result"] = ai_res_show
+                        if _custom_l is not None:
+                            st.session_state["karto_custom_ai_layer"] = _custom_l
+                            st.session_state["tab4_pending_source_select"] = "karto_custom_ai_layer"
+                        else:
+                            st.session_state["tab4_pending_source_select"] = "tab6_ai"
+                        st.session_state["tab6_sent_to_carto"] = True
+                        st.session_state["_pending_nav_ws"] = "ws_geo"
+                        st.rerun(scope="app")
     else:
         has_tif = bool(ai_res_show.get("tif_bytes"))
         has_gee_carto = bool(isinstance(ai_res_show.get("gee_tile_res"), dict) and ai_res_show["gee_tile_res"].get("tile_url"))
         if has_tif or has_gee_carto:
             _crs_btn_lbl = format_crs_label(ai_crs_show, short=True)
             _send_carto_lbl = (
-                f"🗺️ Pošlji v Izdelavo karte ({_crs_btn_lbl})"
+                f"🗺️ Pošlji v izdelavo karte ({_crs_btn_lbl})"
                 if lang == "sl"
                 else f"🗺️ Send to Map Composer ({_crs_btn_lbl})"
             )
@@ -12209,10 +12518,11 @@ def _render_ai_chat_analysis_fragment(
                         width="stretch",
                         key=f"ai_chat_send_carto_{result_id}",
                     ):
+                        st.session_state.pop("karto_custom_ai_layer", None)
                         st.session_state["tab6_ai_result"] = ai_res_show
                         st.session_state["tab4_pending_source_select"] = "tab6_ai"
                         st.session_state["tab6_sent_to_carto"] = True
-                        st.session_state["pending_workspace"] = "ws_geo"
+                        st.session_state["_pending_nav_ws"] = "ws_geo"
                         st.rerun(scope="app")
             else:
                 if st.button(
@@ -12221,10 +12531,11 @@ def _render_ai_chat_analysis_fragment(
                     width="stretch",
                     key=f"ai_chat_send_carto_{result_id}",
                 ):
+                    st.session_state.pop("karto_custom_ai_layer", None)
                     st.session_state["tab6_ai_result"] = ai_res_show
                     st.session_state["tab4_pending_source_select"] = "tab6_ai"
                     st.session_state["tab6_sent_to_carto"] = True
-                    st.session_state["pending_workspace"] = "ws_geo"
+                    st.session_state["_pending_nav_ws"] = "ws_geo"
                     st.rerun(scope="app")
 
     with st.expander(t("ai_copy_expander"), expanded=False):
@@ -13126,12 +13437,15 @@ def main() -> None:
     if pending_toast:
         st.toast(str(pending_toast))
 
-    pending_ws = st.session_state.pop("pending_workspace", None)
+    pending_ws = st.session_state.pop("_pending_nav_ws", None) or st.session_state.pop("pending_workspace", None)
     if pending_ws == "ws_analysis":
         pending_ws = "ws_explore"
     if pending_ws in WORKSPACE_KEYS:
         st.session_state["active_workspace"] = pending_ws
+        _nav_v = int(st.session_state.get("_top_ws_nav_ver", 0)) + 1
+        st.session_state["_top_ws_nav_ver"] = _nav_v
         st.session_state["top_workspace_nav"] = pending_ws
+        st.session_state[f"top_workspace_nav_v{_nav_v}"] = pending_ws
     if st.session_state.get("active_workspace") == "ws_analysis":
         st.session_state["active_workspace"] = "ws_explore"
     if st.session_state.get("top_workspace_nav") == "ws_analysis":
@@ -13394,16 +13708,22 @@ def main() -> None:
                     st.rerun()
 
     # 5-Workspace Top Navigation (izvede se SAMO aktivni delovni prostor -> 3–5× hitrejše delovanje!)
+    _nav_ver_now = int(st.session_state.get("_top_ws_nav_ver", 0))
+    _nav_key_now = f"top_workspace_nav_v{_nav_ver_now}"
+    _cur_ws_def = str(st.session_state.get("active_workspace", "ws_explore"))
+    if _cur_ws_def not in WORKSPACE_KEYS:
+        _cur_ws_def = "ws_explore"
     active_ws = _touch_selector(
         t("ws_nav_label"),
         options=WORKSPACE_KEYS,
-        default=str(st.session_state.get("active_workspace", "ws_explore")),
+        default=_cur_ws_def,
         format_func=lambda k, _lang=lang: t(k, lang=_lang),
-        key="top_workspace_nav",
+        key=_nav_key_now,
         label_visibility="collapsed",
         use_pills=True,
     )
     st.session_state["active_workspace"] = active_ws
+    st.session_state["top_workspace_nav"] = active_ws
 
     items: list[Any] = st.session_state["stac_items"]
     summary_df: pd.DataFrame = st.session_state["stac_summary_df"]

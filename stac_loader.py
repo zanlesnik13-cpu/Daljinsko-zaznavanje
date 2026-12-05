@@ -2291,7 +2291,7 @@ def assess_scene_analysis_reliability(
         year = 2000
 
     if year < int(min_reliable_year):
-        return False, "vizualni arhiv (<1990)"
+        return False, "starejši arhiv (pred 1990)"
     if float(saturated_pct) > 5.0 or float(valid_pct) < 80.0:
         return False, "nasičenost/šum"
     return True, ""

@@ -1002,7 +1002,7 @@ def _stretch_rgb_for_pil(
     bands: Sequence[str],
     y_coords: np.ndarray,
 ) -> np.ndarray:
-    """Compose a north-up uint8 (H, W, 3) array using clean 2–98% stretch on finite reflectance in (0, 1]."""
+    """Compose a north-up uint8 (H, W, 3) array using cloud-robust non-cloud 2–96% stretch + adaptive gamma."""
     channels: list[np.ndarray] = []
     valid = np.ones(ds[bands[0]].shape, dtype=bool)
     for b in bands:
@@ -1010,21 +1010,57 @@ def _stretch_rgb_for_pil(
         valid &= np.isfinite(arr)
         channels.append(arr)
 
+    # Mask bright white clouds (all RGB > 0.35) and optional SCL/QA_PIXEL cloud flags when computing stretch percentiles
+    non_cloud = valid.copy()
+    if len(channels) >= 3:
+        all_bright = (
+            np.where(np.isfinite(channels[0]), channels[0], 0.0) > 0.35
+        ) & (
+            np.where(np.isfinite(channels[1]), channels[1], 0.0) > 0.35
+        ) & (
+            np.where(np.isfinite(channels[2]), channels[2], 0.0) > 0.35
+        )
+        non_cloud &= ~all_bright
+    if "SCL" in ds.data_vars:
+        try:
+            scl_v = np.asarray(ds["SCL"].values)
+            if scl_v.shape == valid.shape:
+                non_cloud &= ~np.isin(scl_v, [3, 8, 9, 10])
+        except Exception:
+            pass
+    elif "QA_PIXEL" in ds.data_vars:
+        try:
+            qa_v = np.asarray(ds["QA_PIXEL"].values)
+            if qa_v.shape == valid.shape:
+                qa_u = np.where(np.isfinite(qa_v), qa_v, 0).astype(np.uint16)
+                non_cloud &= ((qa_u & ((1 << 3) | (1 << 4))) == 0)
+        except Exception:
+            pass
+
     bg_rgb = (226, 232, 240)  # Neutral cartographic slate #E2E8F0
     out_ch: list[np.ndarray] = []
     for idx, arr in enumerate(channels):
         arr_c = np.where(np.isfinite(arr), np.clip(arr, np.float32(0.0), np.float32(1.0)), np.nan)
-        fin = arr_c[np.isfinite(arr_c) & (arr_c > 0.0) & (arr_c <= 1.0)]
+        land_mask = non_cloud & np.isfinite(arr_c) & (arr_c > 0.0) & (arr_c <= 1.0)
+        fin = arr_c[land_mask]
+        used_land_mask = fin.size >= 32
+        if not used_land_mask:
+            fin = arr_c[np.isfinite(arr_c) & (arr_c > 0.0) & (arr_c <= 1.0)]
         if fin.size == 0:
             fin = arr_c[np.isfinite(arr_c)]
         if fin.size == 0:
             stretched = np.zeros_like(arr, dtype=np.float32)
         else:
-            lo, hi = np.percentile(fin, [2.0, 98.0])
+            p_hi_q = 96.0 if used_land_mask else 92.0
+            lo, hi = np.percentile(fin, [2.0, p_hi_q])
             if hi <= lo:
                 lo, hi = float(fin.min()), float(fin.max())
             denom = max(float(hi - lo), 1e-6)
             stretched = np.clip((arr_c - np.float32(lo)) / np.float32(denom), 0.0, 1.0)
+            # Gentle gamma lift if scene is dark (e.g. hazy/shadowed Landsat 8)
+            med_b = float(np.nanmedian(stretched[land_mask])) if used_land_mask else float(np.nanmedian(stretched))
+            if np.isfinite(med_b) and med_b < 0.30:
+                stretched = np.power(stretched, np.float32(1.0 / 1.20))
         u8 = np.where(valid, np.clip(np.round(stretched * 255.0), 0, 255), bg_rgb[idx]).astype(
             np.uint8
         )
