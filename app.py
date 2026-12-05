@@ -6858,7 +6858,266 @@ def _render_tab2_index_viewer_fragment(
         )
 
 
-@st.fragment
+def _ws2_all_core_bands_for_sensor(sensor: str, layer_mode: str) -> list[str]:
+    """Return a compact superset of bands so switching RGB <-> NDVI/NDBI/NDWI/NDSI/NBR is instant (<1s) from cache."""
+    s_norm = str(sensor or SENSOR_S2).strip().lower()
+    lm = str(layer_mode or "RGB").strip().upper()
+    if s_norm == SENSOR_S1:
+        return ["vv", "vh"]
+    if s_norm == SENSOR_S2:
+        return ["B02", "B03", "B04", "B05", "B08", "B11", "B12", "SCL"]
+    if s_norm == SENSOR_LANDSAT:
+        bands = ["B02", "B03", "B04", "B08", "B11", "B12", "QA_PIXEL"]
+        if lm == "LST":
+            bands.append("ST_B10")
+        return bands
+    if lm in SPECTRAL_INDICES:
+        return get_required_bands_for_sensor(sensor, lm, include_cloud_mask=False)
+    return ["B02", "B03", "B04", "B08", "B11", "B12"]
+
+
+def _fetch_ws2_comp_cached_bundle(
+    *,
+    cache_key: tuple[Any, ...],
+    chosen_groups: list[Any],
+    chosen_dates: list[str],
+    bbox_4326: Sequence[float],
+    target_epsg: str,
+    resolution: float,
+    sensor: str,
+    layer_mode: str,
+    aoi_polygon_4326: dict[str, Any] | None,
+    all_candidates: Sequence[Any],
+    candidates_by_date: dict[str, Any] | None,
+    auto_cloud_fallback: bool,
+    same_season_months: tuple[int, ...] | None,
+) -> dict[str, Any]:
+    """Download core bands for 2–3 dates concurrently ONCE and cache them in session_state for instant layer switching."""
+    from concurrent.futures import ThreadPoolExecutor
+    from casovne_vrste import load_clear_scene_with_fallback
+
+    existing = st.session_state.get("ws2_comp_ds_cache")
+    req_bands = _ws2_all_core_bands_for_sensor(sensor, layer_mode)
+    if (
+        isinstance(existing, dict)
+        and existing.get("key") == cache_key
+        and all(b in (existing.get("bands_loaded") or []) for b in req_bands)
+    ):
+        return existing
+
+    is_sar = str(sensor) == SENSOR_S1
+
+    def _load_one(idx_i: int, grp_i: Any, d_str: str) -> tuple[int, str, xr.Dataset, dict[str, Any]]:
+        c_pool: list[Any] = []
+        if candidates_by_date and str(d_str) in candidates_by_date:
+            c_pool.extend(candidates_by_date[str(d_str)])
+        if all_candidates:
+            c_pool.extend(all_candidates)
+        if not c_pool:
+            c_pool = [grp_i]
+        ds_ep, fb_info = load_clear_scene_with_fallback(
+            target_date=str(d_str),
+            all_candidates=c_pool,
+            bbox_4326=bbox_4326,
+            target_epsg=target_epsg,
+            sensor=sensor,
+            resolution=float(resolution),
+            min_clear_pct=75.0,
+            bands=req_bands,
+            primary_group=grp_i,
+            aoi_polygon_4326=aoi_polygon_4326,
+            auto_fallback=bool(auto_cloud_fallback and not is_sar),
+            same_season_months=same_season_months,
+        )
+        return idx_i, str(fb_info.get("actual_date") or d_str), ds_ep, fb_info
+
+    loaded_rows: list[tuple[int, str, xr.Dataset, dict[str, Any]]] = []
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(chosen_groups)))) as ex:
+        futs = [ex.submit(_load_one, i, g, d) for i, (g, d) in enumerate(zip(chosen_groups, chosen_dates))]
+        for f in futs:
+            loaded_rows.append(f.result())
+    loaded_rows.sort(key=lambda r: r[0])
+
+    bundle = {
+        "key": cache_key,
+        "sensor": sensor,
+        "crs": str(target_epsg),
+        "resolution_m": int(round(float(resolution))),
+        "bbox_4326": list(bbox_4326),
+        "bands_loaded": list(req_bands),
+        "dates": [r[1] for r in loaded_rows],
+        "datasets": [r[2] for r in loaded_rows],
+        "replacements": [r[3] for r in loaded_rows if isinstance(r[3], dict) and r[3].get("replaced")],
+    }
+    st.session_state["ws2_comp_ds_cache"] = bundle
+    return bundle
+
+
+def _build_ws2_comp_res_from_bundle(
+    bundle: dict[str, Any],
+    layer_mode: str,
+    *,
+    mask_clouds: bool = True,
+) -> dict[str, Any]:
+    """Instantly build swipe overlays, side-by-side PNGs, and Δ DataArray from cached WS2 scene datasets (<1s)."""
+    from PIL import Image
+    from casovne_vrste import _stretch_rgb_for_pil, pil_to_png_bytes, render_dataarray_to_pil
+
+    sensor = str(bundle["sensor"])
+    target_crs = str(bundle["crs"])
+    res_m = int(bundle["resolution_m"])
+    dates = list(bundle["dates"])
+    datasets: list[xr.Dataset] = list(bundle["datasets"])
+    is_sar = sensor == SENSOR_S1
+    lm = str(layer_mode or "RGB").strip().upper()
+    is_rgb_like = (not is_sar) and lm in ("RGB", "NIR")
+
+    swipe_pngs: list[bytes] = []
+    strip_pngs: list[bytes] = []
+    overlay_uris: list[str] = []
+    overlay_bounds: list[list[list[float]]] = []
+    das: list[xr.DataArray] = []
+    target_sz: tuple[int, int] | None = None
+
+    for ds_raw, dt_s in zip(datasets, dates):
+        y_coords = np.asarray(ds_raw.coords["y"].values, dtype=np.float64)
+        if is_rgb_like:
+            rgb_bands = ["B04", "B03", "B02"] if lm == "RGB" else ["B08", "B04", "B03"]
+            uri_o, bnds_o = raster_to_map_overlay_png(
+                ds_raw,
+                src_epsg=target_crs,
+                is_rgb=True,
+                bands=rgb_bands,
+                max_width=1300,
+            )
+            rgb_u8 = _stretch_rgb_for_pil(ds_raw, rgb_bands, y_coords)
+            pil_im = Image.fromarray(rgb_u8, mode="RGB")
+            if target_sz is None:
+                target_sz = pil_im.size
+            elif pil_im.size != target_sz:
+                pil_im = pil_im.resize(target_sz, Image.Resampling.BILINEAR)
+            png_b = pil_to_png_bytes(pil_im)
+            swipe_pngs.append(png_b)
+            strip_pngs.append(png_b)
+            overlay_uris.append(uri_o)
+            overlay_bounds.append(bnds_o)
+        elif is_sar:
+            da_m = extract_sar_metric(ds_raw, lm)
+            s_spec = SAR_METRICS[lm]
+            uri_o, bnds_o = raster_to_map_overlay_png(
+                da_m,
+                src_epsg=target_crs,
+                is_rgb=False,
+                cmap_name=str(s_spec["cmap"]),
+                vmin=float(s_spec["vmin"]),
+                vmax=float(s_spec["vmax"]),
+                max_width=1300,
+            )
+            pil_im = render_dataarray_to_pil(
+                da_m,
+                cmap_name=str(s_spec["cmap"]),
+                vmin=float(s_spec["vmin"]),
+                vmax=float(s_spec["vmax"]),
+                stamp_text=f"{dt_s} | {lm}",
+                max_width=700,
+                target_size=target_sz,
+            )
+            if target_sz is None:
+                target_sz = pil_im.size
+            png_b = pil_to_png_bytes(pil_im)
+            swipe_pngs.append(png_b)
+            strip_pngs.append(png_b)
+            overlay_uris.append(uri_o)
+            overlay_bounds.append(bnds_o)
+            das.append(da_m)
+        else:
+            ds_use = ds_raw
+            if mask_clouds:
+                ds_use, _ = apply_cloud_mask(ds_raw, mask_clouds=True, sensor=sensor)
+            da_m = compute_index(ds_use, lm)
+            i_spec = SPECTRAL_INDICES[lm]
+            uri_o, bnds_o = raster_to_map_overlay_png(
+                da_m,
+                src_epsg=target_crs,
+                is_rgb=False,
+                cmap_name=str(i_spec["cmap"]),
+                vmin=float(i_spec["vmin"]),
+                vmax=float(i_spec["vmax"]),
+                max_width=1300,
+            )
+            pil_im = render_dataarray_to_pil(
+                da_m,
+                cmap_name=str(i_spec["cmap"]),
+                vmin=float(i_spec["vmin"]),
+                vmax=float(i_spec["vmax"]),
+                stamp_text=f"{dt_s} | {lm}",
+                max_width=700,
+                target_size=target_sz,
+            )
+            if target_sz is None:
+                target_sz = pil_im.size
+            png_b = pil_to_png_bytes(pil_im)
+            swipe_pngs.append(png_b)
+            strip_pngs.append(png_b)
+            overlay_uris.append(uri_o)
+            overlay_bounds.append(bnds_o)
+            das.append(da_m)
+
+    da_first = das[0] if len(das) >= 2 else None
+    da_last = das[-1] if len(das) >= 2 else None
+    diff_da = None
+    diff_tif = None
+    diff_fname = None
+    if da_first is not None and da_last is not None:
+        from rasterio.enums import Resampling as _RioResamp
+
+        da_l_al = da_last
+        if da_l_al.shape != da_first.shape or da_l_al.rio.transform() != da_first.rio.transform():
+            da_l_al = da_l_al.rio.reproject_match(da_first, resampling=_RioResamp.bilinear)
+        diff_vals = (da_l_al.values.astype(np.float32) - da_first.values.astype(np.float32))
+        diff_da = xr.DataArray(diff_vals, dims=da_first.dims, coords=da_first.coords, name=f"Delta_{lm}")
+        if da_first.rio.crs is not None:
+            diff_da = diff_da.rio.write_crs(da_first.rio.crs, inplace=False)
+        diff_da = diff_da.rio.write_nodata(np.nan, inplace=False)
+        diff_tif = export_to_geotiff_bytes(diff_da, target_epsg=target_crs)
+        epsg_num = target_crs.replace("EPSG:", "")
+        prefix = SENSOR_META.get(sensor, SENSOR_META[SENSOR_S2])["file_prefix"]
+        diff_fname = f"{prefix}_delta_{lm}_{dates[0]}_to_{dates[-1]}_EPSG{epsg_num}_{res_m}m.tif"
+
+        st.session_state["tab3_change_t1"] = da_first
+        st.session_state["tab3_change_t2"] = da_last
+        st.session_state["tab3_change_diff"] = diff_da
+        st.session_state["tab3_change_meta"] = {
+            "sensor": sensor,
+            "index_key": lm,
+            "date_t1": dates[0],
+            "date_t2": dates[-1],
+            "crs": target_crs,
+            "resolution_m": res_m,
+        }
+        st.session_state["tab3_change_tif_bytes"] = diff_tif
+        st.session_state["tab3_change_tif_filename"] = diff_fname
+
+    return {
+        "dates": dates,
+        "layer_mode": lm,
+        "sensor": sensor,
+        "crs": target_crs,
+        "resolution_m": res_m,
+        "bbox_4326": bundle.get("bbox_4326"),
+        "swipe_pngs": swipe_pngs,
+        "strip_pngs": strip_pngs,
+        "overlay_uris": overlay_uris,
+        "overlay_bounds": overlay_bounds,
+        "replacements": list(bundle.get("replacements") or []),
+        "da_first": da_first,
+        "da_last": da_last,
+        "diff_da": diff_da,
+        "tif_bytes": diff_tif,
+        "tif_filename": diff_fname,
+    }
+
+
 def _render_comp3_swipe_fragment(
     *,
     active_sensor: str,
@@ -6869,8 +7128,10 @@ def _render_comp3_swipe_fragment(
     bbox_3794: Sequence[float] | None = None,
     center_lat: float = 46.0569,
     center_lon: float = 14.5058,
+    swipe_opacity_pct: int = 95,
+    show_delta_map: bool = True,
 ) -> None:
-    """Fragment za interaktivno 2–3 datumsko primerjavo (zoomabilna zavesa, pas in Δ karta)."""
+    """Interaktivna 2–3 datumska primerjava (zoomabilna zavesa, pas, Δ karta in prenos v Kartografijo)."""
     comp_show: dict[str, Any] | None = st.session_state.get("tab3_comp_result")
     if not (
         isinstance(comp_show, dict)
@@ -6888,6 +7149,7 @@ def _render_comp3_swipe_fragment(
     c_layer = str(comp_show["layer_mode"])
     c_is_sar = comp_show.get("sensor") == SENSOR_S1
     c_is_lst = (not c_is_sar) and c_layer == "LST"
+    c_is_rgb = (not c_is_sar) and c_layer in ("RGB", "NIR")
     unit_b = " [dB]" if c_is_sar else (" [°C]" if c_is_lst else "")
     idx_lbl = f"{c_layer}{unit_b}"
 
@@ -6916,7 +7178,7 @@ def _render_comp3_swipe_fragment(
         pair_choice = _touch_selector(
             t("comp3_swipe_pair_label"),
             options=["0_1", "1_2", "0_2"],
-            default="0_1",
+            default="0_2",
             format_func=lambda pk: (
                 f"t{pair_map[pk][0] + 1} ({c_dates[pair_map[pk][0]]}) ↔ "
                 f"t{pair_map[pk][1] + 1} ({c_dates[pair_map[pk][1]]})"
@@ -6928,17 +7190,8 @@ def _render_comp3_swipe_fragment(
     else:
         i_a, i_b = 0, 1
 
+    comp_bbox = comp_show.get("bbox_4326") or active_bbox
     if has_zoom_swipe:
-        swipe_opacity_pct = st.slider(
-            t("opacity_layer_label"),
-            min_value=20,
-            max_value=100,
-            value=100,
-            step=5,
-            format="%d %%",
-            key=f"tab3_comp3_opacity_{active_sensor}",
-        )
-        comp_bbox = comp_show.get("bbox_4326") or active_bbox
         c_lat_s = (
             0.5 * (float(comp_bbox[1]) + float(comp_bbox[3]))
             if (comp_bbox is not None and len(comp_bbox) == 4)
@@ -6987,7 +7240,7 @@ def _render_comp3_swipe_fragment(
     da_t1_s = comp_show.get("da_first")
     da_t2_s = comp_show.get("da_last")
     da_diff_s = comp_show.get("diff_da")
-    if da_t1_s is not None and da_t2_s is not None and da_diff_s is not None:
+    if show_delta_map and da_t1_s is not None and da_t2_s is not None and da_diff_s is not None:
         st.markdown(f"#### {t('comp3_delta_header', d_first=c_dates[0], d_last=c_dates[-1])}")
         summary = compute_change_summary(
             da_diff_s,
@@ -7063,15 +7316,105 @@ def _render_comp3_swipe_fragment(
                 key="tab3_change_plotly_viewer",
             )
 
-            diff_bytes = comp_show.get("tif_bytes")
-            if diff_bytes:
-                st.download_button(
-                    label=t("btn_download_change_tif"),
-                    data=diff_bytes,
-                    file_name=comp_show.get("tif_filename") or "change_map.tif",
-                    mime="image/tiff",
-                    width="stretch",
-                )
+    # Direct transfer of exact active comparison layer (t2 RGB / spectral index / Δ) to Kartografija
+    diff_bytes = comp_show.get("tif_bytes")
+    btn_cols = st.columns([1.15, 1.0] if diff_bytes else [1.0])
+    with btn_cols[0]:
+        if st.button(
+            "🖨️ Pošlji trenutni sloj v Kartografijo" if lang == "sl" else "🖨️ Send Current Layer to Cartography",
+            type="primary",
+            width="stretch",
+            key=f"tab3_comp_send_karto_{active_sensor}_{c_layer}",
+        ):
+            _loc_lbl_ws2 = str(st.session_state.get("active_location_label") or "AOI").strip()
+            if _has_non_latin_script(_loc_lbl_ws2):
+                _loc_lbl_ws2 = f"{float(center_lat):.4f}°, {float(center_lon):.4f}°"
+            _s_short = SENSOR_META.get(active_sensor, SENSOR_META[SENSOR_S2])["short_name"]
+            _crs_use = str(comp_show.get("crs") or CRS_D96TM)
+            _ext_m = _bbox_4326_to_metric_extent(comp_bbox, _crs_use)
+            _use_delta_export = bool(show_delta_map and da_diff_s is not None and not c_is_rgb)
+            if _use_delta_export:
+                _k_layer = {
+                    "id": "karto_custom_ai_layer",
+                    "label": f"🗺️ Primerjava: Δ {c_layer} ({c_dates[0]} → {c_dates[-1]}) — {_loc_lbl_ws2}",
+                    "pre_styled_rgba": None,
+                    "extent_m": _ext_m,
+                    "raster": da_diff_s,
+                    "crs": _crs_use,
+                    "is_rgb": False,
+                    "bands": None,
+                    "use_percentile_stretch": False,
+                    "gamma": 1.0,
+                    "cmap_name": "RdBu",
+                    "vmin": -0.5 if not c_is_sar else -6.0,
+                    "vmax": 0.5 if not c_is_sar else 6.0,
+                    "discrete_items": None,
+                    "legend_title": f"Δ {idx_lbl}",
+                    "legend_units": "",
+                    "stats_summary": [
+                        ("Obdobje" if lang == "sl" else "Period", f"{c_dates[0]} → {c_dates[-1]}"),
+                        ("Senzor" if lang == "sl" else "Sensor", _s_short),
+                    ],
+                    "default_title": f"Karta sprememb Δ {c_layer} — {_loc_lbl_ws2}" if lang == "sl" else f"Change Map Δ {c_layer} — {_loc_lbl_ws2}",
+                    "default_subtitle": f"{_s_short} | {c_dates[0]} → {c_dates[-1]} | {format_crs_label(_crs_use, short=True)}",
+                    "sensor_label": _s_short,
+                    "date_label": f"{c_dates[0]} → {c_dates[-1]}",
+                    "resolution_m": float(comp_show.get("resolution_m", 20)),
+                    "tif_bytes": diff_bytes,
+                    "tif_filename": comp_show.get("tif_filename") or f"delta_{c_layer}.tif",
+                    "file_stem": f"WS2_Delta_{c_layer}_{c_dates[0]}_{c_dates[-1]}".replace(" ", "_"),
+                    "aoi_bbox_4326": comp_bbox,
+                    "aoi_polygon_4326": active_polygon,
+                }
+            else:
+                _rgba_t2 = _decode_data_uri_to_rgba(c_overlay_uris[i_b]) if has_zoom_swipe else None
+                _sp = SPECTRAL_INDICES.get(c_layer, SAR_METRICS.get(c_layer, {}))
+                _k_layer = {
+                    "id": "karto_custom_ai_layer",
+                    "label": f"🗺️ Primerjava: {_s_short} {c_layer} ({c_dates[i_b]}) — {_loc_lbl_ws2}",
+                    "pre_styled_rgba": _rgba_t2,
+                    "extent_m": _ext_m,
+                    "raster": da_t2_s if (da_t2_s is not None and not c_is_rgb) else None,
+                    "crs": _crs_use,
+                    "is_rgb": c_is_rgb,
+                    "bands": (["B04", "B03", "B02"] if c_layer == "RGB" else ["B08", "B04", "B03"]) if c_is_rgb else None,
+                    "use_percentile_stretch": False,
+                    "gamma": 1.0,
+                    "cmap_name": str(_sp.get("cmap", "RdYlGn")),
+                    "vmin": float(_sp.get("vmin", -1.0)),
+                    "vmax": float(_sp.get("vmax", 1.0)),
+                    "discrete_items": None,
+                    "legend_title": f"{_s_short} {idx_lbl}",
+                    "legend_units": "",
+                    "stats_summary": [
+                        ("Senzor" if lang == "sl" else "Sensor", _s_short),
+                        ("Datum" if lang == "sl" else "Date", c_dates[i_b]),
+                    ],
+                    "default_title": f"{_s_short} {c_layer} — {_loc_lbl_ws2}",
+                    "default_subtitle": f"{c_dates[i_b]} | {format_crs_label(_crs_use, short=True)}",
+                    "sensor_label": _s_short,
+                    "date_label": c_dates[i_b],
+                    "resolution_m": float(comp_show.get("resolution_m", 20)),
+                    "tif_bytes": diff_bytes,
+                    "tif_filename": comp_show.get("tif_filename") or f"{c_layer}_{c_dates[i_b]}.tif",
+                    "file_stem": f"WS2_{c_layer}_{c_dates[i_b]}".replace(" ", "_"),
+                    "aoi_bbox_4326": comp_bbox,
+                    "aoi_polygon_4326": active_polygon,
+                }
+            st.session_state["karto_custom_ai_layer"] = _k_layer
+            st.session_state["tab4_pending_source_select"] = "karto_custom_ai_layer"
+            st.session_state["_pending_nav_ws"] = "ws_geo"
+            st.rerun(scope="app")
+    if diff_bytes:
+        with btn_cols[1]:
+            st.download_button(
+                label=t("btn_download_change_tif"),
+                data=diff_bytes,
+                file_name=comp_show.get("tif_filename") or "change_map.tif",
+                mime="image/tiff",
+                width="stretch",
+                key=f"tab3_comp_dl_tif_{active_sensor}_{c_layer}",
+            )
 
 
 _QGIS_PAD_CSS = """
@@ -15955,102 +16298,202 @@ def main() -> None:
                         list(SAR_METRIC_KEYS) if is_sar_t3 else ["RGB", "NIR", *t3_opt_indices]
                     )
 
-                    def _fmt_comp_layer_pill(code: str, _lang: str = lang) -> str:
+                    # Kronološko urejeni indeksi posnetkov (najstarejši -> najnovejši)
+                    chrono_idx = sorted(
+                        range(len(items)),
+                        key=lambda i: str(summary_df.iloc[i]["date_str"]),
+                    )
+                    _s_short_ws2 = str(active_sensor_cfg.get("short_name", active_sensor))
+
+                    def _fmt_ws2_scene_opt(idx_i: int) -> str:
+                        row_s = summary_df.iloc[idx_i]
+                        d_s = str(row_s["date_str"])
+                        if is_sar_t3 or pd.isna(row_s["cloud_cover"]):
+                            return f"{d_s} · {_s_short_ws2}"
+                        cc_v = float(row_s["cloud_cover"])
+                        cc_lbl = "Oblačnost" if lang == "sl" else "Cloud"
+                        return f"{d_s} · {_s_short_ws2} ({cc_lbl}: {cc_v:.0f} %)"
+
+                    def _fmt_ws2_layer_opt(code: str, _lang: str = lang) -> str:
+                        if code == "RGB":
+                            return "Naravne barve (RGB)" if _lang == "sl" else "True Color (RGB)"
+                        if code == "NIR":
+                            return "NIR (lažne barve)" if _lang == "sl" else "NIR (False Color)"
                         return _fmt_index_pill(code, _lang)
 
+                    # Sanitize stale date indices when AOI/search results change
+                    t1_key = f"ws2_comp_t1_{active_sensor}"
+                    t2_key = f"ws2_comp_t2_{active_sensor}"
+                    tmid_key = f"ws2_comp_tmid_{active_sensor}"
+                    for _dk in (t1_key, t2_key, tmid_key):
+                        if _dk in st.session_state and st.session_state[_dk] not in chrono_idx:
+                            del st.session_state[_dk]
+                    layer_sel_key = f"tab3_ch_metric_{active_sensor}"
+                    if layer_sel_key in st.session_state and st.session_state[layer_sel_key] not in comp_layer_options:
+                        del st.session_state[layer_sel_key]
+
                     with st.container(border=True):
-                        col_c_idx, col_c_thr, col_c_scl = st.columns(
-                            [1.5, 0.9, 0.8], vertical_alignment="bottom"
-                        )
-                        with col_c_idx:
-                            comp_layer_key = _touch_selector(
-                                t("comp3_layer_label"),
-                                options=comp_layer_options,
-                                default=comp_layer_options[0],
-                                format_func=_fmt_comp_layer_pill,
-                                key=f"tab3_ch_metric_{active_sensor}",
-                                use_pills=True,
+                        # 1. Čista izbira datumov (t1 levo, t2 desno) v stilu AI pomočnika
+                        col_d1, col_d2 = st.columns(2)
+                        with col_d1:
+                            t1_idx = st.selectbox(
+                                "Datum levo (t1)" if lang == "sl" else "Left date (t1)",
+                                options=chrono_idx,
+                                index=0,
+                                format_func=_fmt_ws2_scene_opt,
+                                key=t1_key,
                             )
-                        is_comp_rgb = (not is_sar_t3) and comp_layer_key in ("RGB", "NIR")
-                        is_comp_lst = (not is_sar_t3) and comp_layer_key == "LST"
-                        if (not is_sar_t3) and comp_layer_key in SPECTRAL_INDICES_META:
-                            _render_index_info_card(comp_layer_key, lang=lang, active_sensor=active_sensor)
-                        with col_c_thr:
-                            if is_sar_t3:
-                                ch_threshold = st.slider(
-                                    f"{t('t3_threshold_label')} [dB]",
-                                    min_value=0.5,
-                                    max_value=8.0,
-                                    value=2.0,
-                                    step=0.25,
-                                    key="tab3_ch_threshold_sar",
-                                )
-                            elif is_comp_lst:
-                                ch_threshold = st.slider(
-                                    f"{t('t3_threshold_label')} [°C]",
-                                    min_value=0.5,
-                                    max_value=12.0,
-                                    value=2.0,
-                                    step=0.5,
-                                    key="tab3_ch_threshold_lst",
-                                )
-                            else:
-                                ch_threshold = st.slider(
-                                    t("t3_threshold_label"),
-                                    min_value=0.05,
-                                    max_value=0.40,
-                                    value=0.10,
-                                    step=0.01,
-                                    disabled=is_comp_rgb,
-                                    key="tab3_ch_threshold_opt",
-                                )
-                        with col_c_scl:
-                            if is_sar_t3:
-                                ch_mask_clouds = False
-                                comp_auto_fallback = False
-                                st.caption(t("sar_allweather_note"))
-                            else:
-                                ch_mask_clouds = st.checkbox(
-                                    t("scl_toggle_label"),
-                                    value=True,
-                                    help=t("scl_toggle_help"),
-                                    disabled=is_comp_rgb,
-                                    key="tab3_ch_scl",
-                                )
-                                comp_auto_fallback = st.checkbox(
-                                    t("comp3_auto_fallback_label"),
-                                    value=True,
-                                    help=t("comp3_auto_fallback_help"),
-                                    key="tab3_comp_auto_fallback",
+                        with col_d2:
+                            t2_idx = st.selectbox(
+                                "Datum desno (t2)" if lang == "sl" else "Right date (t2)",
+                                options=chrono_idx,
+                                index=len(chrono_idx) - 1,
+                                format_func=_fmt_ws2_scene_opt,
+                                key=t2_key,
+                            )
+
+                        tmid_idx: int | None = None
+                        use_mid = False
+                        if len(chrono_idx) >= 3:
+                            use_mid = st.checkbox(
+                                "+ Dodaj 3. vmesni datum (t_mid)" if lang == "sl" else "+ Add 3rd intermediate date (t_mid)",
+                                value=False,
+                                key=f"ws2_comp_use_mid_{active_sensor}",
+                            )
+                            if use_mid:
+                                tmid_idx = st.selectbox(
+                                    "Datum sredina (t_mid)" if lang == "sl" else "Middle date (t_mid)",
+                                    options=chrono_idx,
+                                    index=len(chrono_idx) // 2,
+                                    format_func=_fmt_ws2_scene_opt,
+                                    key=tmid_key,
                                 )
 
-                        picked_raw = _multi_date_touch_picker(
-                            t("comp3_dates_label"),
-                            num_scenes=len(items),
-                            pill_labels=scene_pill_labels,
-                            key=f"tab3_comp_dates_{active_sensor}",
-                            lang=lang,
-                        )
-                        # Kronološka razvrstitev izbranih datumov (najstarejši -> najnovejši)
+                        # 2. Čista 2-stolpčna vrstica za sloj primerjave in prosojnost (enako kot AI pomočnik)
+                        col_ly, col_op = st.columns([1.45, 1.0], vertical_alignment="bottom")
+                        with col_ly:
+                            comp_layer_key = st.selectbox(
+                                "Sloj primerjave" if lang == "sl" else "Comparison layer",
+                                options=comp_layer_options,
+                                index=0,
+                                format_func=_fmt_ws2_layer_opt,
+                                key=layer_sel_key,
+                            )
+                        with col_op:
+                            ws2_sw_opacity = st.slider(
+                                "Prosojnost sloja [%]" if lang == "sl" else "Layer opacity [%]",
+                                min_value=20,
+                                max_value=100,
+                                value=95,
+                                step=5,
+                                format="%d %%",
+                                key=f"tab3_comp3_opacity_{active_sensor}",
+                            )
+
+                        is_comp_rgb = (not is_sar_t3) and comp_layer_key in ("RGB", "NIR")
+                        is_comp_lst = (not is_sar_t3) and comp_layer_key == "LST"
+
+                        picked_raw = [t1_idx, t2_idx] + ([tmid_idx] if (use_mid and tmid_idx is not None) else [])
                         picked_sorted = sorted(
                             set(picked_raw),
                             key=lambda i: str(summary_df.iloc[i]["date_str"]),
                         )
                         valid_pick_count = len(picked_sorted) in (2, 3)
+
+                        col_tog, col_btn = st.columns([1.0, 1.35], vertical_alignment="center")
+                        with col_tog:
+                            show_delta_map = st.toggle(
+                                "Karta sprememb (Δ = t2 - t1)" if lang == "sl" else "Change map (Δ = t2 - t1)",
+                                value=True,
+                                disabled=is_comp_rgb,
+                                key=f"tab3_comp_show_delta_{active_sensor}",
+                            )
+                        with col_btn:
+                            ch_clicked = st.button(
+                                t("comp3_btn_run", n=len(picked_sorted)),
+                                type="primary",
+                                width="stretch",
+                                disabled=(not valid_pick_count),
+                                key="tab3_ch_btn",
+                            )
+
                         if not valid_pick_count:
-                            st.warning(t("comp3_need_2_3_warn", n=len(picked_sorted)))
+                            st.warning(
+                                "Izberite vsaj 2 različna datuma."
+                                if lang == "sl"
+                                else "Please select at least 2 distinct dates."
+                            )
 
-                        ch_clicked = st.button(
-                            t("comp3_btn_run", n=len(picked_sorted)),
-                            type="primary",
-                            width="stretch",
-                            disabled=(not valid_pick_count),
-                            key="tab3_ch_btn",
-                        )
+                        with st.expander(
+                            "⚙️ Napredne možnosti (prag Δ, maska oblakov)"
+                            if lang == "sl"
+                            else "⚙️ Advanced options (Δ threshold, cloud mask)",
+                            expanded=False,
+                        ):
+                            col_c_thr, col_c_scl = st.columns([1.15, 1.0], vertical_alignment="bottom")
+                            with col_c_thr:
+                                if is_sar_t3:
+                                    ch_threshold = st.slider(
+                                        f"{t('t3_threshold_label')} [dB]",
+                                        min_value=0.5,
+                                        max_value=8.0,
+                                        value=2.0,
+                                        step=0.25,
+                                        key="tab3_ch_threshold_sar",
+                                    )
+                                elif is_comp_lst:
+                                    ch_threshold = st.slider(
+                                        f"{t('t3_threshold_label')} [°C]",
+                                        min_value=0.5,
+                                        max_value=12.0,
+                                        value=2.0,
+                                        step=0.5,
+                                        key="tab3_ch_threshold_lst",
+                                    )
+                                else:
+                                    ch_threshold = st.slider(
+                                        t("t3_threshold_label"),
+                                        min_value=0.05,
+                                        max_value=0.40,
+                                        value=0.10,
+                                        step=0.01,
+                                        disabled=is_comp_rgb,
+                                        key="tab3_ch_threshold_opt",
+                                    )
+                            with col_c_scl:
+                                if is_sar_t3:
+                                    ch_mask_clouds = False
+                                    comp_auto_fallback = False
+                                    st.caption(t("sar_allweather_note"))
+                                else:
+                                    ch_mask_clouds = st.checkbox(
+                                        t("scl_toggle_label"),
+                                        value=True,
+                                        help=t("scl_toggle_help"),
+                                        disabled=is_comp_rgb,
+                                        key="tab3_ch_scl",
+                                    )
+                                    comp_auto_fallback = st.checkbox(
+                                        t("comp3_auto_fallback_label"),
+                                        value=True,
+                                        help=t("comp3_auto_fallback_help"),
+                                        key="tab3_comp_auto_fallback",
+                                    )
 
-                    if ch_clicked and active_bbox is not None and valid_pick_count:
+                        if (not is_sar_t3) and comp_layer_key in SPECTRAL_INDICES_META:
+                            _render_index_info_card(comp_layer_key, lang=lang, active_sensor=active_sensor)
+
+                    if active_bbox is not None and valid_pick_count:
                         chosen_groups = [items[i] for i in picked_sorted]
                         chosen_dates = [str(summary_df.iloc[i]["date_str"]) for i in picked_sorted]
+                        comp_cache_key = (
+                            str(active_sensor),
+                            tuple(round(float(v), 4) for v in active_bbox),
+                            str(target_crs),
+                            int(selected_resolution),
+                            tuple(chosen_dates),
+                            bool(comp_auto_fallback),
+                        )
                         raw_by_date = st.session_state.get("stac_raw_items_by_date") or {}
                         all_cand_groups = (
                             list(raw_by_date.values())
@@ -16071,71 +16514,97 @@ def main() -> None:
                             if _sm:
                                 _season_months = tuple(_sm)
 
-                        with st.spinner(
-                            t("comp3_spinner", n=len(chosen_dates), layer=comp_layer_key)
-                        ):
-                            try:
-                                st.session_state["tab3_comp_result"] = None
-                                st.session_state["tab3_change_t1"] = None
-                                st.session_state["tab3_change_t2"] = None
-                                st.session_state["tab3_change_diff"] = None
-                                st.session_state["tab3_change_tif_bytes"] = None
-                                gc.collect()
+                        cached_bundle = st.session_state.get("ws2_comp_ds_cache")
+                        cur_comp_res = st.session_state.get("tab3_comp_result")
+                        has_matching_cache = (
+                            isinstance(cached_bundle, dict)
+                            and cached_bundle.get("key") == comp_cache_key
+                        )
+                        need_instant_rebuild = (
+                            has_matching_cache
+                            and (
+                                not isinstance(cur_comp_res, dict)
+                                or cur_comp_res.get("cache_key") != comp_cache_key
+                                or str(cur_comp_res.get("layer_mode", "")).upper() != str(comp_layer_key).upper()
+                                or bool(cur_comp_res.get("mask_clouds", True)) != bool(ch_mask_clouds)
+                            )
+                        )
 
-                                comp_res = render_multi_date_comparison(
-                                    item_groups=chosen_groups,
-                                    date_labels=chosen_dates,
-                                    bbox_4326=active_bbox,
-                                    layer_mode=comp_layer_key,
-                                    target_epsg=target_crs,
-                                    resolution=float(selected_resolution),
-                                    sensor=active_sensor,
-                                    aoi_polygon_4326=active_polygon,
-                                    mask_clouds=ch_mask_clouds,
-                                    all_candidates=all_cand_groups,
-                                    candidates_by_date=cands_by_bucket,
-                                    auto_cloud_fallback=bool(comp_auto_fallback),
-                                    min_clear_pct=75.0,
-                                    same_season_months=_season_months,
-                                )
-                                resolved_dates = list(comp_res.get("dates") or chosen_dates)
-                                diff_da = comp_res.get("diff_da")
-                                da_first = comp_res.get("da_first")
-                                da_last = comp_res.get("da_last")
-                                diff_tif = None
-                                diff_fname = None
-                                if diff_da is not None and da_first is not None and da_last is not None:
-                                    diff_tif = export_to_geotiff_bytes(diff_da, target_epsg=target_crs)
-                                    epsg_num = target_crs.replace("EPSG:", "")
-                                    prefix = active_sensor_cfg["file_prefix"]
-                                    diff_fname = (
-                                        f"{prefix}_delta_{comp_layer_key}_{resolved_dates[0]}_to_{resolved_dates[-1]}_"
-                                        f"EPSG{epsg_num}_{selected_resolution}m.tif"
+                        if ch_clicked:
+                            with st.spinner(
+                                t("comp3_spinner", n=len(chosen_dates), layer=comp_layer_key)
+                            ):
+                                try:
+                                    st.session_state["tab3_comp_result"] = None
+                                    st.session_state["tab3_change_t1"] = None
+                                    st.session_state["tab3_change_t2"] = None
+                                    st.session_state["tab3_change_diff"] = None
+                                    st.session_state["tab3_change_tif_bytes"] = None
+                                    gc.collect()
+
+                                    bundle = _fetch_ws2_comp_cached_bundle(
+                                        cache_key=comp_cache_key,
+                                        chosen_groups=chosen_groups,
+                                        chosen_dates=chosen_dates,
+                                        bbox_4326=active_bbox,
+                                        target_epsg=target_crs,
+                                        resolution=float(selected_resolution),
+                                        sensor=active_sensor,
+                                        layer_mode=comp_layer_key,
+                                        aoi_polygon_4326=active_polygon,
+                                        all_candidates=all_cand_groups,
+                                        candidates_by_date=cands_by_bucket,
+                                        auto_cloud_fallback=bool(comp_auto_fallback),
+                                        same_season_months=_season_months,
                                     )
-                                    # Sinhronizacija za Kartografijo (Workspace 4)
-                                    st.session_state["tab3_change_t1"] = da_first
-                                    st.session_state["tab3_change_t2"] = da_last
-                                    st.session_state["tab3_change_diff"] = diff_da
-                                    st.session_state["tab3_change_meta"] = {
-                                        "sensor": active_sensor,
-                                        "index_key": comp_layer_key,
-                                        "date_t1": resolved_dates[0],
-                                        "date_t2": resolved_dates[-1],
-                                        "crs": target_crs,
-                                        "resolution_m": int(selected_resolution),
-                                    }
-                                    st.session_state["tab3_change_tif_bytes"] = diff_tif
-                                    st.session_state["tab3_change_tif_filename"] = diff_fname
-
-                                comp_res["sensor"] = active_sensor
-                                comp_res["crs"] = target_crs
-                                comp_res["resolution_m"] = int(selected_resolution)
-                                comp_res["tif_bytes"] = diff_tif
-                                comp_res["tif_filename"] = diff_fname
+                                    comp_res = _build_ws2_comp_res_from_bundle(
+                                        bundle,
+                                        comp_layer_key,
+                                        mask_clouds=bool(ch_mask_clouds),
+                                    )
+                                    comp_res["cache_key"] = comp_cache_key
+                                    comp_res["mask_clouds"] = bool(ch_mask_clouds)
+                                    st.session_state["tab3_comp_result"] = comp_res
+                                    st.session_state["tab3_swipe_png_t1"] = comp_res["swipe_pngs"][0]
+                                    st.session_state["tab3_swipe_png_t2"] = comp_res["swipe_pngs"][-1]
+                                    gc.collect()
+                                except Exception as exc:
+                                    st.error(t("change_error", err=exc))
+                        elif need_instant_rebuild:
+                            try:
+                                req_b = _ws2_all_core_bands_for_sensor(active_sensor, comp_layer_key)
+                                loaded_b = cached_bundle.get("bands_loaded") or []
+                                if all(b in loaded_b for b in req_b):
+                                    bundle_use = cached_bundle
+                                else:
+                                    with st.spinner(
+                                        t("comp3_spinner", n=len(chosen_dates), layer=comp_layer_key)
+                                    ):
+                                        bundle_use = _fetch_ws2_comp_cached_bundle(
+                                            cache_key=comp_cache_key,
+                                            chosen_groups=chosen_groups,
+                                            chosen_dates=chosen_dates,
+                                            bbox_4326=active_bbox,
+                                            target_epsg=target_crs,
+                                            resolution=float(selected_resolution),
+                                            sensor=active_sensor,
+                                            layer_mode=comp_layer_key,
+                                            aoi_polygon_4326=active_polygon,
+                                            all_candidates=all_cand_groups,
+                                            candidates_by_date=cands_by_bucket,
+                                            auto_cloud_fallback=bool(comp_auto_fallback),
+                                            same_season_months=_season_months,
+                                        )
+                                comp_res = _build_ws2_comp_res_from_bundle(
+                                    bundle_use,
+                                    comp_layer_key,
+                                    mask_clouds=bool(ch_mask_clouds),
+                                )
+                                comp_res["cache_key"] = comp_cache_key
+                                comp_res["mask_clouds"] = bool(ch_mask_clouds)
                                 st.session_state["tab3_comp_result"] = comp_res
                                 st.session_state["tab3_swipe_png_t1"] = comp_res["swipe_pngs"][0]
                                 st.session_state["tab3_swipe_png_t2"] = comp_res["swipe_pngs"][-1]
-                                gc.collect()
                             except Exception as exc:
                                 st.error(t("change_error", err=exc))
 
@@ -16148,6 +16617,8 @@ def main() -> None:
                         bbox_3794=bbox_3794,
                         center_lat=center_lat,
                         center_lon=center_lon,
+                        swipe_opacity_pct=int(ws2_sw_opacity),
+                        show_delta_map=bool(show_delta_map),
                     )
 
             # -------------------------------------------------------------------
