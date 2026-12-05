@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import base64
 import gc
+import hashlib
 import html
 import importlib
 import inspect
 import json
+import math
 import os
 import re
 import sys
@@ -134,6 +136,7 @@ from ai_pomocnik import (
     replay_visual_analysis_no_llm,
     resolve_gemini_model_id,
     route_user_message,
+    suggest_cartographic_style_with_gemini,
     verify_gemini_api_connection,
 )
 from analize import (
@@ -249,6 +252,7 @@ from kartografija import (
     LAYOUT_PRESETS,
     format_metric_number,
     merge_layout_config,
+    process_custom_symbol_image,
     render_geodetic_map,
 )
 from map_overlay import (
@@ -308,6 +312,7 @@ import gee_engine as _gee_mod
 _gee_needs_reload = not (
     hasattr(_gee_mod, "gee_build_composite_and_tiles")
     and hasattr(_gee_mod, "gee_compute_spectral_index_map")
+    and hasattr(_gee_mod, "gee_fetch_print_raster")
     and "progress_cb" in inspect.signature(_gee_mod.gee_build_composite_and_tiles).parameters
     and "progress_cb" in inspect.signature(_gee_mod.gee_compute_spectral_index_map).parameters
 )
@@ -320,6 +325,7 @@ from gee_engine import (
     ensure_gee_initialized,
     gee_build_composite_and_tiles,
     gee_compute_spectral_index_map,
+    gee_fetch_print_raster,
     gee_run_temporal_analysis,
     get_gee_status,
     init_gee,
@@ -954,11 +960,21 @@ CARTO_CORNER_I18N: dict[str, str] = {
     "bottom_right": "carto_pos_br",
     "bottom_left": "carto_pos_bl",
 }
-CARTO_NORTH_STYLE_KEYS: list[str] = ["classic_compass", "minimal_arrow", "geodetic_star"]
+CARTO_NORTH_STYLE_KEYS: list[str] = [
+    "classic_compass",
+    "geodetic_star",
+    "compass_rose",
+    "minimal_arrow",
+    "circle_arrow",
+    "topographic_dtk",
+]
 CARTO_NORTH_STYLE_I18N: dict[str, str] = {
     "classic_compass": "carto_nstyle_classic",
-    "minimal_arrow": "carto_nstyle_minimal",
     "geodetic_star": "carto_nstyle_star",
+    "compass_rose": "carto_nstyle_rose",
+    "minimal_arrow": "carto_nstyle_minimal",
+    "circle_arrow": "carto_nstyle_circle",
+    "topographic_dtk": "carto_nstyle_dtk",
 }
 CARTO_NORTH_SIZE_KEYS: list[str] = ["small", "medium", "large"]
 CARTO_NORTH_SIZE_I18N: dict[str, str] = {
@@ -966,11 +982,25 @@ CARTO_NORTH_SIZE_I18N: dict[str, str] = {
     "medium": "carto_nsize_medium",
     "large": "carto_nsize_large",
 }
-CARTO_SCALE_STYLE_KEYS: list[str] = ["alternating_bar", "simple_line"]
+CARTO_SCALE_STYLE_KEYS: list[str] = [
+    "alternating_bar",
+    "double_subdivided",
+    "simple_line",
+    "topo_open",
+]
 CARTO_SCALE_STYLE_I18N: dict[str, str] = {
     "alternating_bar": "carto_sstyle_alt",
+    "double_subdivided": "carto_sstyle_double",
     "simple_line": "carto_sstyle_line",
+    "topo_open": "carto_sstyle_topo",
 }
+CARTO_FRAME_STYLE_KEYS: list[str] = ["simple_thin", "double_geodetic", "none"]
+CARTO_FRAME_STYLE_I18N: dict[str, str] = {
+    "simple_thin": "carto_fstyle_simple",
+    "double_geodetic": "carto_fstyle_double",
+    "none": "carto_fstyle_none",
+}
+CARTO_FONT_FAMILY_KEYS: list[str] = ["IBM Plex Sans", "DejaVu Serif", "DejaVu Sans"]
 CARTO_LEGEND_POS_KEYS: list[str] = [
     "right_panel",
     "bottom_panel",
@@ -1177,6 +1207,10 @@ def _init_session_state() -> None:
         "tab4_last_render_sig": None,
         "tab4_pending_preset": None,
         "tab4_pending_layout_overrides": None,
+        "tab4_custom_symbol_bytes": None,
+        "tab4_custom_symbol_name": "",
+        "tab4_gee_raster_cache": None,
+        "tab4_ai_style_msg": None,
         # Tab 5 Natural Disaster Assessment state
         "tab5_disaster_result": None,
         "tab5_last_preset": "custom",
@@ -1697,6 +1731,113 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
                 "file_stem": f"Disaster_{d_type}_{d_pre}_to_{d_ev}",
                 "aoi_bbox_4326": dis_res.get("bbox_4326"),
                 "aoi_polygon_4326": dis_res.get("polygon_4326"),
+            }
+        )
+
+    # 6B. Workspace 1 Active Google Earth Engine (GEE) Mosaics & Spectral Indices
+    _gee_scene_c = st.session_state.get("ws1_scene_gee_tile_res") or st.session_state.get("ws1_gee_tile_res")
+    if isinstance(_gee_scene_c, dict) and _gee_scene_c.get("tile_url"):
+        _gs_k = str(_gee_scene_c.get("sensor") or "sentinel-2-l2a")
+        _gs_name = SENSOR_META.get(_gs_k, {}).get("short_name", _gs_k.upper())
+        _gs_vis = str(_gee_scene_c.get("vis_mode") or "RGB")
+        _gs_d1 = str(_gee_scene_c.get("earliest_scene_date") or _gee_scene_c.get("start_date") or "")
+        _gs_d2 = str(_gee_scene_c.get("latest_scene_date") or _gee_scene_c.get("end_date") or "")
+        _gs_bnds = _gee_scene_c.get("bounds_4326")
+        _gs_bbox = (
+            [float(_gs_bnds[0][1]), float(_gs_bnds[0][0]), float(_gs_bnds[1][1]), float(_gs_bnds[1][0])]
+            if (isinstance(_gs_bnds, list) and len(_gs_bnds) == 2)
+            else None
+        )
+        _gs_band_lbls = {
+            "RGB": ["B04", "B03", "B02"],
+            "NIR": ["B08", "B04", "B03"],
+            "SWIR": ["B12", "B08", "B04"],
+        }.get(_gs_vis, ["VV", "VH", "VV-VH"] if "sentinel-1" in _gs_k else ["B04", "B03", "B02"])
+        sources.append(
+            {
+                "id": "ws1_gee_scene",
+                "is_lazy_gee": True,
+                "gee_kind": "composite",
+                "gee_meta": dict(_gee_scene_c),
+                "label": f"🌍 GEE · {_gs_name} {_gs_vis} ({_gs_d1} → {_gs_d2})",
+                "raster": None,
+                "crs": CRS_D96TM,
+                "is_rgb": True,
+                "bands": _gs_band_lbls,
+                "use_percentile_stretch": False,
+                "gamma": 1.0,
+                "cmap_name": "Greys_r",
+                "vmin": 0.0,
+                "vmax": 1.0,
+                "discrete_items": None,
+                "legend_title": f"GEE {_gs_vis}",
+                "legend_units": "",
+                "stats_summary": [
+                    ("Posnetki" if lang == "sl" else "Scenes", f"{_gee_scene_c.get('n_scenes', 0)}"),
+                    ("Zadnji" if lang == "sl" else "Latest", _gs_d2),
+                    ("Površina" if lang == "sl" else "Area", f"{float(_gee_scene_c.get('area_km2', 0.0)):,.1f} km²"),
+                ],
+                "default_title": f"GEE {_gs_name} {_gs_vis}",
+                "default_subtitle": f"{_gs_d1} → {_gs_d2} · n={_gee_scene_c.get('n_scenes', 0)}",
+                "sensor_label": f"GEE {_gs_name}",
+                "date_label": f"{_gs_d1} → {_gs_d2}",
+                "resolution_m": float(_gee_scene_c.get("scale_m") or 20.0),
+                "tif_bytes": None,
+                "tif_filename": f"GEE_{_gs_name}_{_gs_vis}_{_gs_d2}.tif".replace(" ", "_"),
+                "file_stem": f"GEE_{_gs_vis}_{_gs_d2}".replace(" ", "_"),
+                "aoi_bbox_4326": _gs_bbox,
+                "aoi_polygon_4326": None,
+            }
+        )
+
+    _gee_idx_c = st.session_state.get("ws1_gee_idx_res")
+    if isinstance(_gee_idx_c, dict) and _gee_idx_c.get("tile_url"):
+        _gi_k = str(_gee_idx_c.get("sensor") or "sentinel-2-l2a")
+        _gi_name = SENSOR_META.get(_gi_k, {}).get("short_name", _gi_k.upper())
+        _gi_code = str(_gee_idx_c.get("index_name") or "NDVI")
+        _gi_d1 = str(_gee_idx_c.get("earliest_scene_date") or _gee_idx_c.get("start_date") or "")
+        _gi_d2 = str(_gee_idx_c.get("latest_scene_date") or _gee_idx_c.get("end_date") or "")
+        _gi_bnds = _gee_idx_c.get("bounds_4326")
+        _gi_bbox = (
+            [float(_gi_bnds[0][1]), float(_gi_bnds[0][0]), float(_gi_bnds[1][1]), float(_gi_bnds[1][0])]
+            if (isinstance(_gi_bnds, list) and len(_gi_bnds) == 2)
+            else None
+        )
+        _gi_st = _gee_idx_c.get("stats") or {}
+        sources.append(
+            {
+                "id": "ws1_gee_idx",
+                "is_lazy_gee": True,
+                "gee_kind": "index",
+                "gee_meta": dict(_gee_idx_c),
+                "label": f"🌍 GEE · Indeks {_gi_code} — {_gi_name} ({_gi_d2})",
+                "raster": None,
+                "crs": CRS_D96TM,
+                "is_rgb": False,
+                "bands": None,
+                "use_percentile_stretch": False,
+                "gamma": 1.0,
+                "cmap_name": str(_gee_idx_c.get("cmap") or "RdYlGn"),
+                "vmin": float(_gee_idx_c.get("vmin", -0.2)),
+                "vmax": float(_gee_idx_c.get("vmax", 0.9)),
+                "discrete_items": None,
+                "legend_title": f"GEE {_gi_code}",
+                "legend_units": "",
+                "stats_summary": [
+                    ("Povprečje" if lang == "sl" else "Mean", f"{float(_gi_st.get('mean', 0.0)):.3f}"),
+                    ("Mediana" if lang == "sl" else "Median", f"{float(_gi_st.get('median', 0.0)):.3f}"),
+                    ("Zadnji" if lang == "sl" else "Latest", _gi_d2),
+                ],
+                "default_title": f"GEE {_gi_code} — {_gi_name}",
+                "default_subtitle": f"{_gi_d1} → {_gi_d2}",
+                "sensor_label": f"GEE {_gi_name}",
+                "date_label": f"{_gi_d1} → {_gi_d2}",
+                "resolution_m": float(_gee_idx_c.get("scale_m") or 20.0),
+                "tif_bytes": None,
+                "tif_filename": f"GEE_{_gi_code}_{_gi_d2}.tif".replace(" ", "_"),
+                "file_stem": f"GEE_{_gi_code}_{_gi_d2}".replace(" ", "_"),
+                "aoi_bbox_4326": _gi_bbox,
+                "aoi_polygon_4326": None,
             }
         )
 
@@ -6433,12 +6574,185 @@ def _render_comp3_swipe_fragment(
                 )
 
 
+_QGIS_PAD_CSS = """
+.dz-qgis-wrap {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  user-select: none;
+  touch-action: none;
+}
+.dz-qgis-sheet {
+  position: relative;
+  width: 100%;
+  background: #FFFFFF;
+  border: 1.5px solid #334155;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 4px #F8FAFC, 0 2px 8px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  background-image:
+    linear-gradient(to right, rgba(148,163,184,0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148,163,184,0.18) 1px, transparent 1px);
+  background-size: 10% 10%;
+}
+.dz-qgis-mapzone {
+  position: absolute;
+  left: 8%;
+  top: 10%;
+  width: 84%;
+  height: 78%;
+  border: 1px dashed #94A3B8;
+  background: rgba(241, 245, 249, 0.45);
+  pointer-events: none;
+}
+.dz-qgis-item {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: grab;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+  border: 1.5px solid #0F766E;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0F172A;
+  z-index: 5;
+}
+.dz-qgis-item:active {
+  cursor: grabbing;
+  transform: translate(-50%, -50%) scale(1.04);
+  z-index: 20;
+}
+.dz-qgis-hud {
+  margin-top: 5px;
+  font-size: 11px;
+  color: #475569;
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+"""
+
+_QGIS_PAD_JS = """
+export default function(component) {
+  const { data, setTriggerValue, parentElement } = component;
+  if (!data) return;
+  let root = parentElement.querySelector('.dz-qgis-wrap');
+  if (!root) {
+    root = document.createElement('div');
+    root.className = 'dz-qgis-wrap';
+    parentElement.appendChild(root);
+  }
+  const aspect = Number(data.aspect || 1.414);
+  const items = Array.isArray(data.items) ? data.items : [];
+  const hintTxt = String(data.hint || 'Drag blocks to position (X, Y %)');
+
+  root.innerHTML = '';
+  const sheet = document.createElement('div');
+  sheet.className = 'dz-qgis-sheet';
+  sheet.style.aspectRatio = String(aspect);
+  sheet.style.minHeight = '165px';
+  sheet.style.maxHeight = '265px';
+
+  const mapZone = document.createElement('div');
+  mapZone.className = 'dz-qgis-mapzone';
+  sheet.appendChild(mapZone);
+
+  const hud = document.createElement('div');
+  hud.className = 'dz-qgis-hud';
+  const hudLeft = document.createElement('span');
+  hudLeft.textContent = hintTxt;
+  const hudRight = document.createElement('span');
+  hudRight.textContent = '';
+  hud.appendChild(hudLeft);
+  hud.appendChild(hudRight);
+
+  items.forEach((it) => {
+    const chip = document.createElement('div');
+    chip.className = 'dz-qgis-item';
+    chip.textContent = it.label;
+    chip.style.borderColor = it.color || '#0F766E';
+    chip.style.left = (Number(it.x) * 100).toFixed(1) + '%';
+    chip.style.top = ((1.0 - Number(it.y)) * 100).toFixed(1) + '%';
+
+    let curX = Number(it.x);
+    let curY = Number(it.y);
+    let dragging = false;
+
+    const updateFromClient = (clientX, clientY) => {
+      const rect = sheet.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      curX = Math.max(0.04, Math.min(0.96, (clientX - rect.left) / rect.width));
+      const yFromTop = Math.max(0.04, Math.min(0.96, (clientY - rect.top) / rect.height));
+      curY = 1.0 - yFromTop;
+      chip.style.left = (curX * 100).toFixed(1) + '%';
+      chip.style.top = (yFromTop * 100).toFixed(1) + '%';
+      hudRight.textContent = it.label + ': X=' + Math.round(curX * 100) + '% · Y=' + Math.round(curY * 100) + '%';
+    };
+
+    chip.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      dragging = true;
+      if (chip.setPointerCapture) chip.setPointerCapture(ev.pointerId);
+      updateFromClient(ev.clientX, ev.clientY);
+    });
+    chip.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      ev.preventDefault();
+      updateFromClient(ev.clientX, ev.clientY);
+    });
+    const finishDrag = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      updateFromClient(ev.clientX, ev.clientY);
+      setTriggerValue('moved', {
+        id: it.id,
+        x: Math.round(curX * 1000) / 1000,
+        y: Math.round(curY * 1000) / 1000,
+        nonce: Date.now()
+      });
+    };
+    chip.addEventListener('pointerup', finishDrag);
+    chip.addEventListener('pointercancel', finishDrag);
+    sheet.appendChild(chip);
+  });
+
+  root.appendChild(sheet);
+  root.appendChild(hud);
+}
+"""
+
+_QGIS_LAYOUT_PAD_V2 = (
+    st.components.v2.component(
+        "dz_qgis_layout_pad_v2",
+        html="",
+        css=_QGIS_PAD_CSS,
+        js=_QGIS_PAD_JS,
+        isolate_styles=True,
+    )
+    if hasattr(st, "components") and hasattr(st.components, "v2")
+    else None
+)
+
+
+_CARTO_DEFAULT_FREE_POS: dict[str, dict[str, float]] = {
+    "title": {"x": 0.05, "y": 0.93},
+    "north": {"x": 0.88, "y": 0.84},
+    "scale": {"x": 0.18, "y": 0.14},
+    "legend": {"x": 0.87, "y": 0.52},
+    "inset": {"x": 0.87, "y": 0.22},
+    "custom_symbol": {"x": 0.90, "y": 0.88},
+}
+
+
 def _apply_carto_layout_to_widgets(overrides: dict[str, Any]) -> None:
-    """Apply a ``MapLayoutConfig`` partial override dict onto Workspace 4 widget session keys before widget creation."""
+    """Apply a ``MapLayoutConfig`` partial override dict onto Workspace 3/4 widget session keys before widget creation."""
     cfg = merge_layout_config(overrides)
     mapping = {
         "tab4_page_format": cfg["paper_format"],
         "tab4_theme": cfg["theme"],
+        "tab4_frame_style": cfg["frame_style"],
+        "tab4_font_family": cfg["font_family"],
         "tab4_chk_title": bool(cfg["show_title"]),
         "tab4_title_pos": cfg["title_position"],
         "tab4_chk_footer": bool(cfg["show_footer"]),
@@ -6463,10 +6777,25 @@ def _apply_carto_layout_to_widgets(overrides: dict[str, Any]) -> None:
         "tab4_chk_leg_meta": bool(cfg["show_metadata_in_legend"]),
         "tab4_chk_inset": bool(cfg["show_inset_map"]),
         "tab4_inset_pos": cfg["inset_position"],
+        "tab4_use_free_pos": bool(cfg.get("use_free_positions", False)),
+        "tab4_sym_mode": str(cfg.get("custom_symbol_mode", "none")),
+        "tab4_sym_rm_bg": bool(cfg.get("custom_symbol_remove_bg", True)),
+        "tab4_sym_size": int(cfg.get("custom_symbol_size_pct", 12)),
+        "tab4_sym_x": int(round(float(cfg.get("custom_symbol_x", 0.90)) * 100)),
+        "tab4_sym_y": int(round(float(cfg.get("custom_symbol_y", 0.88)) * 100)),
     }
     for wk, wv in mapping.items():
-        if wk in overrides or True:
-            st.session_state[wk] = wv
+        st.session_state[wk] = wv
+
+    if isinstance(cfg.get("free_positions"), dict) and cfg["free_positions"]:
+        fp_merged = dict(_CARTO_DEFAULT_FREE_POS)
+        fp_merged.update(cfg["free_positions"])
+        st.session_state["tab4_free_positions"] = fp_merged
+        sel_el = str(st.session_state.get("tab4_free_el_select") or "north")
+        if sel_el in fp_merged:
+            st.session_state["tab4_free_el_x"] = int(round(float(fp_merged[sel_el]["x"]) * 100))
+            st.session_state["tab4_free_el_y"] = int(round(float(fp_merged[sel_el]["y"]) * 100))
+
     if overrides.get("title"):
         st.session_state["tab4_title_input"] = str(overrides["title"])
     if overrides.get("subtitle") is not None and "subtitle" in overrides:
@@ -6498,7 +6827,7 @@ def _render_cartography_fragment(
     center_lon: float | None = None,
     fallback_bbox: list[float] | None = None,
 ) -> None:
-    """Fragment za QGIS-slog kartografski studio (300 DPI PDF/PNG/GeoTIFF) brez ponovnega zagona aplikacije."""
+    """Fragment za QGIS-slog kartografski studio (300 DPI PDF/PNG/GeoTIFF, GEE sloji, X/Y postavitev, AI slog)."""
     st.subheader(t("carto_header"))
     st.caption(t("carto_intro"))
 
@@ -6566,7 +6895,7 @@ def _render_cartography_fragment(
         cur_merged.update(pending_overrides)
         _apply_carto_layout_to_widgets(cur_merged)
 
-    # Initialize toggle/slider widget keys via setdefault so preset updates never trigger Streamlit default warnings
+    # Initialize toggle/slider widget keys cleanly via setdefault
     for _wk, _wdef in (
         ("tab4_chk_title", True),
         ("tab4_chk_footer", True),
@@ -6579,8 +6908,19 @@ def _render_cartography_fragment(
         ("tab4_chk_grid", True),
         ("tab4_grid_alpha", 0.45),
         ("tab4_chk_aoi", True),
+        ("tab4_frame_style", "simple_thin"),
+        ("tab4_font_family", "IBM Plex Sans"),
+        ("tab4_use_free_pos", False),
+        ("tab4_sym_mode", "none"),
+        ("tab4_sym_rm_bg", True),
+        ("tab4_sym_size", 12),
+        ("tab4_sym_x", 90),
+        ("tab4_sym_y", 88),
     ):
         st.session_state.setdefault(_wk, _wdef)
+
+    if not isinstance(st.session_state.get("tab4_free_positions"), dict):
+        st.session_state["tab4_free_positions"] = {k: dict(v) for k, v in _CARTO_DEFAULT_FREE_POS.items()}
 
     # Normalize legacy lowercase paper_format value if persisted in session state
     if st.session_state.get("tab4_page_format") not in CARTO_FORMAT_KEYS:
@@ -6592,7 +6932,7 @@ def _render_cartography_fragment(
             "square": "SQUARE_1_1",
         }.get(legacy_f, "A4_LANDSCAPE")
 
-    col_cfg, col_prev = st.columns([0.40, 0.60], gap="large")
+    col_cfg, col_prev = st.columns([0.42, 0.58], gap="large")
 
     with col_cfg:
         src_ids = [s["id"] for s in carto_sources]
@@ -6604,7 +6944,7 @@ def _render_cartography_fragment(
         if st.session_state.get("tab4_source_select") not in src_ids:
             st.session_state["tab4_source_select"] = src_ids[0]
 
-        # --- EXPANDER 1: Layer, CRS, Paper & Theme + 1-Click Quick Presets ---
+        # --- EXPANDER 1: Layer, CRS, Paper, Frame, Font & Presets ---
         with st.expander(t("carto_exp_1_layer"), expanded=True):
             selected_src_id = _touch_selector(
                 t("carto_layer_label"),
@@ -6616,7 +6956,6 @@ def _render_cartography_fragment(
             )
             src = dict(src_map[selected_src_id])
 
-            # Compact CRS selector directly in Kartografija (D96/TM, D48/GK, Auto UTM)
             _carto_crs_mode = _touch_selector(
                 t("output_crs_label"),
                 options=CRS_MODE_KEYS,
@@ -6630,6 +6969,8 @@ def _render_cartography_fragment(
             if src.get("is_lazy_dem"):
                 src["crs"] = carto_target_crs
                 src["default_subtitle"] = f"Copernicus DEM 30 m | {format_crs_label(carto_target_crs, short=True)}"
+            elif src.get("is_lazy_gee"):
+                src["crs"] = carto_target_crs
 
             if not has_loaded_sat_layer and search_performed and items and not summary_df.empty:
                 if st.button(
@@ -6724,6 +7065,21 @@ def _render_cartography_fragment(
                 default="classic_light",
                 format_func=lambda k, _lang=lang: t(CARTO_THEME_I18N[k], lang=_lang),
                 key="tab4_theme",
+                use_pills=True,
+            )
+            frame_style = _touch_selector(
+                t("carto_frame_style_label"),
+                options=CARTO_FRAME_STYLE_KEYS,
+                default="simple_thin",
+                format_func=lambda k, _lang=lang: t(CARTO_FRAME_STYLE_I18N[k], lang=_lang),
+                key="tab4_frame_style",
+                use_pills=True,
+            )
+            font_family = _touch_selector(
+                t("carto_font_label"),
+                options=CARTO_FONT_FAMILY_KEYS,
+                default="IBM Plex Sans",
+                key="tab4_font_family",
                 use_pills=True,
             )
 
@@ -6831,9 +7187,9 @@ def _render_cartography_fragment(
             )
             chk_footer = st.toggle(t("carto_chk_footer"), key="tab4_chk_footer")
 
-        # --- EXPANDER 3: Cartographic Elements & QGIS-Style Placement ---
+        # --- EXPANDER 3: Cartographic Elements, QGIS Free X/Y Drag Pad & Custom Symbol ---
         with st.expander(t("carto_exp_3_elements"), expanded=False):
-            # North Arrow
+            # North Arrow (6 styles)
             chk_north = st.toggle(t("carto_chk_north"), key="tab4_chk_north")
             north_pos = _touch_selector(
                 t("carto_north_pos_label"),
@@ -6861,7 +7217,7 @@ def _render_cartography_fragment(
             )
             st.divider()
 
-            # Scale Bar
+            # Scale Bar (4 styles)
             chk_scale = st.toggle(t("carto_chk_scalebar"), key="tab4_chk_scalebar")
             scale_pos = _touch_selector(
                 t("carto_scale_pos_label"),
@@ -6882,7 +7238,7 @@ def _render_cartography_fragment(
             chk_num_scale = st.toggle(t("carto_chk_num_scale"), key="tab4_chk_num_scale")
             st.divider()
 
-            # Legend
+            # Legend & Inset
             chk_legend = st.toggle(t("carto_chk_legend"), key="tab4_chk_legend")
             legend_pos = _touch_selector(
                 t("carto_leg_pos_label"),
@@ -6896,7 +7252,6 @@ def _render_cartography_fragment(
             chk_leg_meta = st.toggle(t("carto_chk_leg_meta"), key="tab4_chk_leg_meta")
             st.divider()
 
-            # Overview / Inset Locator Map
             chk_inset = st.toggle(t("carto_chk_inset"), key="tab4_chk_inset")
             inset_pos = _touch_selector(
                 t("carto_inset_pos_label"),
@@ -6906,6 +7261,208 @@ def _render_cartography_fragment(
                 key="tab4_inset_pos",
                 use_pills=True,
             )
+            st.divider()
+
+            # --- Custom Uploaded Symbol / Logo / North Arrow ---
+            st.markdown(f"**{'🖼️ Lastni znak / logotip / severnica' if lang == 'sl' else '🖼️ Custom Emblem / Logo / North Arrow'}**")
+            up_sym = st.file_uploader(
+                "Naložite PNG / JPG znak" if lang == "sl" else "Upload PNG / JPG symbol or logo",
+                type=["png", "jpg", "jpeg"],
+                key="tab4_custom_sym_uploader",
+            )
+            if up_sym is not None:
+                _up_raw = up_sym.getvalue()
+                if _up_raw and _up_raw != st.session_state.get("tab4_custom_symbol_bytes"):
+                    st.session_state["tab4_custom_symbol_bytes"] = _up_raw
+                    st.session_state["tab4_custom_symbol_name"] = str(up_sym.name or "symbol.png")
+                    if st.session_state.get("tab4_sym_mode", "none") == "none":
+                        st.session_state["tab4_sym_mode"] = "logo"
+
+            has_sym_bytes = bool(st.session_state.get("tab4_custom_symbol_bytes"))
+            sym_mode = _touch_selector(
+                "Uporabi kot:" if lang == "sl" else "Use symbol as:",
+                options=["none", "logo", "replace_north"],
+                default="none",
+                format_func=lambda m: {
+                    "none": "Brez" if lang == "sl" else "None",
+                    "logo": "Logotip / kartografski znak" if lang == "sl" else "Logo / Emblem",
+                    "replace_north": "Zamenjaj severnico" if lang == "sl" else "Replace North Arrow",
+                }.get(m, m),
+                key="tab4_sym_mode",
+                use_pills=True,
+            )
+            sym_rm_bg = st.toggle(
+                "Samodejno odstrani belo ozadje (prosojnost)" if lang == "sl" else "Auto-remove white background (transparent)",
+                key="tab4_sym_rm_bg",
+            )
+            sym_size_pct = int(
+                st.slider(
+                    "Velikost znaka [%]" if lang == "sl" else "Symbol size [%]",
+                    min_value=5,
+                    max_value=25,
+                    step=1,
+                    key="tab4_sym_size",
+                )
+            )
+            sc_x, sc_y = st.columns(2)
+            with sc_x:
+                sym_x_pct = int(st.slider("X znak [%]" if lang == "sl" else "Logo X [%]", 4, 96, step=1, key="tab4_sym_x"))
+            with sc_y:
+                sym_y_pct = int(st.slider("Y znak [%]" if lang == "sl" else "Logo Y [%]", 4, 96, step=1, key="tab4_sym_y"))
+
+            if has_sym_bytes:
+                _prev_c1, _prev_c2 = st.columns([0.45, 0.55], vertical_alignment="center")
+                with _prev_c1:
+                    _sym_rgba_prev = process_custom_symbol_image(
+                        st.session_state["tab4_custom_symbol_bytes"],
+                        remove_white_bg=bool(sym_rm_bg),
+                        max_dim=180,
+                    )
+                    if _sym_rgba_prev is not None:
+                        st.image(_sym_rgba_prev, width=84)
+                with _prev_c2:
+                    if st.button("🗑️ Odstrani znak" if lang == "sl" else "🗑️ Clear symbol", width="stretch", key="tab4_sym_clear_btn"):
+                        st.session_state["tab4_custom_symbol_bytes"] = None
+                        st.session_state["tab4_custom_symbol_name"] = ""
+                        st.session_state["tab4_sym_mode"] = "none"
+                        st.rerun(scope="fragment")
+            st.divider()
+
+            # --- Interactive QGIS-Style Free Element Placement (Drag & Drop + X/Y %) ---
+            use_free_pos = st.toggle(
+                "📐 Prosta postavitev elementov (QGIS povleci in spusti / X-Y)"
+                if lang == "sl"
+                else "📐 Free QGIS Element Placement (Drag & Drop / X-Y)",
+                key="tab4_use_free_pos",
+            )
+            fp_state: dict[str, dict[str, float]] = {
+                k: {
+                    "x": float(st.session_state["tab4_free_positions"].get(k, v)["x"]),
+                    "y": float(st.session_state["tab4_free_positions"].get(k, v)["y"]),
+                }
+                for k, v in _CARTO_DEFAULT_FREE_POS.items()
+            }
+            if use_free_pos:
+                _el_labels = {
+                    "title": "Naslov" if lang == "sl" else "Title",
+                    "north": "Severnica" if lang == "sl" else "North",
+                    "scale": "Merilo" if lang == "sl" else "Scale",
+                    "legend": "Legenda" if lang == "sl" else "Legend",
+                    "inset": "Pregledna" if lang == "sl" else "Inset",
+                    "custom_symbol": "Logotip" if lang == "sl" else "Logo",
+                }
+                _el_colors = {
+                    "title": "#0F766E",
+                    "north": "#0284C7",
+                    "scale": "#D97706",
+                    "legend": "#475569",
+                    "inset": "#DC2626",
+                    "custom_symbol": "#059669",
+                }
+                _active_drag_els: list[str] = []
+                if chk_title:
+                    _active_drag_els.append("title")
+                if chk_north:
+                    _active_drag_els.append("north")
+                if chk_scale:
+                    _active_drag_els.append("scale")
+                if chk_legend:
+                    _active_drag_els.append("legend")
+                if chk_inset:
+                    _active_drag_els.append("inset")
+                if has_sym_bytes and sym_mode == "logo":
+                    _active_drag_els.append("custom_symbol")
+                if not _active_drag_els:
+                    _active_drag_els = ["north", "scale"]
+
+                _sheet_aspect = {
+                    "A4_LANDSCAPE": 297.0 / 210.0,
+                    "A4_PORTRAIT": 210.0 / 297.0,
+                    "A3_LANDSCAPE": 420.0 / 297.0,
+                    "SQUARE_1_1": 1.0,
+                }.get(str(carto_fmt), 1.414)
+
+                _pad_items = [
+                    {
+                        "id": eid,
+                        "label": _el_labels[eid],
+                        "color": _el_colors[eid],
+                        "x": fp_state[eid]["x"],
+                        "y": fp_state[eid]["y"],
+                    }
+                    for eid in _active_drag_els
+                ]
+                if _QGIS_LAYOUT_PAD_V2 is not None:
+                    pad_res = _QGIS_LAYOUT_PAD_V2(
+                        data={
+                            "aspect": _sheet_aspect,
+                            "items": _pad_items,
+                            "hint": (
+                                "Povlecite kartice elementov po listu (QGIS Print Layout)"
+                                if lang == "sl"
+                                else "Drag element blocks on sheet (QGIS Print Layout)"
+                            ),
+                        },
+                        key=f"tab4_qgis_pad_{carto_fmt}",
+                        on_moved_change=lambda: None,
+                    )
+                    moved_ev = getattr(pad_res, "moved", None) if pad_res is not None else None
+                    if isinstance(moved_ev, dict) and moved_ev.get("id") in fp_state:
+                        _m_nonce = moved_ev.get("nonce")
+                        if _m_nonce != st.session_state.get("tab4_last_pad_nonce"):
+                            st.session_state["tab4_last_pad_nonce"] = _m_nonce
+                            _mid = str(moved_ev["id"])
+                            _mx = max(0.04, min(0.96, float(moved_ev["x"])))
+                            _my = max(0.04, min(0.96, float(moved_ev["y"])))
+                            fp_state[_mid] = {"x": round(_mx, 3), "y": round(_my, 3)}
+                            st.session_state["tab4_free_positions"] = fp_state
+                            st.session_state["tab4_free_el_select"] = _mid
+                            st.session_state["tab4_free_el_x"] = int(round(_mx * 100))
+                            st.session_state["tab4_free_el_y"] = int(round(_my * 100))
+
+                def _on_free_el_select_change() -> None:
+                    _sel = str(st.session_state.get("tab4_free_el_select") or "north")
+                    _cur_fp = (st.session_state.get("tab4_free_positions") or _CARTO_DEFAULT_FREE_POS).get(
+                        _sel, _CARTO_DEFAULT_FREE_POS["north"]
+                    )
+                    st.session_state["tab4_free_el_x"] = int(round(float(_cur_fp["x"]) * 100))
+                    st.session_state["tab4_free_el_y"] = int(round(float(_cur_fp["y"]) * 100))
+
+                if st.session_state.get("tab4_free_el_select") not in _active_drag_els:
+                    st.session_state["tab4_free_el_select"] = _active_drag_els[0]
+                    _on_free_el_select_change()
+
+                sel_free_el = _touch_selector(
+                    "Fina prilagoditev elementa (X / Y):" if lang == "sl" else "Fine-tune element (X / Y):",
+                    options=_active_drag_els,
+                    default=_active_drag_els[0],
+                    format_func=lambda k: _el_labels.get(k, k),
+                    key="tab4_free_el_select",
+                    on_change=_on_free_el_select_change,
+                    use_pills=True,
+                )
+                st.session_state.setdefault("tab4_free_el_x", int(round(fp_state[sel_free_el]["x"] * 100)))
+                st.session_state.setdefault("tab4_free_el_y", int(round(fp_state[sel_free_el]["y"] * 100)))
+                fc1, fc2 = st.columns(2)
+                with fc1:
+                    fx_pct = st.slider("X [%]", 4, 96, step=1, key="tab4_free_el_x")
+                with fc2:
+                    fy_pct = st.slider("Y [%]", 4, 96, step=1, key="tab4_free_el_y")
+                fp_state[sel_free_el] = {"x": round(float(fx_pct) / 100.0, 3), "y": round(float(fy_pct) / 100.0, 3)}
+                st.session_state["tab4_free_positions"] = fp_state
+                if sel_free_el == "custom_symbol":
+                    st.session_state["tab4_sym_x"] = int(fx_pct)
+                    st.session_state["tab4_sym_y"] = int(fy_pct)
+
+                if st.button(
+                    "🔄 Ponastavi postavitev" if lang == "sl" else "🔄 Reset layout",
+                    width="stretch",
+                    key="tab4_reset_free_pos_btn",
+                ):
+                    st.session_state["tab4_free_positions"] = {k: dict(v) for k, v in _CARTO_DEFAULT_FREE_POS.items()}
+                    st.session_state["tab4_free_el_x"] = int(round(_CARTO_DEFAULT_FREE_POS[sel_free_el]["x"] * 100))
+                    st.session_state["tab4_free_el_y"] = int(round(_CARTO_DEFAULT_FREE_POS[sel_free_el]["y"] * 100))
+                    st.rerun(scope="fragment")
 
         # --- EXPANDER 4: Coordinate Grid & AOI Frame ---
         with st.expander(t("carto_exp_4_grid"), expanded=False):
@@ -6958,11 +7515,13 @@ def _render_cartography_fragment(
                 use_pills=True,
             )
 
-        # Build unified MapLayoutConfig from current composer controls
+        # Build unified MapLayoutConfig from current composer controls (strictly JSON-serializable!)
         active_layout_cfg = merge_layout_config(
             {
                 "paper_format": str(carto_fmt),
                 "theme": str(carto_theme),
+                "frame_style": str(frame_style),
+                "font_family": str(font_family),
                 "show_title": bool(chk_title),
                 "title": str(carto_title or ""),
                 "subtitle": str(carto_subtitle or ""),
@@ -6992,12 +7551,82 @@ def _render_cartography_fragment(
                 "show_metadata_in_legend": bool(chk_leg_meta),
                 "show_inset_map": bool(chk_inset),
                 "inset_position": str(inset_pos),
+                "use_free_positions": bool(use_free_pos),
+                "free_positions": fp_state if use_free_pos else {},
+                "custom_symbol_mode": str(sym_mode),
+                "custom_symbol_remove_bg": bool(sym_rm_bg),
+                "custom_symbol_size_pct": int(sym_size_pct),
+                "custom_symbol_x": round(float(sym_x_pct) / 100.0, 3),
+                "custom_symbol_y": round(float(sym_y_pct) / 100.0, 3),
                 "markers": list((st.session_state.get("tab4_layout_config") or {}).get("markers") or []),
             }
         )
         st.session_state["tab4_layout_config"] = active_layout_cfg
 
+        # --- EXPANDER 5: ✨ AI Cartographic Stylist (Gemini) ---
+        with st.expander("✨ AI oblikovalec karte (Gemini)" if lang == "sl" else "✨ AI Map Stylist (Gemini)", expanded=False):
+            st.caption(
+                "Opišite želeni slog ali priložite vzorčno karto/logotip — Gemini prilagodi okvir, pisavo, severnico, merilo in postavitev."
+                if lang == "sl"
+                else "Describe a cartographic style or attach a reference map/symbol — Gemini adapts frame, fonts, north arrow, scale bar, and layout."
+            )
+            ai_ref_img = st.file_uploader(
+                "Vzorčna karta / simbol (neobvezno)" if lang == "sl" else "Reference map / emblem (optional)",
+                type=["png", "jpg", "jpeg"],
+                key="tab4_ai_style_ref_img",
+            )
+            ai_style_prompt = st.text_input(
+                "Navodila za slog karte" if lang == "sl" else "Cartographic style prompt",
+                placeholder="npr. Slog državne topografske karte DTK z dvojnim okvirjem in legendo spodaj"
+                if lang == "sl"
+                else "e.g. Classic topographic DTK style with double frame and bottom legend",
+                key="tab4_ai_style_prompt",
+            )
+            qp1, qp2, qp3 = st.columns(3)
+            with qp1:
+                if st.button("DTK topografska" if lang == "sl" else "DTK Topographic", width="stretch", key="tab4_ai_qp_dtk"):
+                    st.session_state["tab4_ai_style_prompt"] = "Slog državne topografske karte DTK z dvojnim okvirjem in legendo spodaj"
+            with qp2:
+                if st.button("Magistrska" if lang == "sl" else "Thesis Clean", width="stretch", key="tab4_ai_qp_thesis"):
+                    st.session_state["tab4_ai_style_prompt"] = "Čist akademski slog za magistrsko nalogo s pregledno karto"
+            with qp3:
+                if st.button("Krizna temna" if lang == "sl" else "Dark Crisis", width="stretch", key="tab4_ai_qp_dark"):
+                    st.session_state["tab4_ai_style_prompt"] = "Temna tehnična krizna karta z dvojnim okvirjem in kompasno rožo"
+
+            if st.button(
+                "✨ Prilagodi slog karte z AI" if lang == "sl" else "✨ Adapt Map Style with AI",
+                type="secondary",
+                width="stretch",
+                key="tab4_ai_apply_style_btn",
+            ):
+                with st.spinner("Gemini prilagaja kartografski slog..." if lang == "sl" else "Adapting cartographic style with Gemini..."):
+                    _free_k_ai, _ = get_active_gemini_api_key(st.session_state.get("tab6_gemini_key"))
+                    _keys_all = get_gemini_api_keys(free_key=_free_k_ai)
+                    _ai_style_res = suggest_cartographic_style_with_gemini(
+                        str(st.session_state.get("tab4_ai_style_prompt") or ai_style_prompt or ""),
+                        reference_image_bytes=(ai_ref_img.getvalue() if ai_ref_img is not None else None),
+                        current_config=active_layout_cfg,
+                        free_api_key=_keys_all.get("free_key"),
+                        paid_api_key=_keys_all.get("paid_key"),
+                        model=str(st.session_state.get("gemini_model") or DEFAULT_GEMINI_MODEL),
+                        lang=lang,
+                    )
+                    if _ai_style_res.get("overrides"):
+                        st.session_state["tab4_pending_layout_overrides"] = _ai_style_res["overrides"]
+                        st.session_state["tab4_ai_style_msg"] = (
+                            f"✨ **{_ai_style_res.get('used_model', 'Gemini')}:** {_ai_style_res.get('rationale', '')}"
+                        )
+                        st.session_state["_carto_gen_requested"] = True
+                        st.rerun(scope="fragment")
+
+            if st.session_state.get("tab4_ai_style_msg"):
+                st.info(str(st.session_state["tab4_ai_style_msg"]))
+
         auto_live = st.toggle(t("carto_auto_live_toggle"), value=True, key="tab4_auto_live_preview")
+
+        def _mark_carto_gen_requested() -> None:
+            st.session_state["_carto_gen_requested"] = True
+
         _btn_lbl_carto = (
             "Pripravi karto za tisk (300 DPI PNG / PDF)"
             if lang == "sl"
@@ -7008,13 +7637,18 @@ def _render_cartography_fragment(
             type="primary",
             width="stretch",
             key="tab4_btn_generate",
+            on_click=_mark_carto_gen_requested,
         )
 
-        # For lazy AOI DEM base layer, check if already cached so initial tab mount stays instant (< 200 ms)
+        # Check lazy DEM / lazy GEE cache states
         is_lazy_dem_src = bool(src.get("is_lazy_dem"))
+        is_lazy_gee_src = bool(src.get("is_lazy_gee"))
+
+        _dem_res_print = float(min(500.0, max(30.0, math.ceil(math.sqrt(max(area_km2, 1.0) * 1e6 / 1_000_000.0) / 30.0) * 30.0)))
         _dem_cache_key = (
             tuple(round(float(v), 4) for v in eff_bbox[:4]),
             str(src["crs"]),
+            int(_dem_res_print),
         )
         _cached_dem_entry = st.session_state.get("tab4_aoi_dem_cache")
         _has_cached_dem = (
@@ -7023,11 +7657,39 @@ def _render_cartography_fragment(
             and _cached_dem_entry.get("da") is not None
         )
 
-        cur_render_sig = (src["label"], str(src["crs"]), str(sorted(active_layout_cfg.items())), lang)
+        _g_meta = src.get("gee_meta") or {}
+        _gee_cache_key = (
+            str(src.get("id")),
+            str(src.get("gee_kind")),
+            str(_g_meta.get("sensor")),
+            str(_g_meta.get("vis_mode") or _g_meta.get("index_name")),
+            str(_g_meta.get("start_date")),
+            str(_g_meta.get("end_date")),
+            str(src["crs"]),
+            tuple(round(float(v), 4) for v in (src.get("aoi_bbox_4326") or eff_bbox)[:4]),
+        )
+        _cached_gee_entry = st.session_state.get("tab4_gee_raster_cache")
+        _has_cached_gee = (
+            isinstance(_cached_gee_entry, dict)
+            and _cached_gee_entry.get("key") == _gee_cache_key
+            and isinstance(_cached_gee_entry.get("data"), dict)
+        )
+
+        _sym_bytes_now = st.session_state.get("tab4_custom_symbol_bytes")
+        _sym_digest = hashlib.md5(bytes(_sym_bytes_now)).hexdigest()[:10] if _sym_bytes_now else "none"
+        cur_render_sig = (
+            src["label"],
+            str(src["crs"]),
+            json.dumps(active_layout_cfg, sort_keys=True, default=str),
+            _sym_digest,
+            lang,
+        )
         already_rendered = st.session_state.get("tab4_carto_result") is not None
-        should_render = bool(btn_gen_map) or (
+        explicit_gen = bool(btn_gen_map) or bool(st.session_state.pop("_carto_gen_requested", False))
+        should_render = explicit_gen or (
             auto_live
             and (not is_lazy_dem_src or _has_cached_dem)
+            and (not is_lazy_gee_src or _has_cached_gee)
             and (not already_rendered or st.session_state.get("tab4_last_render_sig") != cur_render_sig)
         )
 
@@ -7041,28 +7703,65 @@ def _render_cartography_fragment(
                             _dem_da = load_copernicus_dem(
                                 bbox_4326=eff_bbox,
                                 target_epsg=str(src["crs"]),
-                                resolution=30.0,
+                                resolution=_dem_res_print,
                                 aoi_polygon_4326=active_polygon,
                             )
+                            if _dem_da is None:
+                                raise RuntimeError(
+                                    "Copernicus DEM 30 m za izbrano območje ni na voljo (STAC ni vrnil podatkov)."
+                                    if lang == "sl"
+                                    else "Copernicus DEM 30 m is unavailable for the selected area."
+                                )
                             st.session_state["tab4_aoi_dem_cache"] = {
                                 "key": _dem_cache_key,
                                 "da": _dem_da,
                             }
                         _vals = np.asarray(_dem_da.values, dtype=np.float32)
                         _fin = _vals[np.isfinite(_vals)]
+                        if _fin.size == 0:
+                            raise RuntimeError(
+                                "Naloženi reliefni raster ne vsebuje veljavnih višinskih podatkov."
+                                if lang == "sl"
+                                else "Loaded DEM raster contains no valid elevation pixels."
+                            )
                         src["raster"] = _dem_da
-                        src["vmin"] = float(np.nanpercentile(_fin, 2)) if _fin.size > 0 else 0.0
-                        src["vmax"] = float(np.nanpercentile(_fin, 98)) if _fin.size > 0 else 1000.0
-                        if _fin.size > 0:
-                            src["stats_summary"] = [
-                                ("Min H", f"{float(np.nanmin(_fin)):,.0f} m"),
-                                ("Max H", f"{float(np.nanmax(_fin)):,.0f} m"),
-                                ("Povprečje H" if lang == "sl" else "Mean H", f"{float(np.nanmean(_fin)):,.0f} m"),
-                            ]
+                        src["resolution_m"] = float(_dem_res_print)
+                        src["vmin"] = float(np.nanpercentile(_fin, 2))
+                        src["vmax"] = max(float(np.nanpercentile(_fin, 98)), float(np.nanpercentile(_fin, 2)) + 1.0)
+                        src["stats_summary"] = [
+                            ("Min H", f"{float(np.nanmin(_fin)):,.0f} m"),
+                            ("Max H", f"{float(np.nanmax(_fin)):,.0f} m"),
+                            ("Povprečje H" if lang == "sl" else "Mean H", f"{float(np.nanmean(_fin)):,.0f} m"),
+                        ]
+                    elif is_lazy_gee_src:
+                        if _has_cached_gee:
+                            _g_print = _cached_gee_entry["data"]
+                        else:
+                            _g_bbox_use = src.get("aoi_bbox_4326") or eff_bbox
+                            _g_print = gee_fetch_print_raster(
+                                _g_bbox_use,
+                                sensor=str(_g_meta.get("sensor") or "sentinel-2-l2a"),
+                                start_date=_g_meta.get("start_date"),
+                                end_date=_g_meta.get("end_date"),
+                                max_cloud_pct=float(st.session_state.get("search_max_cloud", 25.0)),
+                                vis_mode=str(_g_meta.get("vis_mode") or "RGB"),
+                                index_name=(str(_g_meta["index_name"]) if src.get("gee_kind") == "index" else None),
+                                target_epsg=str(src["crs"]),
+                                polygon_geojson=active_polygon,
+                                max_dim=1400,
+                            )
+                            st.session_state["tab4_gee_raster_cache"] = {
+                                "key": _gee_cache_key,
+                                "data": _g_print,
+                            }
+                        src["pre_styled_rgba"] = _g_print["rgba_u8"]
+                        src["extent_m"] = _g_print["extent_m"]
+                        src["raster"] = _g_print["raster_da"]
 
                     res_map = render_geodetic_map(
                         src,
                         layout_config=active_layout_cfg,
+                        custom_symbol_bytes=_sym_bytes_now,
                         aoi_polygon_geojson=(
                             src["aoi_polygon_4326"] if "aoi_polygon_4326" in src else active_polygon
                         ),
@@ -7070,22 +7769,29 @@ def _render_cartography_fragment(
                         aoi_legend_label=t("slippy_aoi_outline"),
                         lang=lang,
                     )
-                    tif_out = src["tif_bytes"]
-                    if tif_out is None:
-                        tif_src = (
-                            src["raster"][src["bands"]]
-                            if (isinstance(src["raster"], xr.Dataset) and src["bands"])
-                            else src["raster"]
-                        )
-                        tif_out = export_to_geotiff_bytes(tif_src, target_epsg=src["crs"])
+
+                    tif_out = src.get("tif_bytes")
+                    if tif_out is None and src.get("raster") is not None:
+                        try:
+                            tif_src = (
+                                src["raster"][src["bands"]]
+                                if (isinstance(src["raster"], xr.Dataset) and src.get("bands"))
+                                else src["raster"]
+                            )
+                            tif_out = export_to_geotiff_bytes(tif_src, target_epsg=src["crs"])
+                        except Exception:
+                            tif_out = None
+
                     epsg_tag = str(src["crs"]).replace(":", "")
                     stem = f"{src['file_stem']}_{epsg_tag}_{str(carto_fmt).lower()}"
                     st.session_state["tab4_carto_result"] = res_map
+                    st.session_state["karto_png_bytes"] = res_map["png_hires_bytes"]
+                    st.session_state["karto_pdf_bytes"] = res_map["pdf_bytes"]
                     st.session_state["tab4_carto_meta"] = {
                         "crs": str(src["crs"]),
                         "stem": stem,
                         "tif_bytes": tif_out,
-                        "tif_filename": src["tif_filename"],
+                        "tif_filename": src.get("tif_filename") or f"{stem}.tif",
                     }
                     st.session_state["tab4_last_render_sig"] = cur_render_sig
                     gc.collect()
@@ -7097,8 +7803,7 @@ def _render_cartography_fragment(
         carto_res: dict[str, Any] | None = st.session_state.get("tab4_carto_result")
         carto_meta: dict[str, Any] | None = st.session_state.get("tab4_carto_meta")
 
-        if carto_res is None or carto_meta is None:
-            # Immediate interactive AOI basemap preview on first load (no blank screen!)
+        def _render_aoi_leaflet_preview() -> None:
             w_c, s_c, e_c, n_c = [float(v) for v in eff_bbox[:4]]
             m_prev = folium.Map(
                 location=[eff_lat, eff_lon],
@@ -7153,6 +7858,9 @@ def _render_cartography_fragment(
                 returned_objects=[],
                 key=f"tab4_initial_aoi_preview_{round(w_c,3)}_{round(s_c,3)}_{round(e_c,3)}_{round(n_c,3)}",
             )
+
+        if carto_res is None or carto_meta is None:
+            _render_aoi_leaflet_preview()
             st.caption(
                 f"📍 **{eff_loc_lbl}** · {format_crs_label(carto_target_crs, short=True)} · "
                 f"{area_km2:,.1f} km² — "
@@ -7163,44 +7871,54 @@ def _render_cartography_fragment(
                 )
             )
         else:
-            st.image(carto_res["png_preview_bytes"], width="stretch")
-            st.caption(
-                t(
-                    "carto_preview_caption",
-                    scale=format_metric_number(carto_res["scale_denom"]),
-                    grid=format_metric_number(carto_res["grid_spacing_m"]),
-                    crs=carto_meta["crs"],
-                )
+            prev_tab_print, prev_tab_aoi = st.tabs(
+                [
+                    "🖨️ Predogled tiskane karte (300 DPI)" if lang == "sl" else "🖨️ Print Map Preview (300 DPI)",
+                    "🗺️ Izbira območja (AOI)" if lang == "sl" else "🗺️ AOI Map Overview",
+                ]
             )
-
-            dl_c1, dl_c2, dl_c3 = st.columns(3)
-            with dl_c1:
-                st.download_button(
-                    label=t("carto_btn_dl_pdf"),
-                    data=carto_res["pdf_bytes"],
-                    file_name=f"{carto_meta['stem']}_300dpi.pdf",
-                    mime="application/pdf",
-                    width="stretch",
-                    key="tab4_dl_pdf",
+            with prev_tab_print:
+                st.image(carto_res["png_preview_bytes"], width="stretch")
+                st.caption(
+                    t(
+                        "carto_preview_caption",
+                        scale=format_metric_number(carto_res["scale_denom"]),
+                        grid=format_metric_number(carto_res["grid_spacing_m"]),
+                        crs=carto_meta["crs"],
+                    )
                 )
-            with dl_c2:
-                st.download_button(
-                    label=t("carto_btn_dl_png"),
-                    data=carto_res["png_hires_bytes"],
-                    file_name=f"{carto_meta['stem']}_300dpi.png",
-                    mime="image/png",
-                    width="stretch",
-                    key="tab4_dl_png",
-                )
-            with dl_c3:
-                st.download_button(
-                    label=t("carto_btn_dl_tif"),
-                    data=carto_meta["tif_bytes"],
-                    file_name=carto_meta["tif_filename"],
-                    mime="image/tiff",
-                    width="stretch",
-                    key="tab4_dl_tif",
-                )
+                has_tif_dl = bool(carto_meta.get("tif_bytes"))
+                dl_cols = st.columns(3 if has_tif_dl else 2)
+                with dl_cols[0]:
+                    st.download_button(
+                        label="🖼️ Prenesi PNG (300 DPI)" if lang == "sl" else "🖼️ Download PNG (300 DPI)",
+                        data=carto_res["png_hires_bytes"],
+                        file_name=f"{carto_meta['stem']}_300dpi.png",
+                        mime="image/png",
+                        width="stretch",
+                        key="tab4_dl_png",
+                    )
+                with dl_cols[1]:
+                    st.download_button(
+                        label="📄 Prenesi PDF (vektorski tisk)" if lang == "sl" else "📄 Download PDF (Vector Print)",
+                        data=carto_res["pdf_bytes"],
+                        file_name=f"{carto_meta['stem']}_300dpi.pdf",
+                        mime="application/pdf",
+                        width="stretch",
+                        key="tab4_dl_pdf",
+                    )
+                if has_tif_dl:
+                    with dl_cols[2]:
+                        st.download_button(
+                            label=t("carto_btn_dl_tif"),
+                            data=carto_meta["tif_bytes"],
+                            file_name=carto_meta["tif_filename"],
+                            mime="image/tiff",
+                            width="stretch",
+                            key="tab4_dl_tif",
+                        )
+            with prev_tab_aoi:
+                _render_aoi_leaflet_preview()
 
 
 def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") -> None:

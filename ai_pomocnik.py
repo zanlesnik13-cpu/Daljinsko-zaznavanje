@@ -4834,6 +4834,8 @@ def sanitize_layout_overrides(raw_overrides: dict[str, Any] | None) -> dict[str,
         if isinstance(v, str) and not v.strip() and k in (
             "paper_format",
             "theme",
+            "frame_style",
+            "font_family",
             "title_position",
             "custom_note_position",
             "grid_style",
@@ -4846,6 +4848,7 @@ def sanitize_layout_overrides(raw_overrides: dict[str, Any] | None) -> dict[str,
             "scale_style",
             "legend_position",
             "inset_position",
+            "custom_symbol_mode",
         ):
             continue
         clean[k] = v
@@ -7544,5 +7547,243 @@ def replay_visual_analysis_no_llm(
     plan = reconstruct_plan_without_llm(assistant_msg, user_prompt=user_prompt, lang=lang)
     explicit_epsg = f"EPSG:{_parse_epsg_int(plan['target_epsg'])}" if plan.get("target_epsg") else None
     return execute_ai_plan(plan, target_epsg=explicit_epsg, lang=lang, progress_cb=progress_cb)
+
+
+def _offline_match_carto_style(prompt_text: str, lang: str = "sl") -> tuple[dict[str, Any], str]:
+    """Deterministic Slovenian/English fallback style matcher when Gemini keys are offline or unavailable."""
+    low = _normalize_ascii(prompt_text or "")
+    if any(k in low for k in ("dtk", "topograf", "drzavn", "gurs", "survey", "klasik")):
+        ov = {
+            "theme": "classic_light",
+            "frame_style": "double_geodetic",
+            "font_family": "DejaVu Serif",
+            "north_style": "topographic_dtk",
+            "north_size": "medium",
+            "north_position": "top_right",
+            "scale_style": "double_subdivided",
+            "scale_position": "bottom_left",
+            "show_numeric_scale": True,
+            "grid_style": "crosses",
+            "grid_color": "dark",
+            "legend_position": "bottom_panel",
+            "title_position": "top_left",
+            "show_footer": True,
+            "use_free_positions": False,
+        }
+        rat = (
+            "Topografski slog DTK: dvojni geodetski okvir, serifna pisava (DejaVu Serif), igla DTK, "
+            "dvojno poddeljeno merilo, koordinatni križci in legenda spodaj."
+            if lang == "sl"
+            else "DTK topographic style: double geodetic neatline frame, serif font, DTK needle north arrow, "
+            "double subdivided scale bar, coordinate crosses, and bottom legend panel."
+        )
+        return sanitize_layout_overrides(ov), rat
+    if any(k in low for k in ("kriz", "temn", "dark", "poplav", "pozar", "crisis", "emergency")):
+        ov = {
+            "theme": "dark_technical",
+            "frame_style": "double_geodetic",
+            "font_family": "IBM Plex Sans",
+            "north_style": "compass_rose",
+            "north_size": "medium",
+            "north_position": "top_right",
+            "scale_style": "double_subdivided",
+            "scale_position": "bottom_left",
+            "grid_style": "crosses",
+            "grid_color": "teal",
+            "legend_position": "right_panel",
+            "show_inset_map": True,
+            "inset_position": "right_panel_bottom",
+            "title_position": "top_left",
+            "show_footer": True,
+            "use_free_positions": False,
+        }
+        rat = (
+            "Temni tehnični/krizni slog: temno ozadje, dvojni okvir, kompasna roža, zelenomodri križci in pregledna karta."
+            if lang == "sl"
+            else "Dark technical/crisis layout: dark sheet, double neatline, compass rose, teal crosses, and locator inset."
+        )
+        return sanitize_layout_overrides(ov), rat
+    if any(k in low for k in ("poster", "minimal", "cist", "modern", "brez okvir")):
+        ov = {
+            "theme": "minimal_white",
+            "frame_style": "none",
+            "font_family": "DejaVu Sans",
+            "north_style": "minimal_arrow",
+            "north_size": "small",
+            "north_position": "top_right",
+            "scale_style": "topo_open",
+            "scale_position": "bottom_left",
+            "grid_style": "ticks_only",
+            "grid_color": "dark",
+            "legend_position": "inside_bottom_right",
+            "title_position": "inside_top_center",
+            "show_footer": False,
+            "show_inset_map": False,
+            "use_free_positions": False,
+        }
+        rat = (
+            "Čist minimalistični slog: brez okvirja, naslov znotraj karte, minimalna severnica, odprto merilo in kompaktna legenda."
+            if lang == "sl"
+            else "Clean minimal style: frameless edge, inside-map centered title, minimal north arrow, open scale bar, compact inset legend."
+        )
+        return sanitize_layout_overrides(ov), rat
+
+    # Default Academic / Master's Thesis preset
+    ov = {
+        "theme": "classic_light",
+        "frame_style": "simple_thin",
+        "font_family": "IBM Plex Sans",
+        "north_style": "geodetic_star",
+        "north_size": "medium",
+        "north_position": "top_right",
+        "scale_style": "double_subdivided",
+        "scale_position": "bottom_left",
+        "show_numeric_scale": True,
+        "grid_style": "lines",
+        "grid_color": "light",
+        "legend_position": "right_panel",
+        "show_inset_map": True,
+        "inset_position": "right_panel_bottom",
+        "title_position": "top_left",
+        "show_footer": True,
+        "use_free_positions": False,
+    }
+    rat = (
+        "Akademski / magistrski slog: čista svetla podlaga, IBM Plex Sans, 8-kraka geodetska zvezda, "
+        "dvojno poddeljeno merilo, pregledna karta in stranska legenda."
+        if lang == "sl"
+        else "Academic / thesis style: classic light paper, IBM Plex Sans, 8-point geodetic star, double subdivided scale, locator inset, and right legend."
+    )
+    return sanitize_layout_overrides(ov), rat
+
+
+def suggest_cartographic_style_with_gemini(
+    prompt_text: str,
+    *,
+    reference_image_bytes: bytes | None = None,
+    current_config: dict[str, Any] | None = None,
+    free_api_key: str | None = None,
+    paid_api_key: str | None = None,
+    model: str = DEFAULT_GEMINI_MODEL,
+    lang: str = "sl",
+) -> dict[str, Any]:
+    """Use Gemini (or deterministic offline fallback) to adapt Kartografija layout & styling cleanly."""
+    clean_prompt = str(prompt_text or "").strip()
+    if not clean_prompt and not reference_image_bytes:
+        clean_prompt = "Akademski geodetski slog za magistrsko nalogo" if lang == "sl" else "Clean academic thesis layout"
+
+    keys = get_gemini_api_keys(free_key=free_api_key, paid_key=paid_api_key)
+    has_key = bool(keys["free_key"] or keys["paid_key"])
+    if not has_key:
+        ov, rat = _offline_match_carto_style(clean_prompt, lang=lang)
+        return {
+            "overrides": ov,
+            "rationale": rat,
+            "used_model": "offline_preset",
+            "failover_note_sl": "",
+            "failover_note_en": "",
+        }
+
+    parts: list[dict[str, Any]] = []
+    if reference_image_bytes:
+        try:
+            import base64
+            import io
+            from PIL import Image
+
+            with Image.open(io.BytesIO(bytes(reference_image_bytes))) as im:
+                im_rgb = im.convert("RGB")
+                im_rgb.thumbnail((1024, 1024))
+                buf = io.BytesIO()
+                im_rgb.save(buf, format="JPEG", quality=82, optimize=True)
+                jpeg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64}})
+        except Exception:
+            pass
+
+    cur_summary = {
+        k: (current_config or {}).get(k)
+        for k in (
+            "paper_format", "theme", "frame_style", "font_family",
+            "north_style", "scale_style", "grid_style", "legend_position",
+            "title_position", "show_inset_map", "show_footer",
+        )
+        if isinstance(current_config, dict) and k in current_config
+    }
+    lang_lbl = "Slovenian" if lang == "sl" else "English"
+    sys_txt = (
+        "You are an expert cartographer designing a QGIS Print Layout for a geodetic metric map.\n"
+        f"User request: {clean_prompt[:600]}\n"
+        f"Current layout settings: {json.dumps(cur_summary, ensure_ascii=False)}\n"
+        "Return STRICT JSON ONLY (no markdown fences) with a subset or full set of these exact valid enum values:\n"
+        "- theme: 'classic_light' | 'minimal_white' | 'dark_technical'\n"
+        "- paper_format: 'A4_LANDSCAPE' | 'A4_PORTRAIT' | 'A3_LANDSCAPE' | 'SQUARE_1_1'\n"
+        "- frame_style: 'double_geodetic' | 'simple_thin' | 'none'\n"
+        "- font_family: 'IBM Plex Sans' | 'DejaVu Serif' | 'DejaVu Sans'\n"
+        "- north_style: 'classic_compass' | 'geodetic_star' | 'compass_rose' | 'minimal_arrow' | 'circle_arrow' | 'topographic_dtk'\n"
+        "- north_size: 'small' | 'medium' | 'large'\n"
+        "- north_position: 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left'\n"
+        "- scale_style: 'alternating_bar' | 'double_subdivided' | 'simple_line' | 'topo_open'\n"
+        "- scale_position: 'bottom_left' | 'bottom_right' | 'top_left' | 'top_right'\n"
+        "- show_numeric_scale: boolean\n"
+        "- grid_style: 'lines' | 'crosses' | 'ticks_only'\n"
+        "- grid_color: 'light' | 'dark' | 'teal'\n"
+        "- legend_position: 'right_panel' | 'bottom_panel' | 'inside_bottom_right' | 'inside_top_right' | 'inside_bottom_left'\n"
+        "- title_position: 'top_left' | 'top_center' | 'inside_top_left' | 'inside_top_center' | 'none'\n"
+        "- show_inset_map: boolean\n"
+        "- inset_position: 'right_panel_bottom' | 'bottom_right' | 'top_right' | 'bottom_left' | 'top_left'\n"
+        "- show_footer: boolean\n"
+        "- use_free_positions: boolean (set true ONLY if the user asks for custom floating/free placement or a non-standard arrangement; if true, include 'free_positions' with x,y in 0.08..0.92 for 'title','north','scale','legend','inset')\n"
+        f"- rationale: concise 1-2 sentence explanation in {lang_lbl} of why these cartographic choices match the request/reference image.\n"
+        "Respond strictly with valid JSON."
+    )
+    parts.insert(0, {"text": sys_txt})
+
+    payload = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.25,
+            "maxOutputTokens": 1024,
+        },
+    }
+    try:
+        res = _call_gemini_with_failover(
+            payload,
+            free_api_key=free_api_key,
+            paid_api_key=paid_api_key,
+            model=model,
+            timeout=30,
+        )
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(res["text"]).strip(), flags=re.DOTALL).strip()
+        parsed = json.loads(cleaned)
+        if not isinstance(parsed, dict):
+            raise ValueError("Non-dict JSON from Gemini.")
+        rat = str(parsed.pop("rationale", "") or "").strip()
+        clean_ov = sanitize_layout_overrides(parsed)
+        if not clean_ov:
+            clean_ov, fallback_rat = _offline_match_carto_style(clean_prompt, lang=lang)
+            rat = rat or fallback_rat
+        return {
+            "overrides": clean_ov,
+            "rationale": rat or (
+                "Postavitev in slog karte sta bila prilagojena glede na vaše zahteve."
+                if lang == "sl"
+                else "Map layout and styling updated based on your instructions."
+            ),
+            "used_model": str(res.get("used_model") or model),
+            "failover_note_sl": str(res.get("failover_note_sl") or ""),
+            "failover_note_en": str(res.get("failover_note_en") or ""),
+        }
+    except Exception:
+        ov, rat = _offline_match_carto_style(clean_prompt, lang=lang)
+        return {
+            "overrides": ov,
+            "rationale": rat,
+            "used_model": "offline_fallback",
+            "failover_note_sl": "Gemini slog ni bil dosegljiv — uporabljena pametna kartografska predloga.",
+            "failover_note_en": "Gemini styling unavailable — applied smart cartographic preset.",
+        }
+
 
 

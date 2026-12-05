@@ -2194,7 +2194,7 @@ def load_copernicus_dem(
         search = catalog.search(
             collections=["cop-dem-glo-30"],
             bbox=list(bbox_4326),
-            max_items=8,
+            max_items=32,
         )
         items = [_ensure_item_datetime(it) for it in search.items()]
         if not items:

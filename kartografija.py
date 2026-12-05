@@ -249,9 +249,11 @@ SLOVENIA_REF_CITIES: tuple[tuple[str, float, float], ...] = (
 # Unified QGIS-Style MapLayoutConfig (JSON-serializable)
 # ---------------------------------------------------------------------------
 DEFAULT_LAYOUT_CONFIG: dict[str, Any] = {
-    # 1. Page & Theme
+    # 1. Page, Frame & Theme
     "paper_format": "A4_LANDSCAPE",
     "theme": "classic_light",
+    "frame_style": "simple_thin",
+    "font_family": "IBM Plex Sans",
     "dpi_export": 300,
     "dpi_preview": 150,
     "map_border_width": 1.2,
@@ -272,12 +274,12 @@ DEFAULT_LAYOUT_CONFIG: dict[str, Any] = {
     "grid_alpha": 0.45,
     "show_aoi_outline": True,
     "aoi_outline_color": "#0F766E",
-    # 4. North Arrow
+    # 4. North Arrow (6 vector styles)
     "show_north_arrow": True,
     "north_position": "top_right",
     "north_style": "classic_compass",
     "north_size": "medium",
-    # 5. Scale Bar
+    # 5. Scale Bar (4 styles)
     "show_scale_bar": True,
     "scale_position": "bottom_left",
     "scale_style": "alternating_bar",
@@ -290,7 +292,16 @@ DEFAULT_LAYOUT_CONFIG: dict[str, Any] = {
     # 7. Overview / Inset Locator Map
     "show_inset_map": False,
     "inset_position": "right_panel_bottom",
-    # 8. Vector / Point Annotations
+    # 8. QGIS-Style Free Element Placement (normalized page coordinates [0..1])
+    "use_free_positions": False,
+    "free_positions": {},
+    # 9. Custom Uploaded Symbol / Logo / North Replacement (JSON-safe metadata only; bytes passed separately)
+    "custom_symbol_mode": "none",
+    "custom_symbol_remove_bg": True,
+    "custom_symbol_size_pct": 12,
+    "custom_symbol_x": 0.90,
+    "custom_symbol_y": 0.88,
+    # 10. Vector / Point Annotations
     "markers": [],
 }
 
@@ -298,6 +309,8 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
     "thesis": {
         "paper_format": "A4_LANDSCAPE",
         "theme": "classic_light",
+        "frame_style": "simple_thin",
+        "font_family": "IBM Plex Sans",
         "map_border_width": 1.2,
         "show_title": True,
         "title_position": "top_left",
@@ -321,10 +334,13 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
         "show_metadata_in_legend": True,
         "show_inset_map": True,
         "inset_position": "right_panel_bottom",
+        "use_free_positions": False,
     },
     "poster": {
         "paper_format": "A3_LANDSCAPE",
         "theme": "minimal_white",
+        "frame_style": "none",
+        "font_family": "DejaVu Sans",
         "map_border_width": 0.9,
         "show_title": True,
         "title_position": "inside_top_center",
@@ -348,10 +364,13 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
         "show_metadata_in_legend": False,
         "show_inset_map": False,
         "inset_position": "bottom_right",
+        "use_free_positions": False,
     },
     "crisis": {
         "paper_format": "A4_LANDSCAPE",
         "theme": "dark_technical",
+        "frame_style": "double_geodetic",
+        "font_family": "IBM Plex Sans",
         "map_border_width": 1.3,
         "show_title": True,
         "title_position": "top_left",
@@ -368,13 +387,14 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
         "north_size": "medium",
         "show_scale_bar": True,
         "scale_position": "bottom_left",
-        "scale_style": "alternating_bar",
+        "scale_style": "double_subdivided",
         "show_numeric_scale": True,
         "show_legend": True,
         "legend_position": "right_panel",
         "show_metadata_in_legend": True,
         "show_inset_map": True,
         "inset_position": "right_panel_bottom",
+        "use_free_positions": False,
     },
 }
 
@@ -383,9 +403,33 @@ _VALID_NOTE_POS = ("bottom_left", "bottom_right", "below_legend", "none")
 _VALID_GRID_STYLES = ("lines", "crosses", "ticks_only")
 _VALID_GRID_COLORS = ("light", "dark", "teal")
 _VALID_CORNERS = ("top_right", "top_left", "bottom_right", "bottom_left")
-_VALID_NORTH_STYLES = ("classic_compass", "minimal_arrow", "geodetic_star")
+_VALID_NORTH_STYLES = (
+    "classic_compass",
+    "geodetic_star",
+    "compass_rose",
+    "minimal_arrow",
+    "circle_arrow",
+    "topographic_dtk",
+)
 _VALID_NORTH_SIZES = ("small", "medium", "large")
-_VALID_SCALE_STYLES = ("alternating_bar", "simple_line")
+_VALID_SCALE_STYLES = (
+    "alternating_bar",
+    "double_subdivided",
+    "simple_line",
+    "topo_open",
+)
+_VALID_FRAME_STYLES = ("double_geodetic", "simple_thin", "none")
+_VALID_FONT_FAMILIES = ("IBM Plex Sans", "DejaVu Serif", "DejaVu Sans")
+_VALID_CUSTOM_SYMBOL_MODES = ("none", "logo", "replace_north")
+_FREE_POS_ELEMENTS = ("title", "north", "scale", "legend", "inset", "custom_symbol")
+_DEFAULT_FREE_POSITIONS: dict[str, dict[str, float]] = {
+    "title": {"x": 0.05, "y": 0.93},
+    "north": {"x": 0.88, "y": 0.84},
+    "scale": {"x": 0.18, "y": 0.14},
+    "legend": {"x": 0.87, "y": 0.52},
+    "inset": {"x": 0.87, "y": 0.22},
+    "custom_symbol": {"x": 0.90, "y": 0.88},
+}
 _VALID_LEGEND_POS = (
     "right_panel",
     "bottom_panel",
@@ -399,23 +443,25 @@ _VALID_INSET_POS = ("bottom_right", "top_right", "bottom_left", "top_left", "rig
 def merge_layout_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return a validated, JSON-serializable ``MapLayoutConfig`` dict merged over defaults."""
     cfg = copy.deepcopy(DEFAULT_LAYOUT_CONFIG)
-    if not isinstance(overrides, dict):
-        return cfg
-
-    for key, val in overrides.items():
-        if val is None and key not in ("grid_spacing",):
-            continue
-        if key in cfg:
-            cfg[key] = copy.deepcopy(val)
+    if isinstance(overrides, dict):
+        for key, val in overrides.items():
+            if val is None and key not in ("grid_spacing",):
+                continue
+            if key in cfg:
+                cfg[key] = copy.deepcopy(val)
 
     # Normalize paper format (accepts both uppercase & legacy lowercase)
     raw_fmt = str(cfg.get("paper_format", "A4_LANDSCAPE")).strip()
     norm_fmt = _FORMAT_ALIASES.get(raw_fmt.lower(), raw_fmt.upper())
     cfg["paper_format"] = norm_fmt if norm_fmt in PAGE_FORMATS else "A4_LANDSCAPE"
 
-    # Normalize theme
+    # Normalize theme, frame, font
     if cfg.get("theme") not in THEME_STYLES:
         cfg["theme"] = "classic_light"
+    if cfg.get("frame_style") not in _VALID_FRAME_STYLES:
+        cfg["frame_style"] = "simple_thin"
+    if cfg.get("font_family") not in _VALID_FONT_FAMILIES:
+        cfg["font_family"] = "IBM Plex Sans"
 
     # Numeric bounds
     try:
@@ -470,10 +516,88 @@ def merge_layout_config(overrides: dict[str, Any] | None = None) -> dict[str, An
     if cfg.get("inset_position") not in _VALID_INSET_POS:
         cfg["inset_position"] = "right_panel_bottom"
 
+    # Free X/Y element placement dictionary
+    cfg["use_free_positions"] = bool(cfg.get("use_free_positions", False))
+    raw_fp = cfg.get("free_positions")
+    clean_fp: dict[str, dict[str, float]] = {}
+    if isinstance(raw_fp, dict):
+        for el_id in _FREE_POS_ELEMENTS:
+            pt = raw_fp.get(el_id)
+            if isinstance(pt, dict) and ("x" in pt or "y" in pt):
+                def_pt = _DEFAULT_FREE_POSITIONS[el_id]
+                try:
+                    fx = max(0.02, min(0.98, float(pt.get("x", def_pt["x"]))))
+                    fy = max(0.02, min(0.98, float(pt.get("y", def_pt["y"]))))
+                    clean_fp[el_id] = {"x": round(fx, 4), "y": round(fy, 4)}
+                except Exception:
+                    pass
+    cfg["free_positions"] = clean_fp
+
+    # Custom symbol / logo config
+    if cfg.get("custom_symbol_mode") not in _VALID_CUSTOM_SYMBOL_MODES:
+        cfg["custom_symbol_mode"] = "none"
+    cfg["custom_symbol_remove_bg"] = bool(cfg.get("custom_symbol_remove_bg", True))
+    try:
+        cfg["custom_symbol_size_pct"] = max(5, min(25, int(cfg.get("custom_symbol_size_pct", 12))))
+    except Exception:
+        cfg["custom_symbol_size_pct"] = 12
+    try:
+        cfg["custom_symbol_x"] = max(0.02, min(0.98, round(float(cfg.get("custom_symbol_x", 0.90)), 4)))
+    except Exception:
+        cfg["custom_symbol_x"] = 0.90
+    try:
+        cfg["custom_symbol_y"] = max(0.02, min(0.98, round(float(cfg.get("custom_symbol_y", 0.88)), 4)))
+    except Exception:
+        cfg["custom_symbol_y"] = 0.88
+
     if not isinstance(cfg.get("markers"), list):
         cfg["markers"] = []
 
     return cfg
+
+
+def process_custom_symbol_image(
+    image_bytes: bytes | None,
+    *,
+    remove_white_bg: bool = True,
+    white_threshold: int = 235,
+    max_dim: int = 512,
+) -> np.ndarray | None:
+    """Decode uploaded PNG/JPG emblem/logo/north-arrow and cleanly key out near-white backgrounds."""
+    if not image_bytes:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(bytes(image_bytes))) as im:
+            rgba_im = im.convert("RGBA")
+            if max(rgba_im.width, rgba_im.height) > int(max_dim):
+                rgba_im.thumbnail((int(max_dim), int(max_dim)), Image.Resampling.LANCZOS)
+            arr = np.asarray(rgba_im, dtype=np.uint8).copy()
+
+        if remove_white_bg and arr.ndim == 3 and arr.shape[2] == 4:
+            r = arr[..., 0].astype(np.int16)
+            g = arr[..., 1].astype(np.int16)
+            b = arr[..., 2].astype(np.int16)
+            a = arr[..., 3].astype(np.float32)
+            min_rgb = np.minimum(np.minimum(r, g), b)
+            max_rgb = np.maximum(np.maximum(r, g), b)
+            chroma = max_rgb - min_rgb
+            thr_hi = int(max(180, min(252, white_threshold)))
+            thr_lo = thr_hi - 28
+
+            low_chroma = chroma < 32
+            # Smooth anti-aliased ramp for bright neutral pixels
+            pure_white = low_chroma & (min_rgb >= thr_hi)
+            feather = low_chroma & (min_rgb >= thr_lo) & (min_rgb < thr_hi)
+            a[pure_white] = 0.0
+            if np.any(feather):
+                ramp = (float(thr_hi) - min_rgb[feather].astype(np.float32)) / 28.0
+                a[feather] = a[feather] * np.clip(ramp, 0.0, 1.0)
+            arr[..., 3] = np.clip(np.round(a), 0, 255).astype(np.uint8)
+        return arr
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -802,8 +926,9 @@ def _draw_scale_bar(
     show_numeric_scale: bool = True,
     theme_sty: dict[str, Any] | None = None,
     corner_offsets: dict[str, float] | None = None,
+    free_xy: tuple[float, float] | None = None,
 ) -> None:
-    """Draw a geodetic scale bar + optional numerical scale in any of the 4 map corners."""
+    """Draw a geodetic scale bar + optional numerical scale (4 styles, corner or free X/Y)."""
     sty = theme_sty or THEME_STYLES["classic_light"]
     min_e, max_e, min_n, max_n = extent
     width_m = max_e - min_e
@@ -812,27 +937,32 @@ def _draw_scale_bar(
     bar_frac_w = min(max(float(scalebar_m) / max(width_m, 1.0), 0.08), 0.38)
     pad_x_f = 0.022
     pad_y_bot_f = 0.036
-    bar_h_f = 0.017 if style == "alternating_bar" else 0.010
+    bar_h_f = 0.017 if style in ("alternating_bar", "double_subdivided") else 0.011
     pad_y_top_f = 0.046 if show_numeric_scale else 0.022
 
     box_w_f = bar_frac_w + 2.0 * pad_x_f
     box_h_f = pad_y_bot_f + bar_h_f + pad_y_top_f
     margin_x_f = 0.024
     margin_y_f = 0.026
-    y_stack = float((corner_offsets or {}).get(position, 0.0))
 
-    if position.endswith("left"):
-        bx_f = margin_x_f
+    if free_xy is not None:
+        fx, fy = float(free_xy[0]), float(free_xy[1])
+        bx_f = max(0.01, min(0.99 - box_w_f, fx - 0.5 * box_w_f))
+        by_f = max(0.01, min(0.99 - box_h_f, fy - 0.5 * box_h_f))
     else:
-        bx_f = 1.0 - margin_x_f - box_w_f
+        y_stack = float((corner_offsets or {}).get(position, 0.0))
+        if position.endswith("left"):
+            bx_f = margin_x_f
+        else:
+            bx_f = 1.0 - margin_x_f - box_w_f
 
-    if position.startswith("bottom"):
-        by_f = margin_y_f + y_stack
-    else:
-        by_f = 1.0 - margin_y_f - box_h_f - y_stack
+        if position.startswith("bottom"):
+            by_f = margin_y_f + y_stack
+        else:
+            by_f = 1.0 - margin_y_f - box_h_f - y_stack
 
-    if corner_offsets is not None:
-        corner_offsets[position] = y_stack + box_h_f + 0.018
+        if corner_offsets is not None:
+            corner_offsets[position] = y_stack + box_h_f + 0.018
 
     # Convert box & bar to data coordinates so bar length is EXACTLY ``scalebar_m``!
     box_x = min_e + bx_f * width_m
@@ -861,15 +991,58 @@ def _draw_scale_bar(
     alt_col = sty["overlay_bg"]
 
     if style == "simple_line":
-        # Clean horizontal line with end + midpoint vertical ticks
         y_line = y0 + 0.35 * bar_h
         tick_h = height_m * 0.012
         ax.plot([x0, x0 + scalebar_m], [y_line, y_line], color=fg_col, linewidth=1.8, zorder=11)
         for frac in (0.0, 0.5, 1.0):
             tx = x0 + frac * scalebar_m
             ax.plot([tx, tx], [y_line, y_line + tick_h], color=fg_col, linewidth=1.4, zorder=11)
+    elif style == "topo_open":
+        y_line = y0 + 0.28 * bar_h
+        tick_major = height_m * 0.014
+        tick_minor = height_m * 0.0085
+        ax.plot([x0, x0 + scalebar_m], [y_line, y_line], color=fg_col, linewidth=1.5, zorder=11)
+        ax.plot([x0, x0 + scalebar_m], [y_line + tick_minor, y_line + tick_minor], color=fg_col, linewidth=0.65, alpha=0.55, zorder=11)
+        for frac, th in ((0.0, tick_major), (0.25, tick_minor), (0.5, tick_major), (0.75, tick_minor), (1.0, tick_major)):
+            tx = x0 + frac * scalebar_m
+            ax.plot([tx, tx], [y_line, y_line + th], color=fg_col, linewidth=1.35 if th == tick_major else 0.95, zorder=11)
+    elif style == "double_subdivided":
+        half_h = 0.5 * bar_h
+        # Upper + lower checkerboard rows; leftmost quarter subdivided into 2 half-quarters
+        spans = [
+            (0.0, 0.125, True),
+            (0.125, 0.25, False),
+            (0.25, 0.50, True),
+            (0.50, 0.75, False),
+            (0.75, 1.00, True),
+        ]
+        for s_f, e_f, dark_top in spans:
+            sx_0 = x0 + s_f * scalebar_m
+            sw_0 = (e_f - s_f) * scalebar_m
+            ax.add_patch(
+                mpatches.Rectangle(
+                    (sx_0, y0 + half_h),
+                    sw_0,
+                    half_h,
+                    facecolor=fg_col if dark_top else alt_col,
+                    edgecolor=fg_col,
+                    linewidth=0.65,
+                    zorder=11,
+                )
+            )
+            ax.add_patch(
+                mpatches.Rectangle(
+                    (sx_0, y0),
+                    sw_0,
+                    half_h,
+                    facecolor=alt_col if dark_top else fg_col,
+                    edgecolor=fg_col,
+                    linewidth=0.65,
+                    zorder=11,
+                )
+            )
     else:
-        # 4 classic alternating geodetic segments
+        # alternating_bar: 4 classic alternating geodetic segments
         n_seg = 4
         seg_w = float(scalebar_m) / float(n_seg)
         for i in range(n_seg):
@@ -884,18 +1057,28 @@ def _draw_scale_bar(
             )
             ax.add_patch(seg_rect)
 
-    # Tick labels (0, half, full)
+    # Tick labels
     label_y = y0 - height_m * 0.007
-    for frac, lbl_txt in (
-        (0.0, "0"),
-        (0.5, _format_scalebar_label(0.5 * scalebar_m)),
-        (1.0, _format_scalebar_label(scalebar_m)),
-    ):
+    ticks_lbls = (
+        (
+            (0.0, "0"),
+            (0.25, _format_scalebar_label(0.25 * scalebar_m)),
+            (0.5, _format_scalebar_label(0.5 * scalebar_m)),
+            (1.0, _format_scalebar_label(scalebar_m)),
+        )
+        if style == "double_subdivided"
+        else (
+            (0.0, "0"),
+            (0.5, _format_scalebar_label(0.5 * scalebar_m)),
+            (1.0, _format_scalebar_label(scalebar_m)),
+        )
+    )
+    for frac, lbl_txt in ticks_lbls:
         ax.text(
             x0 + frac * scalebar_m,
             label_y,
             lbl_txt,
-            fontsize=7.1,
+            fontsize=6.8 if style == "double_subdivided" else 7.1,
             fontweight="bold",
             color=fg_col,
             ha="center",
@@ -926,8 +1109,10 @@ def _draw_north_arrow(
     size: str = "medium",
     theme_sty: dict[str, Any] | None = None,
     corner_offsets: dict[str, float] | None = None,
+    free_xy: tuple[float, float] | None = None,
+    custom_symbol_rgba: np.ndarray | None = None,
 ) -> None:
-    """Draw a crisp cartographic North arrow in any corner (3 styles × 3 sizes)."""
+    """Draw a crisp cartographic North arrow (6 vector styles × 3 sizes, or custom symbol image)."""
     sty = theme_sty or THEME_STYLES["classic_light"]
     trans = ax.transAxes
     fig = ax.figure
@@ -936,18 +1121,21 @@ def _draw_north_arrow(
 
     size_h = {"small": 0.098, "medium": 0.132, "large": 0.168}.get(size, 0.132)
     box_h = size_h
-    width_ratio = 0.96 if style == "geodetic_star" else 0.78
+    width_ratio = 0.96 if style in ("geodetic_star", "compass_rose") else 0.80
     box_w = box_h / ax_aspect * width_ratio
 
     margin_y = 0.025
     margin_x = margin_y / ax_aspect
-    y_stack = float((corner_offsets or {}).get(position, 0.0))
-
-    bx = margin_x if position.endswith("left") else (1.0 - margin_x - box_w)
-    by = (margin_y + y_stack) if position.startswith("bottom") else (1.0 - margin_y - box_h - y_stack)
-
-    if corner_offsets is not None:
-        corner_offsets[position] = y_stack + box_h + 0.018
+    if free_xy is not None:
+        fx, fy = float(free_xy[0]), float(free_xy[1])
+        bx = max(0.01, min(0.99 - box_w, fx - 0.5 * box_w))
+        by = max(0.01, min(0.99 - box_h, fy - 0.5 * box_h))
+    else:
+        y_stack = float((corner_offsets or {}).get(position, 0.0))
+        bx = margin_x if position.endswith("left") else (1.0 - margin_x - box_w)
+        by = (margin_y + y_stack) if position.startswith("bottom") else (1.0 - margin_y - box_h - y_stack)
+        if corner_offsets is not None:
+            corner_offsets[position] = y_stack + box_h + 0.018
 
     frame = mpatches.FancyBboxPatch(
         (bx, by),
@@ -968,6 +1156,34 @@ def _draw_north_arrow(
     north_letter = "S" if lang == "sl" else "N"
     cx = bx + 0.5 * box_w
     font_sz = {"small": 8.0, "medium": 9.4, "large": 10.8}.get(size, 9.4)
+
+    # Custom uploaded PNG/JPG North arrow replacement
+    if custom_symbol_rgba is not None:
+        ax_pos = ax.get_position()
+        pad_x = box_w * 0.10
+        pad_b = box_h * 0.08
+        pad_t = box_h * 0.20
+        sx0 = ax_pos.x0 + (bx + pad_x) * ax_pos.width
+        sy0 = ax_pos.y0 + (by + pad_b) * ax_pos.height
+        sw = max(0.015, (box_w - 2.0 * pad_x) * ax_pos.width)
+        sh = max(0.015, (box_h - pad_b - pad_t) * ax_pos.height)
+        sym_ax = fig.add_axes([sx0, sy0, sw, sh])
+        sym_ax.set_zorder(15)
+        sym_ax.axis("off")
+        sym_ax.imshow(custom_symbol_rgba)
+        ax.text(
+            cx,
+            by + box_h * 0.89,
+            north_letter,
+            transform=trans,
+            fontsize=font_sz,
+            fontweight="bold",
+            color=fg_col,
+            ha="center",
+            va="center",
+            zorder=16,
+        )
+        return
 
     if style == "minimal_arrow":
         tip_y = by + box_h * 0.72
@@ -997,11 +1213,42 @@ def _draw_north_arrow(
         )
     elif style == "geodetic_star":
         cy = by + box_h * 0.45
-        r_y = box_h * 0.30
-        r_x = box_w * 0.30
-        in_y = r_y * 0.26
-        in_x = r_x * 0.26
-        # 4-point compass star (8 triangles, alternating dark/light)
+        r_y = box_h * 0.31
+        r_x = box_w * 0.31
+        in_y = r_y * 0.24
+        in_x = r_x * 0.24
+        d_y = r_y * 0.58
+        d_x = r_x * 0.58
+        # Crisp 8-point geodetic star (4 diagonal minor tips + 4 major cardinal points)
+        diag_tips = [
+            (cx + d_x, cy + d_y, 0.72),
+            (cx + d_x, cy - d_y, 0.72),
+            (cx - d_x, cy - d_y, 0.72),
+            (cx - d_x, cy + d_y, 0.72),
+        ]
+        for tx, ty, _sc in diag_tips:
+            ax.add_patch(
+                mpatches.Polygon(
+                    [(cx, cy), (cx + (tx - cx) * 0.32, cy), (tx, ty)],
+                    closed=True,
+                    transform=trans,
+                    facecolor=sty["text_muted"],
+                    edgecolor=fg_col,
+                    linewidth=0.4,
+                    zorder=10.5,
+                )
+            )
+            ax.add_patch(
+                mpatches.Polygon(
+                    [(cx, cy), (cx, cy + (ty - cy) * 0.32), (tx, ty)],
+                    closed=True,
+                    transform=trans,
+                    facecolor=bg_col,
+                    edgecolor=fg_col,
+                    linewidth=0.4,
+                    zorder=10.5,
+                )
+            )
         facets = [
             ([(cx, cy), (cx, cy + r_y), (cx - in_x, cy + in_y)], fg_col),
             ([(cx, cy), (cx, cy + r_y), (cx + in_x, cy + in_y)], bg_col),
@@ -1043,6 +1290,69 @@ def _draw_north_arrow(
         ax.text(cx + r_x + box_w * 0.11, cy, e_lbl, transform=trans, fontsize=small_fs, color=fg_col, ha="center", va="center", zorder=12)
         ax.text(cx - r_x - box_w * 0.11, cy, w_lbl, transform=trans, fontsize=small_fs, color=fg_col, ha="center", va="center", zorder=12)
         ax.text(cx, by + box_h * 0.08, s_lbl, transform=trans, fontsize=small_fs, color=fg_col, ha="center", va="center", zorder=12)
+    elif style == "compass_rose":
+        cy = by + box_h * 0.45
+        r_y = box_h * 0.31
+        r_x = box_w * 0.31
+        ring_outer = mpatches.Ellipse((cx, cy), width=r_x * 1.92, height=r_y * 1.92, transform=trans, facecolor="none", edgecolor=fg_col, linewidth=0.85, zorder=10.5)
+        ring_inner = mpatches.Ellipse((cx, cy), width=r_x * 1.54, height=r_y * 1.54, transform=trans, facecolor="none", edgecolor=sty["text_muted"], linewidth=0.55, zorder=10.5)
+        ax.add_patch(ring_outer)
+        ax.add_patch(ring_inner)
+        for deg_i in range(0, 360, 22):
+            ang = math.radians(float(deg_i))
+            t_in = 0.78 if deg_i % 90 == 0 else (0.84 if deg_i % 45 == 0 else 0.90)
+            ax.plot(
+                [cx + r_x * 0.96 * math.sin(ang), cx + r_x * t_in * math.sin(ang)],
+                [cy + r_y * 0.96 * math.cos(ang), cy + r_y * t_in * math.cos(ang)],
+                transform=trans,
+                color=fg_col,
+                linewidth=0.75 if deg_i % 45 == 0 else 0.45,
+                zorder=11,
+            )
+        in_x, in_y = r_x * 0.22, r_y * 0.22
+        for dx, dy in ((0.0, r_y * 0.95), (r_x * 0.95, 0.0), (0.0, -r_y * 0.95), (-r_x * 0.95, 0.0)):
+            px1, py1 = (-in_x, in_y) if dy != 0 else (in_x, in_y)
+            px2, py2 = (in_x, in_y) if dy > 0 else ((in_x, -in_y) if dx != 0 else (-in_x, -in_y))
+            ax.add_patch(mpatches.Polygon([(cx, cy), (cx + dx, cy + dy), (cx + px1, cy + py1)], closed=True, transform=trans, facecolor=sty["accent"] if dy > 0 else fg_col, edgecolor=fg_col, linewidth=0.5, zorder=11.5))
+            ax.add_patch(mpatches.Polygon([(cx, cy), (cx + dx, cy + dy), (cx + px2, cy + py2)], closed=True, transform=trans, facecolor=bg_col, edgecolor=fg_col, linewidth=0.5, zorder=11.5))
+        ax.text(cx, by + box_h * 0.89, north_letter, transform=trans, fontsize=font_sz, fontweight="bold", color=sty["accent"], ha="center", va="center", zorder=12)
+        e_lbl = "V" if lang == "sl" else "E"
+        w_lbl = "Z" if lang == "sl" else "W"
+        s_lbl = "J" if lang == "sl" else "S"
+        small_fs = max(5.4, font_sz - 3.3)
+        ax.text(cx + r_x + box_w * 0.11, cy, e_lbl, transform=trans, fontsize=small_fs, color=fg_col, ha="center", va="center", zorder=12)
+        ax.text(cx - r_x - box_w * 0.11, cy, w_lbl, transform=trans, fontsize=small_fs, color=fg_col, ha="center", va="center", zorder=12)
+        ax.text(cx, by + box_h * 0.08, s_lbl, transform=trans, fontsize=small_fs, color=fg_col, ha="center", va="center", zorder=12)
+    elif style == "circle_arrow":
+        cy = by + box_h * 0.43
+        r_y = box_h * 0.30
+        r_x = box_w * 0.30
+        circ = mpatches.Ellipse((cx, cy), width=r_x * 1.9, height=r_y * 1.9, transform=trans, facecolor=bg_col, edgecolor=fg_col, linewidth=1.25, zorder=11)
+        ax.add_patch(circ)
+        spear = mpatches.Polygon(
+            [(cx, cy + r_y * 0.78), (cx - r_x * 0.45, cy - r_y * 0.42), (cx, cy - r_y * 0.18), (cx + r_x * 0.45, cy - r_y * 0.42)],
+            closed=True,
+            transform=trans,
+            facecolor=fg_col,
+            edgecolor=fg_col,
+            linewidth=0.7,
+            zorder=11.5,
+        )
+        ax.add_patch(spear)
+        ax.text(cx, by + box_h * 0.87, north_letter, transform=trans, fontsize=font_sz, fontweight="bold", color=fg_col, ha="center", va="center", zorder=12)
+    elif style == "topographic_dtk":
+        tip_y = by + box_h * 0.74
+        base_y = by + box_h * 0.14
+        cross_y = by + box_h * 0.34
+        neck_y = by + box_h * 0.50
+        wing_dx = box_w * 0.21
+        # Slender geodetic needle with cross-bar, half-filled pennant & base ring
+        ax.plot([cx, cx], [base_y, tip_y], transform=trans, color=fg_col, linewidth=1.25, zorder=11)
+        ax.plot([cx - box_w * 0.16, cx + box_w * 0.16], [cross_y, cross_y], transform=trans, color=fg_col, linewidth=1.05, zorder=11)
+        ax.add_patch(mpatches.Polygon([(cx, tip_y), (cx - wing_dx, neck_y), (cx, neck_y + box_h * 0.04)], closed=True, transform=trans, facecolor=fg_col, edgecolor=fg_col, linewidth=0.7, zorder=11.5))
+        ax.add_patch(mpatches.Polygon([(cx, tip_y), (cx + wing_dx, neck_y), (cx, neck_y + box_h * 0.04)], closed=True, transform=trans, facecolor=bg_col, edgecolor=fg_col, linewidth=0.7, zorder=11.5))
+        ax.add_patch(mpatches.Ellipse((cx, base_y + box_h * 0.03), width=box_w * 0.12, height=box_h * 0.08, transform=trans, facecolor=bg_col, edgecolor=fg_col, linewidth=0.95, zorder=11.5))
+        ax.text(cx, by + box_h * 0.88, north_letter, transform=trans, fontsize=font_sz, fontweight="bold", color=fg_col, ha="center", va="center", zorder=12)
     else:
         # classic_compass
         tip_y = by + box_h * 0.71
@@ -1607,6 +1917,7 @@ def render_geodetic_map(
     crs: int | str | CRS = CRS_D96TM,
     *,
     layout_config: dict[str, Any] | None = None,
+    custom_symbol_bytes: bytes | None = None,
     is_rgb: bool = True,
     bands: Sequence[str] | None = None,
     use_percentile_stretch: bool = True,
@@ -1645,14 +1956,20 @@ def render_geodetic_map(
     """Render a publication-grade geodetic map in strict metric projection (PNG + PDF).
 
     Accepts EITHER:
-    - A ``layer_info`` dict (from Workspace 4 / AI Assistant) + optional ``layout_config`` dict, OR
+    - A ``layer_info`` dict (from Workspace 3/4 / AI Assistant) + optional ``layout_config`` dict, OR
     - Direct ``raster`` (``xr.Dataset | xr.DataArray``) + keyword args and/or ``layout_config`` dict
       (100% backward compatible with all legacy calls).
     """
+    pre_styled_rgba: np.ndarray | None = None
+    explicit_extent_m: tuple[float, float, float, float] | None = None
     # Unpack layer_info dict when passed as first argument
     if isinstance(raster, dict):
         layer_info = raster
-        raster = layer_info["raster"]
+        pre_styled_rgba = layer_info.get("pre_styled_rgba")
+        ext_raw = layer_info.get("extent_m")
+        if ext_raw is not None and len(ext_raw) == 4:
+            explicit_extent_m = (float(ext_raw[0]), float(ext_raw[1]), float(ext_raw[2]), float(ext_raw[3]))
+        raster = layer_info.get("raster")
         crs = layer_info.get("crs", crs)
         is_rgb = bool(layer_info.get("is_rgb", is_rgb))
         bands = layer_info.get("bands", bands)
@@ -1669,6 +1986,8 @@ def render_geodetic_map(
         sensor_label = str(layer_info.get("sensor_label", sensor_label))
         date_label = str(layer_info.get("date_label", date_label))
         resolution_m = float(layer_info.get("resolution_m", resolution_m))
+        if custom_symbol_bytes is None:
+            custom_symbol_bytes = layer_info.get("custom_symbol_bytes")
         if aoi_polygon_geojson is None:
             aoi_polygon_geojson = layer_info.get("aoi_polygon_4326", layer_info.get("aoi_polygon_geojson"))
         if aoi_bbox_4326 is None:
@@ -1716,8 +2035,16 @@ def render_geodetic_map(
     fig_w_in, fig_h_in = fmt_spec["figsize"]
     orientation = fmt_spec["orientation"]
     sty = THEME_STYLES[cfg["theme"]]
+    frame_style = str(cfg.get("frame_style") or "simple_thin")
+    font_family_cfg = str(cfg.get("font_family") or "IBM Plex Sans")
 
-    min_e, max_e, min_n, max_n, y_ascending = _extract_extent_and_orientation(raster)
+    if explicit_extent_m is not None:
+        min_e, max_e, min_n, max_n = explicit_extent_m
+        y_ascending = False
+    elif raster is not None:
+        min_e, max_e, min_n, max_n, y_ascending = _extract_extent_and_orientation(raster)
+    else:
+        raise ValueError("Raster or explicit metric extent is required for cartographic rendering.")
     extent = (min_e, max_e, min_n, max_n)
     width_m = max(max_e - min_e, 1.0)
     height_m = max(max_n - min_n, 1.0)
@@ -1737,13 +2064,17 @@ def render_geodetic_map(
     )
     aoi_lbl = aoi_legend_label or ("Meja AOI" if lang == "sl" else "AOI Boundary")
 
-    # Prepare raster display arrays
+    # Prepare raster display arrays (handles both raw xarray and pre-styled GEE RGBA prints)
     rgb_rgba: np.ndarray | None = None
     legend_bands: list[str] = []
     scalar_arr: np.ndarray | None = None
     discrete_rgba: np.ndarray | None = None
 
-    if is_rgb:
+    if pre_styled_rgba is not None:
+        rgb_rgba = np.asarray(pre_styled_rgba, dtype=np.uint8)
+        if is_rgb:
+            legend_bands = list(bands[:3]) if (bands and len(bands) >= 3) else ["R", "G", "B"]
+    elif is_rgb:
         rgb_rgba, legend_bands = _build_rgb_rgba_array(
             raster,
             bands=bands,
@@ -1777,22 +2108,82 @@ def render_geodetic_map(
         else:
             scalar_arr = vals
 
+    # Decode optional custom uploaded symbol / logo / north arrow replacement
+    custom_sym_mode = str(cfg.get("custom_symbol_mode") or "none")
+    custom_sym_rgba: np.ndarray | None = None
+    if custom_symbol_bytes and custom_sym_mode in ("logo", "replace_north"):
+        custom_sym_rgba = process_custom_symbol_image(
+            custom_symbol_bytes,
+            remove_white_bg=bool(cfg.get("custom_symbol_remove_bg", True)),
+        )
+
+    # Free X/Y element placement state
+    use_free = bool(cfg.get("use_free_positions", False))
+    fpos = dict(cfg.get("free_positions") or {})
+
+    def _get_fpos(el_id: str) -> tuple[float, float] | None:
+        if not use_free:
+            return None
+        pt = fpos.get(el_id)
+        if isinstance(pt, dict) and "x" in pt and "y" in pt:
+            return (float(pt["x"]), float(pt["y"]))
+        return None
+
     # -----------------------------------------------------------------------
     # Build Matplotlib Figure with Collision-Free QGIS-Style Layout Regions
     # -----------------------------------------------------------------------
-    plt.rcParams.update(
-        {
+    if font_family_cfg == "DejaVu Serif":
+        _rc_font = {
+            "font.family": "serif",
+            "font.serif": ["DejaVu Serif", "Georgia", "Times New Roman"],
+        }
+    elif font_family_cfg == "IBM Plex Sans":
+        _rc_font = {
+            "font.family": "sans-serif",
+            "font.sans-serif": ["IBM Plex Sans", "DejaVu Sans", "Arial", "Helvetica"],
+        }
+    else:
+        _rc_font = {
             "font.family": "sans-serif",
             "font.sans-serif": ["DejaVu Sans", "Arial", "Helvetica"],
+        }
+    plt.rcParams.update(
+        {
+            **_rc_font,
             "axes.edgecolor": sty["border"],
-            "axes.linewidth": float(cfg["map_border_width"]),
+            "axes.linewidth": 0.0 if frame_style == "none" else float(cfg["map_border_width"]),
         }
     )
 
     fig = plt.figure(figsize=(fig_w_in, fig_h_in), facecolor=sty["paper_bg"])
     try:
-        # Outer neatline border (omitted in minimal_white)
-        if sty["sheet_border"]:
+        # Sheet neatline frame styles (double_geodetic | simple_thin | none)
+        if frame_style == "double_geodetic":
+            fig.patches.append(
+                mpatches.Rectangle(
+                    (0.012, 0.012),
+                    0.976,
+                    0.976,
+                    transform=fig.transFigure,
+                    facecolor="none",
+                    edgecolor=sty["border"],
+                    linewidth=1.55,
+                    zorder=10,
+                )
+            )
+            fig.patches.append(
+                mpatches.Rectangle(
+                    (0.018, 0.018),
+                    0.964,
+                    0.964,
+                    transform=fig.transFigure,
+                    facecolor="none",
+                    edgecolor=sty["border"],
+                    linewidth=0.65,
+                    zorder=10,
+                )
+            )
+        elif frame_style == "simple_thin" and sty["sheet_border"]:
             fig.patches.append(
                 mpatches.Rectangle(
                     (0.015, 0.015),
@@ -1806,9 +2197,10 @@ def render_geodetic_map(
                 )
             )
 
-        # Header band (when show_title & top_left/top_center)
+        # Header band (when show_title & top_left/top_center and NOT in free-X/Y mode)
         title_pos = cfg["title_position"]
-        has_outer_header = bool(cfg["show_title"]) and title_pos in ("top_left", "top_center")
+        free_title_pt = _get_fpos("title")
+        has_outer_header = bool(cfg["show_title"]) and title_pos in ("top_left", "top_center") and free_title_pt is None
         header_top = 0.968
         if has_outer_header:
             header_h = 0.086 if orientation == "landscape" else 0.070
@@ -1881,6 +2273,31 @@ def render_geodetic_map(
         else:
             header_y = 0.965
 
+        # Free-floating X/Y title card
+        if cfg["show_title"] and free_title_pt is not None:
+            tx_f = max(0.04, min(0.96, free_title_pt[0]))
+            ty_f = max(0.06, min(0.97, free_title_pt[1]))
+            t_ha = "left" if tx_f < 0.35 else ("right" if tx_f > 0.65 else "center")
+            t_block = f"{eff_title}\n{eff_subtitle}" if eff_subtitle else eff_title
+            fig.text(
+                tx_f,
+                ty_f,
+                t_block,
+                fontsize=10.8 if not eff_subtitle else 9.8,
+                fontweight="bold",
+                color=sty["text_primary"],
+                ha=t_ha,
+                va="center",
+                bbox=dict(
+                    boxstyle="round,pad=0.38",
+                    facecolor=sty["overlay_bg"],
+                    edgecolor=sty["accent"],
+                    linewidth=1.0,
+                    alpha=sty["overlay_alpha"],
+                ),
+                zorder=16,
+            )
+
         # Footer band
         has_footer = bool(cfg["show_footer"])
         footer_y = 0.022
@@ -1900,12 +2317,14 @@ def render_geodetic_map(
                 )
             )
 
-        # Side / Bottom Panels
+        # Side / Bottom Panels (suppressed when legend/inset use free X/Y positions)
         leg_pos = cfg["legend_position"]
         inset_pos = cfg["inset_position"]
-        want_right_leg = bool(cfg["show_legend"]) and leg_pos == "right_panel"
-        want_bottom_leg = bool(cfg["show_legend"]) and leg_pos == "bottom_panel"
-        want_right_inset = bool(cfg["show_inset_map"]) and inset_pos == "right_panel_bottom"
+        free_leg_pt = _get_fpos("legend")
+        free_inset_pt = _get_fpos("inset")
+        want_right_leg = bool(cfg["show_legend"]) and leg_pos == "right_panel" and free_leg_pt is None
+        want_bottom_leg = bool(cfg["show_legend"]) and leg_pos == "bottom_panel" and free_leg_pt is None
+        want_right_inset = bool(cfg["show_inset_map"]) and inset_pos == "right_panel_bottom" and free_inset_pt is None
         want_note_below_leg = bool(eff_note) and cfg["custom_note_position"] == "below_legend"
 
         has_right_panel = want_right_leg or want_right_inset
@@ -1962,14 +2381,21 @@ def render_geodetic_map(
         ax.set_facecolor(sty["nodata_bg"])
 
         mappable = None
-        if is_rgb and rgb_rgba is not None:
+        if rgb_rgba is not None:
             ax.imshow(
                 rgb_rgba,
                 extent=extent,
                 origin="upper",
-                interpolation="nearest",
+                interpolation="bilinear" if pre_styled_rgba is not None else "nearest",
                 zorder=2,
             )
+            if not is_rgb and discrete_items is None:
+                cmap_gee = matplotlib.colormaps[cmap_name].copy()
+                mappable = matplotlib.cm.ScalarMappable(
+                    norm=mcolors.Normalize(vmin=float(vmin), vmax=float(vmax)),
+                    cmap=cmap_gee,
+                )
+                mappable.set_array([])
         elif discrete_rgba is not None:
             ax.imshow(
                 discrete_rgba,
@@ -1997,8 +2423,12 @@ def render_geodetic_map(
         ax.set_aspect("equal", adjustable="box")
 
         for sp in ax.spines.values():
-            sp.set_edgecolor(sty["border"])
-            sp.set_linewidth(float(cfg["map_border_width"]))
+            if frame_style == "none":
+                sp.set_visible(False)
+            else:
+                sp.set_visible(True)
+                sp.set_edgecolor(sty["border"])
+                sp.set_linewidth(float(cfg["map_border_width"]))
 
         # AOI boundary overlay
         if aoi_metric is not None:
@@ -2086,7 +2516,6 @@ def render_geodetic_map(
                     zorder=6,
                 )
             else:
-                # ticks_only: outer metric ticks without interior lines
                 ax.grid(False)
         else:
             ax.grid(False)
@@ -2097,6 +2526,27 @@ def render_geodetic_map(
         paper_width_m = float(ax_pos.width * fig_w_in) * 0.0254
         scale_denom = compute_nice_scale_denom(width_m, paper_width_m)
 
+        # Double geodetic map-axes collar when frame_style == "double_geodetic"
+        if frame_style == "double_geodetic":
+            pad_collar = 0.005
+            fig.patches.append(
+                mpatches.Rectangle(
+                    (ax_pos.x0 - pad_collar, ax_pos.y0 - pad_collar),
+                    ax_pos.width + 2.0 * pad_collar,
+                    ax_pos.height + 2.0 * pad_collar,
+                    transform=fig.transFigure,
+                    facecolor="none",
+                    edgecolor=sty["border"],
+                    linewidth=0.85,
+                    zorder=9,
+                )
+            )
+
+        def _fig_xy_to_ax_xy(fx: float, fy: float) -> tuple[float, float]:
+            ax_fx = (fx - ax_pos.x0) / max(ax_pos.width, 0.05)
+            ax_fy = (fy - ax_pos.y0) / max(ax_pos.height, 0.05)
+            return (max(0.04, min(0.96, ax_fx)), max(0.04, min(0.96, ax_fy)))
+
         # Corner collision-stacking tracker (in axes-fraction height reserved per corner)
         corner_offsets: dict[str, float] = {
             "top_left": 0.0,
@@ -2105,8 +2555,8 @@ def render_geodetic_map(
             "bottom_right": 0.0,
         }
 
-        # Inside-map title block (when title_position is inside_top_left / inside_top_center)
-        if cfg["show_title"] and title_pos in ("inside_top_left", "inside_top_center"):
+        # Inside-map title block (when title_position is inside_top_left / inside_top_center and NOT free-X/Y)
+        if cfg["show_title"] and free_title_pt is None and title_pos in ("inside_top_left", "inside_top_center"):
             tx = 0.024 if title_pos == "inside_top_left" else 0.50
             tha = "left" if title_pos == "inside_top_left" else "center"
             t_block = f"{eff_title}\n{eff_subtitle}" if eff_subtitle else eff_title
@@ -2132,8 +2582,10 @@ def render_geodetic_map(
             if title_pos == "inside_top_left":
                 corner_offsets["top_left"] += 0.135 if eff_subtitle else 0.095
 
-        # North arrow
+        # North arrow (with optional free X/Y + optional custom uploaded north symbol)
         if cfg["show_north_arrow"]:
+            _free_n_pt = _get_fpos("north")
+            _north_ax_xy = _fig_xy_to_ax_xy(*_free_n_pt) if _free_n_pt is not None else None
             _draw_north_arrow(
                 ax,
                 lang=lang,
@@ -2142,10 +2594,14 @@ def render_geodetic_map(
                 size=cfg["north_size"],
                 theme_sty=sty,
                 corner_offsets=corner_offsets,
+                free_xy=_north_ax_xy,
+                custom_symbol_rgba=(custom_sym_rgba if custom_sym_mode == "replace_north" else None),
             )
 
-        # Scale bar
+        # Scale bar (with optional free X/Y)
         if cfg["show_scale_bar"]:
+            _free_s_pt = _get_fpos("scale")
+            _scale_ax_xy = _fig_xy_to_ax_xy(*_free_s_pt) if _free_s_pt is not None else None
             _draw_scale_bar(
                 ax,
                 extent=extent,
@@ -2156,11 +2612,40 @@ def render_geodetic_map(
                 show_numeric_scale=bool(cfg["show_numeric_scale"]),
                 theme_sty=sty,
                 corner_offsets=corner_offsets,
+                free_xy=_scale_ax_xy,
             )
 
-        # Legend (right_panel, bottom_panel, OR inside-map card)
+        # Legend (free X/Y, right_panel, bottom_panel, OR inside-map card)
         if cfg["show_legend"]:
-            if leg_panel_rect is not None:
+            if free_leg_pt is not None:
+                lw_f = 0.21
+                lh_f = 0.20 if (not is_rgb and not discrete_items) else min(
+                    0.32, 0.10 + 0.036 * max(len(discrete_items or legend_bands), 2)
+                )
+                lx_f = max(0.02, min(0.98 - lw_f, free_leg_pt[0] - 0.5 * lw_f))
+                ly_f = max(0.02, min(0.98 - lh_f, free_leg_pt[1] - 0.5 * lh_f))
+                _draw_legend_block(
+                    fig,
+                    [lx_f, ly_f, lw_f, lh_f],
+                    is_rgb=is_rgb,
+                    legend_bands=legend_bands,
+                    discrete_items=discrete_items,
+                    mappable=mappable,
+                    vmin=float(vmin),
+                    vmax=float(vmax),
+                    legend_title=eff_legend_title,
+                    legend_units=legend_units,
+                    aoi_drawn=(aoi_metric is not None),
+                    aoi_outline_color=str(cfg["aoi_outline_color"]),
+                    aoi_legend_label=aoi_lbl,
+                    stats_summary=None,
+                    show_metadata=False,
+                    horizontal=False,
+                    compact_inside=True,
+                    theme_sty=sty,
+                    lang=lang,
+                )
+            elif leg_panel_rect is not None:
                 _draw_legend_block(
                     fig,
                     leg_panel_rect,
@@ -2221,14 +2706,19 @@ def render_geodetic_map(
                     lang=lang,
                 )
 
-        # Overview / Inset Locator Map
+        # Overview / Inset Locator Map (free X/Y, panel, or inside-corner)
         if cfg["show_inset_map"]:
             wgs_bbox = (
                 tuple(float(v) for v in aoi_bbox_4326)
                 if (aoi_bbox_4326 is not None and len(aoi_bbox_4326) == 4)
                 else _extent_to_wgs84_bbox(extent, crs)
             )
-            if inset_panel_rect is not None:
+            if free_inset_pt is not None:
+                iw_f, ih_f = 0.20, 0.20
+                ix_f = max(0.02, min(0.98 - iw_f, free_inset_pt[0] - 0.5 * iw_f))
+                iy_f = max(0.02, min(0.98 - ih_f, free_inset_pt[1] - 0.5 * ih_f))
+                _draw_inset_locator_map(fig, [ix_f, iy_f, iw_f, ih_f], wgs_bbox, theme_sty=sty, lang=lang)
+            elif inset_panel_rect is not None:
                 _draw_inset_locator_map(fig, inset_panel_rect, wgs_bbox, theme_sty=sty, lang=lang)
             elif inset_pos in _VALID_CORNERS:
                 in_w_ax = 0.26
@@ -2245,6 +2735,21 @@ def render_geodetic_map(
                     in_h_ax * ax_pos.height,
                 ]
                 _draw_inset_locator_map(fig, in_rect_fig, wgs_bbox, theme_sty=sty, lang=lang)
+
+        # Custom Uploaded Logo / Cartographic Symbol Placement
+        if custom_sym_rgba is not None and custom_sym_mode == "logo":
+            _sym_fp = _get_fpos("custom_symbol")
+            cx_sym = _sym_fp[0] if _sym_fp is not None else float(cfg.get("custom_symbol_x", 0.90))
+            cy_sym = _sym_fp[1] if _sym_fp is not None else float(cfg.get("custom_symbol_y", 0.88))
+            sw_fig = max(0.04, min(0.28, float(cfg.get("custom_symbol_size_pct", 12)) / 100.0))
+            ih_px, iw_px = custom_sym_rgba.shape[:2]
+            sh_fig = max(0.04, min(0.28, sw_fig * (float(ih_px) / max(float(iw_px), 1.0)) * (fig_w_in / max(fig_h_in, 1.0))))
+            sx_fig = max(0.02, min(0.98 - sw_fig, cx_sym - 0.5 * sw_fig))
+            sy_fig = max(0.02, min(0.98 - sh_fig, cy_sym - 0.5 * sh_fig))
+            logo_ax = fig.add_axes([sx_fig, sy_fig, sw_fig, sh_fig])
+            logo_ax.set_zorder(17)
+            logo_ax.axis("off")
+            logo_ax.imshow(custom_sym_rgba)
 
         # Custom Note / Thesis Caption
         note_pos = cfg["custom_note_position"]

@@ -2055,3 +2055,156 @@ def gee_compute_spectral_index_map(
     }
 
 
+def gee_fetch_print_raster(
+    bbox_wgs84: Sequence[float],
+    sensor: str = "sentinel-2-l2a",
+    start_date: Any = None,
+    end_date: Any = None,
+    max_cloud_pct: float = 20.0,
+    vis_mode: str = "RGB",
+    index_name: str | None = None,
+    target_epsg: str = "EPSG:3794",
+    polygon_geojson: Mapping[str, Any] | None = None,
+    max_dim: int = 1400,
+) -> dict[str, Any]:
+    """Fetch a print-resolution (up to 1400 px) styled RGBA raster + georeferenced DataArray from GEE.
+
+    Supports both GEE RGB/NIR/SWIR/SAR composites (``index_name=None``) and GEE Spectral Index
+    layers (``index_name="NDVI"`` etc.), projecting cleanly into ``target_epsg`` for ``Kartografija``.
+    """
+    if not is_gee_ready():
+        raise RuntimeError(
+            "Google Earth Engine ni povezan. Povežite GEE v stranski vrstici."
+        )
+
+    import rioxarray  # noqa: F401
+    import xarray as xr
+    from pyproj import Transformer
+
+    s_iso, e_excl_iso, e_disp_iso, _ = _normalize_gee_date_window(
+        start_date, end_date, min_days=14, expand_to_days=30
+    )
+    area_km2 = _bbox_area_km2(bbox_wgs84)
+    region = _gee_region_from_aoi(bbox_wgs84, polygon_geojson=polygon_geojson)
+    composite, col_cnt, sensor_norm, date_meta = _build_ws1_sensor_composite_lazy(
+        region, sensor, s_iso, e_excl_iso, max_cloud_pct=max_cloud_pct, area_km2=area_km2
+    )
+    n_scenes = int(col_cnt) if isinstance(col_cnt, int) else int(_gee_call_with_retry(lambda: col_cnt.getInfo()))
+    if composite is None or n_scenes <= 0:
+        raise ValueError(
+            f"Za izbrano obdobje ({s_iso} → {e_disp_iso}) v GEE ni najdenih posnetkov za {sensor_norm}."
+        )
+
+    vm = str(vis_mode or "RGB").strip().upper()
+    idx_code_or_none: str | None = None
+    if index_name:
+        if sensor_norm == "sentinel-1-rtc":
+            raise ValueError("Spektralni optični indeksi zahtevajo optični senzor.")
+        idx_code = str(index_name).strip().upper()
+        if idx_code not in GEE_SUPPORTED_INDICES:
+            idx_code = "NDVI"
+        idx_code_or_none = idx_code
+        img = gee_compute_index(composite, idx_code).clip(region)
+        vis_meta = get_gee_index_vis(idx_code)
+        vis_params: dict[str, Any] = {
+            "min": float(vis_meta["min"]),
+            "max": float(vis_meta["max"]),
+            "palette": list(vis_meta["palette"]),
+        }
+    else:
+        if sensor_norm == "sentinel-1-rtc":
+            if vm in ("VH", "SAR_VH"):
+                vis_params = {"bands": ["VH"], "min": -28.0, "max": -5.0}
+            elif vm in ("RGB", "SAR_RGB", "FALSE_COLOR", "VV_VH"):
+                vis_params = {"bands": ["VV", "VH", "VV_VH"], "min": [-20.0, -26.0, 0.0], "max": [0.0, -6.0, 14.0]}
+            else:
+                vis_params = {"bands": ["VV"], "min": -22.0, "max": 0.0}
+        elif vm in ("NIR", "FALSE_COLOR", "NIR_RED_GREEN", "CIR"):
+            vis_params = {"bands": ["nir", "red", "green"], "min": 0.02, "max": 0.45, "gamma": 1.15}
+        elif vm in ("SWIR", "SWIR_AGRICULTURE", "SWIR_NIR_RED", "SWIR_URBAN"):
+            swir_bands = ["swir22", "nir_narrow", "red"] if sensor_norm == "sentinel-2-l2a" else ["swir16", "nir", "red"]
+            vis_params = {"bands": swir_bands, "min": 0.02, "max": 0.45, "gamma": 1.15}
+        else:
+            vis_params = {"bands": ["red", "green", "blue"], "min": 0.02, "max": 0.30, "gamma": 1.25}
+        img = composite.clip(region)
+
+    w, s, e, n = [float(v) for v in bbox_wgs84[:4]]
+    tf_target = Transformer.from_crs("EPSG:4326", str(target_epsg), always_xy=True)
+    xs_c, ys_c = tf_target.transform([w, e, e, w], [s, s, n, n])
+    min_e, max_e = float(min(xs_c)), float(max(xs_c))
+    min_n, max_n = float(min(ys_c)), float(max(ys_c))
+
+    dim_i = max(400, min(1600, int(max_dim)))
+    thumb_params = dict(vis_params)
+    thumb_params["region"] = region
+    thumb_params["dimensions"] = dim_i
+    thumb_params["format"] = "png"
+    thumb_params["crs"] = str(target_epsg)
+
+    used_epsg = str(target_epsg)
+    try:
+        url = _gee_call_with_retry(lambda: img.getThumbURL(thumb_params))
+        resp = requests.get(url, timeout=45)
+        resp.raise_for_status()
+        png_bytes = resp.content
+    except Exception:
+        # Fallback: request EPSG:3857 and warp RGBA cleanly into target_epsg
+        used_epsg = "EPSG:3857"
+        fb_params = dict(thumb_params)
+        fb_params["crs"] = "EPSG:3857"
+        url = _gee_call_with_retry(lambda: img.getThumbURL(fb_params))
+        resp = requests.get(url, timeout=45)
+        resp.raise_for_status()
+        png_bytes = resp.content
+
+    with Image.open(io.BytesIO(png_bytes)) as im_raw:
+        rgba = np.asarray(im_raw.convert("RGBA"), dtype=np.uint8)
+
+    if used_epsg != str(target_epsg):
+        try:
+            import rasterio
+            from rasterio.transform import from_bounds
+            from rasterio.warp import Resampling, reproject
+
+            tf_3857 = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+            wx_c, wy_c = tf_3857.transform([w, e, e, w], [s, s, n, n])
+            src_h, src_w = rgba.shape[:2]
+            src_tr = from_bounds(float(min(wx_c)), float(min(wy_c)), float(max(wx_c)), float(max(wy_c)), src_w, src_h)
+            dst_tr = from_bounds(min_e, min_n, max_e, max_n, src_w, src_h)
+            warped = np.zeros_like(rgba)
+            for b_i in range(4):
+                reproject(
+                    source=rgba[..., b_i],
+                    destination=warped[..., b_i],
+                    src_transform=src_tr,
+                    src_crs="EPSG:3857",
+                    dst_transform=dst_tr,
+                    dst_crs=str(target_epsg),
+                    resampling=Resampling.bilinear,
+                )
+            rgba = warped
+        except Exception:
+            pass
+
+    h, w_px = rgba.shape[:2]
+    y_coords = np.linspace(max_n, min_n, h, dtype=np.float64)
+    x_coords = np.linspace(min_e, max_e, w_px, dtype=np.float64)
+    da = xr.DataArray(
+        np.transpose(rgba, (2, 0, 1)),
+        dims=("band", "y", "x"),
+        coords={"band": [1, 2, 3, 4], "y": y_coords, "x": x_coords},
+    )
+    da = da.rio.write_crs(str(target_epsg), inplace=False)
+
+    return {
+        "rgba_u8": rgba,
+        "raster_da": da,
+        "extent_m": (min_e, max_e, min_n, max_n),
+        "crs": str(target_epsg),
+        "sensor": sensor_norm,
+        "vis_mode": vm,
+        "index_name": idx_code_or_none,
+        "date_meta": date_meta,
+    }
+
+
