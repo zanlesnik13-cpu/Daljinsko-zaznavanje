@@ -471,7 +471,7 @@ button[data-baseweb="tab"][aria-selected="true"] { color: #1D4ED8 !important; fo
 .sb-env-badge-hi { background-color: var(--accent-soft); color: var(--accent-text); border-color: rgba(37, 99, 235, 0.30); }
 @media (max-width: 768px) { .block-container { padding-top: 1.5rem !important; padding-left: 0.85rem !important; padding-right: 0.85rem !important; } .geo-header-title { font-size: 1.45rem !important; } .geo-meta-item { padding: 0 0.5rem; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
-[data-baseweb="select"] input { caret-color: transparent !important; cursor: pointer !important; }
+div[data-baseweb="select"] input, [data-baseweb="select"] input, [data-testid="stSelectbox"] input, .react-aria-ComboBox input { caret-color: transparent !important; cursor: pointer !important; user-select: none !important; -webkit-user-select: none !important; }
 </style>""",
     unsafe_allow_html=True,
 )
@@ -3014,14 +3014,41 @@ def _parse_direct_coords(query: str) -> tuple[float, float, str] | None:
     return None
 
 
+def _has_non_latin_script(text: str) -> bool:
+    """Return True if ``text`` contains CJK/Hangul/Arabic/Hebrew/Indic/Thai characters unsupported by DejaVu Sans."""
+    for ch in str(text or ""):
+        cp = ord(ch)
+        if (
+            0x0590 <= cp <= 0x06FF  # Hebrew, Arabic
+            or 0x0750 <= cp <= 0x08FF  # Arabic Ext
+            or 0x0900 <= cp <= 0x109F  # Indic, Thai, Lao, Tibetan, Myanmar
+            or 0x1100 <= cp <= 0x11FF  # Hangul Jamo
+            or 0x1780 <= cp <= 0x17FF  # Khmer
+            or 0x2E80 <= cp <= 0x33FF  # CJK Radicals, Kana, CJK Symbols
+            or 0x3400 <= cp <= 0x4DBF  # CJK Ext A
+            or 0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
+            or 0xAC00 <= cp <= 0xD7AF  # Hangul Syllables
+            or 0xF900 <= cp <= 0xFAFF  # CJK Compatibility Ideographs
+            or 0xFB50 <= cp <= 0xFDFF  # Arabic Presentation Forms-A
+            or 0xFE70 <= cp <= 0xFEFF  # Arabic Presentation Forms-B
+            or 0xFF00 <= cp <= 0xFFEF  # Halfwidth/Fullwidth Forms
+        ):
+            return True
+    return False
+
+
 def _geocode_photon(query: str) -> tuple[float, float, str] | None:
-    """Primarni spletni geokoder: Photon (Komoot), usmerjen proti Sloveniji."""
-    headers = {"User-Agent": NOMINATIM_USER_AGENT}
+    """Primarni spletni geokoder: Photon (Komoot), usmerjen proti Sloveniji z latiničnimi imeni."""
+    headers = {
+        "User-Agent": NOMINATIM_USER_AGENT,
+        "Accept-Language": "sl,en;q=0.9",
+    }
     params = {
         "q": query,
         "limit": 5,
         "lat": SLOVENIA_CENTER_LAT,
         "lon": SLOVENIA_CENTER_LON,
+        "lang": "en",
     }
     resp = requests.get(PHOTON_SEARCH_URL, params=params, headers=headers, timeout=6)
     resp.raise_for_status()
@@ -3052,9 +3079,12 @@ def _geocode_photon(query: str) -> tuple[float, float, str] | None:
     ]
     dedup_parts: list[str] = []
     for p in name_parts:
-        if p not in dedup_parts:
+        if p not in dedup_parts and not _has_non_latin_script(p):
             dedup_parts.append(p)
-    display_name = ", ".join(dedup_parts) if dedup_parts else query
+    display_name = ", ".join(dedup_parts) if dedup_parts else ""
+    if not display_name or _has_non_latin_script(display_name):
+        # Fall back to Nominatim (which supports Accept-Language: sl,en) for clean Latin names
+        return None
     return lat, lon, display_name
 
 
@@ -3067,9 +3097,11 @@ def geocode_place_nominatim(
     if not clean_q:
         return None
 
+    accept_lang_hdr = "en,sl;q=0.9" if lang == "en" else "sl,en;q=0.9"
+    accept_lang_param = "en,sl" if lang == "en" else "sl,en"
     headers = {
         "User-Agent": NOMINATIM_USER_AGENT,
-        "Accept-Language": f"{lang},sl;q=0.9,en;q=0.8",
+        "Accept-Language": accept_lang_hdr,
     }
 
     for country_filter in ("si", None):
@@ -3078,6 +3110,7 @@ def geocode_place_nominatim(
             "format": "jsonv2",
             "limit": 1,
             "addressdetails": 0,
+            "accept-language": accept_lang_param,
         }
         if country_filter:
             params["countrycodes"] = country_filter
@@ -3095,6 +3128,14 @@ def geocode_place_nominatim(
             lat = float(hit["lat"])
             lon = float(hit["lon"])
             display_name = str(hit.get("display_name", clean_q))
+            if _has_non_latin_script(display_name):
+                latin_parts = [p.strip() for p in display_name.split(",") if p.strip() and not _has_non_latin_script(p)]
+                if latin_parts:
+                    display_name = ", ".join(latin_parts)
+                elif not _has_non_latin_script(clean_q):
+                    display_name = clean_q
+                else:
+                    display_name = f"{lat:.4f}°, {lon:.4f}°"
             return lat, lon, display_name
 
     return None
@@ -4576,6 +4617,15 @@ LARGE_AOI_MIN_RADIUS_CAP_M: int = 250_000
 def _is_gee_engine_active() -> bool:
     """Return True only when GEE is connected AND the user selected the GEE processing engine."""
     return bool(is_gee_ready() and st.session_state.get("processing_engine", "pc") == "gee")
+
+
+def _sync_processing_engine(source_key: str) -> None:
+    """Synchronize processing_engine across sidebar and Workspace 2 pills before widget instantiation (zero rerun loops)."""
+    val = st.session_state.get(source_key)
+    if val in ("pc", "gee"):
+        st.session_state["processing_engine"] = val
+        st.session_state["sidebar_processing_engine_pill"] = val
+        st.session_state["ws3_processing_engine_pill"] = val
 
 
 def _get_effective_max_radius_m(sensor: str, resolution_m: float) -> int:
@@ -12693,23 +12743,27 @@ def _render_sidebar_gee_settings(lang: str) -> None:
             if connected and st.button(t("gee_btn_disconnect", lang=lang), width="stretch", key="sb_btn_disconnect_gee"):
                 disconnect_gee()
                 st.session_state["processing_engine"] = "pc"
+                _pw_disc = dict(st.session_state.get("_pending_widget_state") or {})
+                _pw_disc["sidebar_processing_engine_pill"] = "pc"
+                _pw_disc["ws3_processing_engine_pill"] = "pc"
+                st.session_state["_pending_widget_state"] = _pw_disc
                 st.rerun()
 
         if is_gee_ready():
             cur_eng = str(st.session_state.get("processing_engine", "pc"))
             if cur_eng not in ("pc", "gee"):
                 cur_eng = "pc"
-            chosen_eng = _touch_selector(
+            st.session_state["sidebar_processing_engine_pill"] = cur_eng
+            _touch_selector(
                 t("gee_engine_label", lang=lang),
                 options=["pc", "gee"],
                 default=cur_eng,
                 format_func=lambda k: t("gee_engine_gee", lang=lang) if k == "gee" else t("gee_engine_pc", lang=lang),
                 key="sidebar_processing_engine_pill",
+                on_change=_sync_processing_engine,
+                args=("sidebar_processing_engine_pill",),
                 use_pills=True,
             )
-            if chosen_eng != st.session_state.get("processing_engine"):
-                st.session_state["processing_engine"] = chosen_eng
-                st.rerun()
 
 
 def _render_sidebar_gemini_settings(lang: str) -> tuple[str | None, str, str]:
@@ -12970,28 +13024,57 @@ def _inject_tablet_readonly_dropdowns() -> None:
         <script>
         (function () {
           try {
-            const doc = window.parent && window.parent.document;
-            if (!doc) return;
-            function lockSelectInputs(root) {
-              const inputs = (root || doc).querySelectorAll('[data-baseweb="select"] input');
-              inputs.forEach(function (el) {
-                if (el.getAttribute('readonly') !== 'true') {
-                  el.setAttribute('readonly', 'true');
-                }
-                if (el.getAttribute('inputmode') !== 'none') {
-                  el.setAttribute('inputmode', 'none');
-                }
-                el.style.caretColor = 'transparent';
-                el.style.cursor = 'pointer';
-              });
-            }
-            lockSelectInputs(doc);
-            if (!window.parent.__dzSelectReadonlyObserver) {
-              const obs = new MutationObserver(function () {
-                lockSelectInputs(doc);
-              });
-              obs.observe(doc.body, { childList: true, subtree: true });
-              window.parent.__dzSelectReadonlyObserver = obs;
+            const win = window.parent;
+            const doc = win && win.document;
+            if (!doc || !doc.head) return;
+            if (!doc.getElementById('dz-select-readonly-script')) {
+              const s = doc.createElement('script');
+              s.id = 'dz-select-readonly-script';
+              s.textContent = `
+                (function () {
+                  const SEL = 'div[data-baseweb="select"] input, [data-baseweb="select"] input, [data-testid="stSelectbox"] input, .react-aria-ComboBox input';
+                  const NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Tab']);
+                  function lockOne(el) {
+                    if (!el) return;
+                    if (el.getAttribute('readonly') !== 'readonly') el.setAttribute('readonly', 'readonly');
+                    if (!el.readOnly) el.readOnly = true;
+                    if (el.getAttribute('inputmode') !== 'none') el.setAttribute('inputmode', 'none');
+                    if (el.getAttribute('autocomplete') !== 'off') el.setAttribute('autocomplete', 'off');
+                    el.style.caretColor = 'transparent';
+                    el.style.cursor = 'pointer';
+                    el.style.userSelect = 'none';
+                    el.style.webkitUserSelect = 'none';
+                  }
+                  function lockAll(root) {
+                    (root || document).querySelectorAll(SEL).forEach(lockOne);
+                  }
+                  window.__dzLockSelectInputs = lockAll;
+                  lockAll(document);
+                  const obs = new MutationObserver(function () { lockAll(document); });
+                  obs.observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['readonly', 'inputmode']
+                  });
+                  document.addEventListener('focusin', function (ev) {
+                    const t = ev.target;
+                    if (t && t.matches && t.matches(SEL)) lockOne(t);
+                  }, true);
+                  document.addEventListener('keydown', function (ev) {
+                    const t = ev.target;
+                    if (t && t.matches && t.matches(SEL)) {
+                      lockOne(t);
+                      if (!NAV_KEYS.has(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                        ev.preventDefault();
+                      }
+                    }
+                  }, true);
+                })();
+              `;
+              doc.head.appendChild(s);
+            } else if (typeof win.__dzLockSelectInputs === 'function') {
+              win.__dzLockSelectInputs(doc);
             }
           } catch (_err) {}
         })();
@@ -15140,17 +15223,17 @@ def main() -> None:
             cur_ws3_eng = str(st.session_state.get("processing_engine", "pc"))
             if cur_ws3_eng not in ("pc", "gee"):
                 cur_ws3_eng = "pc"
+            st.session_state["ws3_processing_engine_pill"] = cur_ws3_eng
             ws3_eng_pick = _touch_selector(
                 t("gee_engine_label", lang=lang),
                 options=["pc", "gee"],
                 default=cur_ws3_eng,
                 format_func=lambda k: t("gee_engine_gee", lang=lang) if k == "gee" else t("gee_engine_pc", lang=lang),
                 key="ws3_processing_engine_pill",
+                on_change=_sync_processing_engine,
+                args=("ws3_processing_engine_pill",),
                 use_pills=True,
             )
-            if ws3_eng_pick != st.session_state.get("processing_engine"):
-                st.session_state["processing_engine"] = ws3_eng_pick
-                st.rerun()
             if ws3_eng_pick == "gee":
                 st.info(t("gee_ws3_active_hint", lang=lang))
 

@@ -23,6 +23,7 @@ Key Capabilities
 from __future__ import annotations
 
 import copy
+import re
 import gc
 import io
 import math
@@ -608,12 +609,49 @@ def format_metric_number(value: float | int) -> str:
     return f"{int(round(value)):,}".replace(",", " ")
 
 
-def _clean_print_text(text: str | None) -> str:
-    """Remove non-BMP emoji glyphs unsupported by DejaVu Sans while keeping diacritics and math symbols."""
+def _is_unsupported_mpl_char(ch: str) -> bool:
+    """Return True for emoji or non-Latin scripts (Hangul/CJK/Arabic/Hebrew/Indic/Thai) missing in DejaVu/IBM Plex."""
+    cp = ord(ch)
+    if cp > 0xFFFF or cp == 0xFE0F:
+        return True
+    return (
+        0x0590 <= cp <= 0x06FF  # Hebrew, Arabic
+        or 0x0750 <= cp <= 0x08FF  # Arabic Ext
+        or 0x0900 <= cp <= 0x109F  # Indic, Thai, Lao, Tibetan, Myanmar
+        or 0x1100 <= cp <= 0x11FF  # Hangul Jamo
+        or 0x1780 <= cp <= 0x17FF  # Khmer
+        or 0x2E80 <= cp <= 0x33FF  # CJK Radicals, Kana, CJK Symbols
+        or 0x3400 <= cp <= 0x4DBF  # CJK Ext A
+        or 0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
+        or 0xAC00 <= cp <= 0xD7AF  # Hangul Syllables
+        or 0xF900 <= cp <= 0xFAFF  # CJK Compatibility Ideographs
+        or 0xFB50 <= cp <= 0xFDFF  # Arabic Presentation Forms-A
+        or 0xFE70 <= cp <= 0xFEFF  # Arabic Presentation Forms-B
+        or 0xFF00 <= cp <= 0xFFEF  # Halfwidth/Fullwidth Forms
+    )
+
+
+def _clean_print_text(text: str | None, fallback: str = "") -> str:
+    """Remove emoji and unsupported non-Latin script glyphs so Matplotlib never renders tofu boxes (☐☐☐)."""
     if not text:
         return ""
-    cleaned = "".join(ch for ch in str(text) if ord(ch) <= 0xFFFF and ch != "\ufe0f")
-    return " ".join(cleaned.split())
+    raw = str(text)
+    had_unsupported_script = any(_is_unsupported_mpl_char(ch) and ord(ch) <= 0xFFFF and ord(ch) != 0xFE0F for ch in raw)
+    cleaned = "".join("" if _is_unsupported_mpl_char(ch) else ch for ch in raw)
+    # Collapse repeated commas/spaces left behind after stripping non-Latin place segments
+    cleaned = re.sub(r"\s*,\s*(?:,\s*)+", ", ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"(?:^[,;:\s]+|[,;\s]+$)", "", cleaned).strip()
+    if had_unsupported_script:
+        # Handle dangling separator like "Topografska karta reliefa —"
+        if re.search(r"[—–\-|]\s*$", cleaned):
+            prefix = re.sub(r"\s*[—–\-|]\s*$", "", cleaned).strip()
+            if fallback:
+                return f"{prefix} — {fallback}" if prefix else fallback
+            return prefix
+        if not cleaned or not any(ch.isalnum() for ch in cleaned):
+            return fallback
+    return cleaned
 
 
 def compute_nice_grid_spacing(span_m: float, target_lines: int = 5) -> int:
@@ -2019,15 +2057,31 @@ def render_geodetic_map(
         base_overrides.update(layout_config)
     cfg = merge_layout_config(base_overrides)
 
-    # Clean printable strings
-    eff_title = _clean_print_text(cfg["title"] or title) or (
+    # Clean printable strings (prevent Matplotlib tofu boxes if any non-Latin place name slips in)
+    wgs_fallback = ""
+    if aoi_bbox_4326 is not None and len(aoi_bbox_4326) == 4:
+        try:
+            _c_lon = 0.5 * (float(aoi_bbox_4326[0]) + float(aoi_bbox_4326[2]))
+            _c_lat = 0.5 * (float(aoi_bbox_4326[1]) + float(aoi_bbox_4326[3]))
+            _ns = "N" if _c_lat >= 0 else "S"
+            _ew = "E" if _c_lon >= 0 else "W"
+            wgs_fallback = f"{abs(_c_lat):.4f}° {_ns}, {abs(_c_lon):.4f}° {_ew}"
+        except Exception:
+            wgs_fallback = ""
+
+    eff_title = _clean_print_text(cfg["title"] or title, fallback=wgs_fallback) or (
         "Satelitska karta območja" if lang == "sl" else "Satellite Map of Area of Interest"
     )
-    eff_subtitle = _clean_print_text(cfg["subtitle"])
+    eff_subtitle = _clean_print_text(cfg["subtitle"], fallback=wgs_fallback)
     eff_author = _clean_print_text(cfg["author"])
     eff_legend_title = _clean_print_text(cfg["legend_title"] or legend_title)
     eff_note = _clean_print_text(cfg["custom_note_text"])
     sensor_label = _clean_print_text(sensor_label)
+    if stats_summary:
+        stats_summary = [
+            (_clean_print_text(k), _clean_print_text(v, fallback=wgs_fallback) or wgs_fallback)
+            for k, v in stats_summary
+        ]
     if discrete_items:
         discrete_items = [(int(v), _clean_print_text(lbl), str(col)) for v, lbl, col in discrete_items]
 
