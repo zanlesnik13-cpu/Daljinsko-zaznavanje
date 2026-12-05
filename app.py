@@ -1841,7 +1841,7 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
             }
         )
 
-    # 7. Tab 6: AI EO Assistant Raster Output (all spatial AI analyses)
+    # 7. Tab 6: AI EO Assistant Raster Output (all spatial AI analyses incl. GEE)
     ai_res = st.session_state.get("tab6_ai_result")
     if isinstance(ai_res, dict) and ai_res.get("kind") in (
         "disaster",
@@ -1856,8 +1856,101 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
         ai_crs = str(ai_res.get("crs", CRS_D96TM))
         ai_sensor_cfg = SENSOR_META.get(ai_plan.get("sensor", SENSOR_S2), SENSOR_META[SENSOR_S2])
         ai_kind = ai_res["kind"]
+        ai_gee = ai_res.get("gee_tile_res")
 
-        if ai_kind == "disaster":
+        if (
+            isinstance(ai_gee, dict)
+            and ai_gee.get("tile_url")
+            and ai_kind in ("spectral_index", "scene_rgb", "cloud_free_composite")
+        ):
+            if ai_kind == "spectral_index":
+                idx_n = str(ai_gee.get("index_name") or ai_plan.get("index_name") or "NDVI")
+                _gi_d1 = str(ai_gee.get("earliest_scene_date") or ai_gee.get("start_date") or "")
+                _gi_d2 = str(ai_gee.get("latest_scene_date") or ai_gee.get("end_date") or "")
+                _gi_st = ai_gee.get("stats") or ai_res.get("stats") or {}
+                sources.append(
+                    {
+                        "id": "tab6_ai",
+                        "is_lazy_gee": True,
+                        "gee_kind": "index",
+                        "gee_meta": dict(ai_gee),
+                        "label": t("carto_layer_tab6_ai", lang=lang, title=f"GEE {idx_n} — {ai_place} ({_gi_d2})"),
+                        "raster": None,
+                        "crs": ai_crs,
+                        "is_rgb": False,
+                        "bands": None,
+                        "use_percentile_stretch": False,
+                        "gamma": 1.0,
+                        "cmap_name": str(ai_gee.get("cmap") or "RdYlGn"),
+                        "vmin": float(ai_gee.get("vmin", -0.2)),
+                        "vmax": float(ai_gee.get("vmax", 0.9)),
+                        "discrete_items": None,
+                        "legend_title": f"GEE {idx_n}",
+                        "legend_units": "",
+                        "stats_summary": [
+                            ("Mean" if lang == "en" else "Povprečje", f"{float(_gi_st.get('mean') or 0.0):.3f}"),
+                            ("Median" if lang == "en" else "Mediana", f"{float(_gi_st.get('median') or 0.0):.3f}"),
+                            ("Latest" if lang == "en" else "Zadnji", _gi_d2),
+                        ],
+                        "default_title": f"GEE {idx_n} — {ai_place}",
+                        "default_subtitle": f"{ai_sensor_cfg['short_name']} | {_gi_d1} → {_gi_d2}",
+                        "sensor_label": f"GEE {ai_sensor_cfg['short_name']}",
+                        "date_label": f"{_gi_d1} → {_gi_d2}",
+                        "resolution_m": float(ai_gee.get("scale_m") or ai_plan.get("resolution_m", 20.0)),
+                        "tif_bytes": None,
+                        "tif_filename": f"AI_GEE_{idx_n}_{ai_place}_{_gi_d2}.tif".replace(" ", "_"),
+                        "file_stem": f"AI_GEE_{idx_n}_{ai_place}_{_gi_d2}".replace(" ", "_"),
+                        "aoi_bbox_4326": ai_res.get("bbox_4326"),
+                        "aoi_polygon_4326": None,
+                    }
+                )
+            else:
+                _gs_vis = str(ai_gee.get("vis_mode") or ai_res.get("vis_mode") or "RGB")
+                _gs_d1 = str(ai_gee.get("earliest_scene_date") or ai_gee.get("start_date") or "")
+                _gs_d2 = str(ai_gee.get("latest_scene_date") or ai_gee.get("end_date") or "")
+                _gs_k = str(ai_gee.get("sensor") or ai_plan.get("sensor") or SENSOR_S2)
+                _gs_band_lbls = {
+                    "RGB": ["B04", "B03", "B02"],
+                    "NIR": ["B08", "B04", "B03"],
+                    "SWIR": ["B12", "B08", "B04"],
+                }.get(_gs_vis, ["VV", "VH", "VV-VH"] if "sentinel-1" in _gs_k else ["B04", "B03", "B02"])
+                sources.append(
+                    {
+                        "id": "tab6_ai",
+                        "is_lazy_gee": True,
+                        "gee_kind": "composite",
+                        "gee_meta": dict(ai_gee),
+                        "label": t("carto_layer_tab6_ai", lang=lang, title=f"GEE {_gs_vis} — {ai_place} ({_gs_d1} → {_gs_d2})"),
+                        "raster": None,
+                        "crs": ai_crs,
+                        "is_rgb": True,
+                        "bands": _gs_band_lbls,
+                        "use_percentile_stretch": False,
+                        "gamma": 1.0,
+                        "cmap_name": "Greys_r",
+                        "vmin": 0.0,
+                        "vmax": 1.0,
+                        "discrete_items": None,
+                        "legend_title": f"GEE {_gs_vis}",
+                        "legend_units": "",
+                        "stats_summary": [
+                            ("Posnetki" if lang == "sl" else "Scenes", f"{int(ai_gee.get('n_scenes') or 0)}"),
+                            ("Zadnji" if lang == "sl" else "Latest", _gs_d2),
+                            ("Površina" if lang == "sl" else "Area", f"{float(ai_gee.get('area_km2') or 0.0):,.1f} km²"),
+                        ],
+                        "default_title": f"GEE {ai_sensor_cfg['short_name']} {_gs_vis} — {ai_place}",
+                        "default_subtitle": f"{_gs_d1} → {_gs_d2} · n={int(ai_gee.get('n_scenes') or 0)}",
+                        "sensor_label": f"GEE {ai_sensor_cfg['short_name']}",
+                        "date_label": f"{_gs_d1} → {_gs_d2}",
+                        "resolution_m": float(ai_gee.get("scale_m") or ai_plan.get("resolution_m", 20.0)),
+                        "tif_bytes": None,
+                        "tif_filename": f"AI_GEE_{_gs_vis}_{ai_place}_{_gs_d2}.tif".replace(" ", "_"),
+                        "file_stem": f"AI_GEE_{_gs_vis}_{ai_place}_{_gs_d2}".replace(" ", "_"),
+                        "aoi_bbox_4326": ai_res.get("bbox_4326"),
+                        "aoi_polygon_4326": None,
+                    }
+                )
+        elif ai_kind == "disaster" and isinstance(ai_res.get("disaster_result"), dict) and ai_res["disaster_result"].get("class_da") is not None:
             d_obj = ai_res["disaster_result"]
             dt = str(d_obj["disaster_type"])
             dt_lbl = t(DISASTER_TYPE_I18N.get(dt, "dis_type_flood"), lang=lang)
@@ -1894,7 +1987,7 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
                     "aoi_polygon_4326": None,
                 }
             )
-        elif ai_kind == "spectral_index":
+        elif ai_kind == "spectral_index" and ai_res.get("index_da") is not None:
             idx_n = str(ai_plan.get("index_name", "NDVI"))
             is_sar_ai = ai_plan.get("sensor") == SENSOR_S1
             spec_ai = SAR_METRICS.get(idx_n, SAR_METRICS["VV"]) if is_sar_ai else SPECTRAL_INDICES.get(idx_n, SPECTRAL_INDICES["NDVI"])
@@ -1932,7 +2025,7 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
                     "aoi_polygon_4326": None,
                 }
             )
-        elif ai_kind == "scene_rgb":
+        elif ai_kind == "scene_rgb" and ai_res.get("scene_ds") is not None:
             sources.append(
                 {
                     "id": "tab6_ai",
@@ -1962,7 +2055,7 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
                     "aoi_polygon_4326": None,
                 }
             )
-        elif ai_kind == "cloud_free_composite":
+        elif ai_kind == "cloud_free_composite" and ai_res.get("scene_ds") is not None:
             cm = ai_res.get("composite_meta") or {}
             d_span = f"{cm.get('date_start', '')} → {cm.get('date_end', '')}"
             sources.append(
@@ -3161,6 +3254,29 @@ def _extract_drawn_polygon(map_out: Any) -> dict[str, Any] | None:
     return None
 
 
+def _add_standard_basemaps(
+    fmap: folium.Map,
+    *,
+    active_key: str = "satellite",
+    lang: str = "sl",
+) -> None:
+    """Dodaj vse 3 standardne podlage (Satelit Esri, Topografska OpenTopoMap, OpenStreetMap) v Leaflet LayerControl."""
+    eff_key = active_key if active_key in BASEMAP_SPECS else "satellite"
+    for k in BASEMAP_KEYS:
+        spec = BASEMAP_SPECS[k]
+        tile_kwargs: dict[str, Any] = {
+            "tiles": spec["tiles"],
+            "name": t(spec["label_key"], lang=lang),
+            "overlay": False,
+            "control": True,
+            "show": (k == eff_key),
+            "max_zoom": int(spec["max_zoom"]),
+        }
+        if spec["attr"]:
+            tile_kwargs["attr"] = spec["attr"]
+        folium.TileLayer(**tile_kwargs).add_to(fmap)
+
+
 def _create_base_folium_map(
     center_lat: float,
     center_lon: float,
@@ -3179,19 +3295,11 @@ def _create_base_folium_map(
         control_scale=True,
         max_zoom=max_z,
     )
-    for k in BASEMAP_KEYS:
-        spec = BASEMAP_SPECS[k]
-        tile_kwargs: dict[str, Any] = {
-            "tiles": spec["tiles"],
-            "name": t(spec["label_key"]),
-            "overlay": False,
-            "control": True,
-            "show": (k == active_key),
-            "max_zoom": int(spec["max_zoom"]),
-        }
-        if spec["attr"]:
-            tile_kwargs["attr"] = spec["attr"]
-        folium.TileLayer(**tile_kwargs).add_to(fmap)
+    _add_standard_basemaps(
+        fmap,
+        active_key=active_key,
+        lang=str(st.session_state.get("lang", "sl")),
+    )
     return fmap
 
 
@@ -4499,19 +4607,21 @@ def should_use_gee_for_ws1(sensor: str, area_km2: float) -> tuple[bool, bool]:
     return (_is_gee_engine_active(), False)
 
 
-def _render_ws1_gee_tile_map(
+def _build_gee_tile_folium_map(
     *,
     tile_url: str,
     layer_name: str,
     bounds_4326: list[list[float]] | None,
     center_lat: float,
     center_lon: float,
-    aoi_polygon_4326: dict[str, Any] | None,
-    opacity: float,
-    map_key: str,
+    aoi_polygon_4326: dict[str, Any] | None = None,
+    opacity: float = 0.95,
+    basemap_key: str = "satellite",
     lang: str = "sl",
-) -> None:
-    """Render a native Google Earth Engine XYZ TileLayer inside a smooth Folium Leaflet map."""
+) -> folium.Map:
+    """Build an interactive Leaflet map with standard 3 basemaps, GEE XYZ TileLayer, AOI outline, and controls."""
+    from folium.plugins import Fullscreen, MousePosition
+
     fmap = folium.Map(
         location=[float(center_lat), float(center_lon)],
         zoom_start=9,
@@ -4519,19 +4629,7 @@ def _render_ws1_gee_tile_map(
         control_scale=True,
         prefer_canvas=True,
     )
-    folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        attr="Esri World Imagery",
-        name="🛰️ Satelitska podlaga (Esri)" if lang == "sl" else "🛰️ Satellite Basemap (Esri)",
-        overlay=False,
-        control=True,
-    ).add_to(fmap)
-    folium.TileLayer(
-        tiles="OpenStreetMap",
-        name="🗺️ Osnovna karta (OSM)" if lang == "sl" else "🗺️ Base Map (OSM)",
-        overlay=False,
-        control=True,
-    ).add_to(fmap)
+    _add_standard_basemaps(fmap, active_key=basemap_key, lang=lang)
     folium.TileLayer(
         tiles=tile_url,
         attr="Google Earth Engine",
@@ -4566,18 +4664,199 @@ def _render_ws1_gee_tile_map(
             fmap.fit_bounds(bounds_4326)
         except Exception:
             pass
-    try:
-        folium_plugins.Fullscreen(position="topleft").add_to(fmap)
-    except Exception:
-        pass
-    folium.LayerControl(collapsed=False).add_to(fmap)
-    st_folium(
-        fmap,
-        height=500,
-        use_container_width=True,
-        returned_objects=[],
-        key=map_key,
+    MousePosition(
+        position="bottomleft",
+        separator=" , ",
+        empty_string="",
+        lng_first=False,
+        num_digits=5,
+        prefix="WGS84 (φ, λ):",
+    ).add_to(fmap)
+    Fullscreen(
+        position="topleft",
+        title="Celozaslonski način" if lang == "sl" else "Fullscreen",
+        title_cancel="Izhod iz celozaslonskega načina" if lang == "sl" else "Exit Fullscreen",
+        force_separate_button=True,
+    ).add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=False).add_to(fmap)
+    return fmap
+
+
+def _render_ws1_gee_tile_map(
+    *,
+    tile_url: str,
+    layer_name: str,
+    bounds_4326: list[list[float]] | None,
+    center_lat: float,
+    center_lon: float,
+    aoi_polygon_4326: dict[str, Any] | None,
+    opacity: float,
+    map_key: str,
+    lang: str = "sl",
+    embed_html: bool = False,
+    basemap_key: str | None = None,
+    height: int = 500,
+) -> None:
+    """Render a native Google Earth Engine XYZ TileLayer inside the unified Folium Leaflet map."""
+    eff_bm = basemap_key or str(st.session_state.get("map_basemap", "satellite"))
+    fmap = _build_gee_tile_folium_map(
+        tile_url=tile_url,
+        layer_name=layer_name,
+        bounds_4326=bounds_4326,
+        center_lat=center_lat,
+        center_lon=center_lon,
+        aoi_polygon_4326=aoi_polygon_4326,
+        opacity=opacity,
+        basemap_key=eff_bm,
+        lang=lang,
     )
+    if embed_html:
+        components.html(fmap.get_root().render(), height=int(height), scrolling=False)
+    else:
+        st_folium(
+            fmap,
+            height=int(height),
+            use_container_width=True,
+            returned_objects=[],
+            key=map_key,
+        )
+
+
+def _render_gee_composite_result_view(
+    res_show: dict[str, Any],
+    *,
+    center_lat: float,
+    center_lon: float,
+    aoi_polygon_4326: dict[str, Any] | None,
+    key_prefix: str,
+    lang: str,
+    embed_html: bool = False,
+) -> None:
+    """Shared KPI strip, scene range caption, opacity control, and GEE composite map (WS1 + WS5)."""
+    latest_d = str(res_show.get("latest_scene_date") or res_show.get("end_date") or "—")
+    earliest_d = str(res_show.get("earliest_scene_date") or res_show.get("start_date") or "—")
+    recent_ds = [str(d) for d in (res_show.get("recent_scene_dates") or []) if d]
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", latest_d)
+    c2.metric("Posnetki v mozaiku" if lang == "sl" else "Scenes in Mosaic", f"{int(res_show.get('n_scenes') or 0)}")
+    c3.metric("Senzor" if lang == "sl" else "Sensor", SENSOR_META.get(res_show.get("sensor", ""), {}).get("short_name", str(res_show.get("sensor") or "")))
+    c4.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{int(res_show.get('scale_m') or 20)} m")
+    c5.metric("Površina AOI" if lang == "sl" else "AOI Area", f"{float(res_show.get('area_km2') or 0.0):,.1f} km²")
+
+    _recent_str = ", ".join(recent_ds[:3]) if recent_ds else latest_d
+    st.caption(
+        f"📅 **Razpon posnetkov v mozaiku:** {earliest_d} → {latest_d} · **Najnovejši datumi:** {_recent_str}"
+        if lang == "sl"
+        else f"📅 **Mosaic scene range:** {earliest_d} → {latest_d} · **Most recent dates:** {_recent_str}"
+    )
+
+    op_pct = st.slider(
+        "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
+        min_value=10,
+        max_value=100,
+        value=95,
+        step=5,
+        key=f"{key_prefix}_gee_op_slider",
+    )
+    _vis_m = str(res_show.get("vis_mode") or "RGB")
+    _render_ws1_gee_tile_map(
+        tile_url=res_show["tile_url"],
+        layer_name=f"🌍 GEE {_vis_m} ({earliest_d} → {latest_d}, zadnji: {latest_d})"
+        if lang == "sl"
+        else f"🌍 GEE {_vis_m} ({earliest_d} → {latest_d}, latest: {latest_d})",
+        bounds_4326=res_show.get("bounds_4326"),
+        center_lat=center_lat,
+        center_lon=center_lon,
+        aoi_polygon_4326=aoi_polygon_4326,
+        opacity=float(op_pct) / 100.0,
+        map_key=f"{key_prefix}_gee_map_{_vis_m}_{res_show.get('n_scenes', 0)}_{op_pct}",
+        lang=lang,
+        embed_html=embed_html,
+        height=485 if embed_html else 500,
+    )
+
+
+def _render_gee_index_result_view(
+    idx_show: dict[str, Any],
+    *,
+    center_lat: float,
+    center_lon: float,
+    aoi_polygon_4326: dict[str, Any] | None,
+    key_prefix: str,
+    lang: str,
+    embed_html: bool = False,
+) -> None:
+    """Shared KPI strip, colorbar, opacity control, breakdown & GEE spectral index map (WS1 + WS5)."""
+    st_d = idx_show.get("stats") or {}
+    latest_d = str(idx_show.get("latest_scene_date") or idx_show.get("end_date") or "—")
+    earliest_d = str(idx_show.get("earliest_scene_date") or idx_show.get("start_date") or "—")
+    recent_ds = [str(d) for d in (idx_show.get("recent_scene_dates") or []) if d]
+
+    def _fv(k: str) -> str:
+        v = st_d.get(k)
+        return f"{float(v):.3f}" if (v is not None and np.isfinite(float(v))) else "—"
+
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
+    m1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", latest_d)
+    m2.metric(t("m_mean"), _fv("mean"))
+    m3.metric(t("m_median"), _fv("median"))
+    m4.metric("P10 / P90", f"{_fv('p10')} / {_fv('p90')}")
+    m5.metric("Min / Max", f"{_fv('min')} / {_fv('max')}")
+    m6.metric("Posnetki / merilo" if lang == "sl" else "Scenes / Scale", f"{int(idx_show.get('n_scenes') or 0)} · {int(idx_show.get('scale_m') or 20)} m")
+
+    _recent_idx_str = ", ".join(recent_ds[:3]) if recent_ds else latest_d
+    st.caption(
+        f"📅 **Razpon posnetkov:** {earliest_d} → {latest_d} · **Najnovejši datumi:** {_recent_idx_str}"
+        if lang == "sl"
+        else f"📅 **Scene range:** {earliest_d} → {latest_d} · **Most recent dates:** {_recent_idx_str}"
+    )
+
+    _idx_lbl = str(idx_show.get("index_name") or "NDVI")
+    st.markdown(
+        build_horizontal_colorbar_html(
+            cmap_name=str(idx_show.get("cmap", "RdYlGn")),
+            vmin=float(idx_show.get("vmin", -0.2)),
+            vmax=float(idx_show.get("vmax", 0.9)),
+            label=f"{_idx_lbl} (GEE · {earliest_d} → {latest_d} · zadnji: {latest_d})"
+            if lang == "sl"
+            else f"{_idx_lbl} (GEE · {earliest_d} → {latest_d} · latest: {latest_d})",
+        ),
+        unsafe_allow_html=True,
+    )
+    op_i = st.slider(
+        "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
+        min_value=10,
+        max_value=100,
+        value=85,
+        step=5,
+        key=f"{key_prefix}_gee_idx_op_slider",
+    )
+    _render_ws1_gee_tile_map(
+        tile_url=idx_show["tile_url"],
+        layer_name=f"🌍 GEE {_idx_lbl} (zadnji: {latest_d})"
+        if lang == "sl"
+        else f"🌍 GEE {_idx_lbl} (latest: {latest_d})",
+        bounds_4326=idx_show.get("bounds_4326"),
+        center_lat=center_lat,
+        center_lon=center_lon,
+        aoi_polygon_4326=aoi_polygon_4326,
+        opacity=float(op_i) / 100.0,
+        map_key=f"{key_prefix}_gee_idx_map_{_idx_lbl}_{idx_show.get('n_scenes', 0)}_{op_i}",
+        lang=lang,
+        embed_html=embed_html,
+        height=485 if embed_html else 500,
+    )
+    cb_rows = idx_show.get("class_breakdown") or []
+    if cb_rows:
+        cb_df = pd.DataFrame(
+            {
+                ("Razred indeksa" if lang == "sl" else "Index Class"): [r["range"] for r in cb_rows],
+                ("Površina [ha]" if lang == "sl" else "Area [ha]"): [r["area_ha"] for r in cb_rows],
+                ("Delež [%]" if lang == "sl" else "Share [%]"): [r["pct"] for r in cb_rows],
+            }
+        )
+        st.dataframe(cb_df, width="stretch", hide_index=True)
 
 
 def _render_ws1_gee_composite_panel(
@@ -4654,44 +4933,14 @@ def _render_ws1_gee_composite_panel(
 
     res_show = st.session_state.get(state_key)
     if isinstance(res_show, dict) and res_show.get("tile_url"):
-        latest_d = str(res_show.get("latest_scene_date") or res_show.get("end_date") or "—")
-        earliest_d = str(res_show.get("earliest_scene_date") or res_show.get("start_date") or "—")
-        recent_ds = [str(d) for d in (res_show.get("recent_scene_dates") or []) if d]
-
-        c1, c2, c3, c4, c5 = st.columns(5)
-        c1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", latest_d)
-        c2.metric("Posnetki v mozaiku" if lang == "sl" else "Scenes in Mosaic", f"{res_show['n_scenes']}")
-        c3.metric("Senzor" if lang == "sl" else "Sensor", SENSOR_META.get(res_show["sensor"], {}).get("short_name", res_show["sensor"]))
-        c4.metric("GEE merilo" if lang == "sl" else "GEE Scale", f"{res_show['scale_m']} m")
-        c5.metric("Površina AOI" if lang == "sl" else "AOI Area", f"{res_show['area_km2']:,.1f} km²")
-
-        _recent_str = ", ".join(recent_ds[:3]) if recent_ds else latest_d
-        st.caption(
-            f"📅 **Razpon posnetkov v mozaiku:** {earliest_d} → {latest_d} · **Najnovejši datumi:** {_recent_str}"
-            if lang == "sl"
-            else f"📅 **Mosaic scene range:** {earliest_d} → {latest_d} · **Most recent dates:** {_recent_str}"
-        )
-
-        op_pct = st.slider(
-            "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
-            min_value=10,
-            max_value=100,
-            value=95,
-            step=5,
-            key=f"{key_prefix}_gee_op_slider",
-        )
-        _render_ws1_gee_tile_map(
-            tile_url=res_show["tile_url"],
-            layer_name=f"🌍 GEE {res_show['vis_mode']} ({earliest_d} → {latest_d}, zadnji: {latest_d})"
-            if lang == "sl"
-            else f"🌍 GEE {res_show['vis_mode']} ({earliest_d} → {latest_d}, latest: {latest_d})",
-            bounds_4326=res_show.get("bounds_4326"),
+        _render_gee_composite_result_view(
+            res_show,
             center_lat=center_lat,
             center_lon=center_lon,
             aoi_polygon_4326=aoi_polygon_4326,
-            opacity=float(op_pct) / 100.0,
-            map_key=f"{key_prefix}_gee_map_{res_show['vis_mode']}_{res_show['n_scenes']}_{op_pct}",
+            key_prefix=key_prefix,
             lang=lang,
+            embed_html=False,
         )
 
 
@@ -4765,72 +5014,15 @@ def _render_ws1_gee_index_panel(
 
     idx_show = st.session_state.get("ws1_gee_idx_res")
     if isinstance(idx_show, dict) and idx_show.get("tile_url"):
-        st_d = idx_show.get("stats") or {}
-        latest_d = str(idx_show.get("latest_scene_date") or idx_show.get("end_date") or "—")
-        earliest_d = str(idx_show.get("earliest_scene_date") or idx_show.get("start_date") or "—")
-        recent_ds = [str(d) for d in (idx_show.get("recent_scene_dates") or []) if d]
-
-        def _fv(k: str) -> str:
-            v = st_d.get(k)
-            return f"{float(v):.3f}" if (v is not None and np.isfinite(float(v))) else "—"
-
-        m1, m2, m3, m4, m5, m6 = st.columns(6)
-        m1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", latest_d)
-        m2.metric(t("m_mean"), _fv("mean"))
-        m3.metric(t("m_median"), _fv("median"))
-        m4.metric("P10 / P90", f"{_fv('p10')} / {_fv('p90')}")
-        m5.metric("Min / Max", f"{_fv('min')} / {_fv('max')}")
-        m6.metric("Posnetki / merilo" if lang == "sl" else "Scenes / Scale", f"{idx_show['n_scenes']} · {idx_show['scale_m']} m")
-
-        _recent_idx_str = ", ".join(recent_ds[:3]) if recent_ds else latest_d
-        st.caption(
-            f"📅 **Razpon posnetkov:** {earliest_d} → {latest_d} · **Najnovejši datumi:** {_recent_idx_str}"
-            if lang == "sl"
-            else f"📅 **Scene range:** {earliest_d} → {latest_d} · **Most recent dates:** {_recent_idx_str}"
-        )
-
-        st.markdown(
-            build_horizontal_colorbar_html(
-                cmap_name=str(idx_show.get("cmap", "RdYlGn")),
-                vmin=float(idx_show.get("vmin", -0.2)),
-                vmax=float(idx_show.get("vmax", 0.9)),
-                label=f"{idx_show['index_name']} (GEE · {earliest_d} → {latest_d} · zadnji: {latest_d})"
-                if lang == "sl"
-                else f"{idx_show['index_name']} (GEE · {earliest_d} → {latest_d} · latest: {latest_d})",
-            ),
-            unsafe_allow_html=True,
-        )
-        op_i = st.slider(
-            "Prosojnost sloja GEE [%]" if lang == "sl" else "GEE Layer Opacity [%]",
-            min_value=10,
-            max_value=100,
-            value=85,
-            step=5,
-            key="ws1_gee_idx_op_slider",
-        )
-        _render_ws1_gee_tile_map(
-            tile_url=idx_show["tile_url"],
-            layer_name=f"🌍 GEE {idx_show['index_name']} (zadnji: {latest_d})"
-            if lang == "sl"
-            else f"🌍 GEE {idx_show['index_name']} (latest: {latest_d})",
-            bounds_4326=idx_show.get("bounds_4326"),
+        _render_gee_index_result_view(
+            idx_show,
             center_lat=center_lat,
             center_lon=center_lon,
             aoi_polygon_4326=aoi_polygon_4326,
-            opacity=float(op_i) / 100.0,
-            map_key=f"ws1_gee_idx_map_{idx_show['index_name']}_{idx_show['n_scenes']}_{op_i}",
+            key_prefix="ws1",
             lang=lang,
+            embed_html=False,
         )
-        cb_rows = idx_show.get("class_breakdown") or []
-        if cb_rows:
-            cb_df = pd.DataFrame(
-                {
-                    ("Razred indeksa" if lang == "sl" else "Index Class"): [r["range"] for r in cb_rows],
-                    ("Površina [ha]" if lang == "sl" else "Area [ha]"): [r["area_ha"] for r in cb_rows],
-                    ("Delež [%]" if lang == "sl" else "Share [%]"): [r["pct"] for r in cb_rows],
-                }
-            )
-            st.dataframe(cb_df, width="stretch", hide_index=True)
 
 
 def _sync_ws1_radius(source_key: str = "ws1_map_radius_slider") -> None:
@@ -6808,6 +7000,109 @@ def _apply_carto_layout_to_widgets(overrides: dict[str, Any]) -> None:
         st.session_state["tab4_leg_title_input"] = str(overrides["legend_title"])
 
 
+def _materialize_carto_source(
+    src: dict[str, Any],
+    *,
+    eff_bbox: Sequence[float] | None,
+    active_polygon: dict[str, Any] | None,
+    lang: str,
+    area_km2: float | None = None,
+) -> dict[str, Any]:
+    """Resolve lazy DEM or lazy GEE print rasters into ready-to-render arrays & cache them in session."""
+    out = dict(src)
+    bb = list(eff_bbox or out.get("aoi_bbox_4326") or [])
+    if len(bb) < 4:
+        return out
+
+    if out.get("is_lazy_dem"):
+        if area_km2 is None:
+            w, s, e, n = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+            c_lat = 0.5 * (s + n)
+            est_area = abs(e - w) * 111.32 * max(0.12, math.cos(math.radians(c_lat))) * abs(n - s) * 111.32
+        else:
+            est_area = float(area_km2)
+        dem_res_print = float(min(500.0, max(30.0, math.ceil(math.sqrt(max(est_area, 1.0) * 1e6 / 1_000_000.0) / 30.0) * 30.0)))
+        dem_cache_key = (
+            tuple(round(float(v), 4) for v in bb[:4]),
+            str(out["crs"]),
+            int(dem_res_print),
+        )
+        cached_dem = st.session_state.get("tab4_aoi_dem_cache")
+        if isinstance(cached_dem, dict) and cached_dem.get("key") == dem_cache_key and cached_dem.get("da") is not None:
+            dem_da = cached_dem["da"]
+        else:
+            dem_da = load_copernicus_dem(
+                bbox_4326=bb,
+                target_epsg=str(out["crs"]),
+                resolution=dem_res_print,
+                aoi_polygon_4326=active_polygon,
+            )
+            if dem_da is None:
+                raise RuntimeError(
+                    "Copernicus DEM 30 m za izbrano območje ni na voljo (STAC ni vrnil podatkov)."
+                    if lang == "sl"
+                    else "Copernicus DEM 30 m is unavailable for the selected area."
+                )
+            st.session_state["tab4_aoi_dem_cache"] = {
+                "key": dem_cache_key,
+                "da": dem_da,
+            }
+        vals = np.asarray(dem_da.values, dtype=np.float32)
+        fin = vals[np.isfinite(vals)]
+        if fin.size == 0:
+            raise RuntimeError(
+                "Naloženi reliefni raster ne vsebuje veljavnih višinskih podatkov."
+                if lang == "sl"
+                else "Loaded DEM raster contains no valid elevation pixels."
+            )
+        out["raster"] = dem_da
+        out["resolution_m"] = float(dem_res_print)
+        out["vmin"] = float(np.nanpercentile(fin, 2))
+        out["vmax"] = max(float(np.nanpercentile(fin, 98)), float(np.nanpercentile(fin, 2)) + 1.0)
+        out["stats_summary"] = [
+            ("Min H", f"{float(np.nanmin(fin)):,.0f} m"),
+            ("Max H", f"{float(np.nanmax(fin)):,.0f} m"),
+            ("Povprečje H" if lang == "sl" else "Mean H", f"{float(np.nanmean(fin)):,.0f} m"),
+        ]
+    elif out.get("is_lazy_gee"):
+        g_meta = out.get("gee_meta") or {}
+        g_bbox_use = out.get("aoi_bbox_4326") or bb
+        gee_cache_key = (
+            str(out.get("id")),
+            str(out.get("gee_kind")),
+            str(g_meta.get("sensor")),
+            str(g_meta.get("vis_mode") or g_meta.get("index_name")),
+            str(g_meta.get("start_date")),
+            str(g_meta.get("end_date")),
+            str(out["crs"]),
+            tuple(round(float(v), 4) for v in g_bbox_use[:4]),
+        )
+        cached_gee = st.session_state.get("tab4_gee_raster_cache")
+        if isinstance(cached_gee, dict) and cached_gee.get("key") == gee_cache_key and isinstance(cached_gee.get("data"), dict):
+            g_print = cached_gee["data"]
+        else:
+            g_print = gee_fetch_print_raster(
+                g_bbox_use,
+                sensor=str(g_meta.get("sensor") or "sentinel-2-l2a"),
+                start_date=g_meta.get("start_date"),
+                end_date=g_meta.get("end_date"),
+                max_cloud_pct=float(st.session_state.get("search_max_cloud", 25.0)),
+                vis_mode=str(g_meta.get("vis_mode") or "RGB"),
+                index_name=(str(g_meta["index_name"]) if out.get("gee_kind") == "index" else None),
+                target_epsg=str(out["crs"]),
+                polygon_geojson=active_polygon,
+                max_dim=1400,
+            )
+            st.session_state["tab4_gee_raster_cache"] = {
+                "key": gee_cache_key,
+                "data": g_print,
+            }
+        out["pre_styled_rgba"] = g_print["rgba_u8"]
+        out["extent_m"] = g_print["extent_m"]
+        out["raster"] = g_print["raster_da"]
+    return out
+
+
 @st.fragment
 def _render_cartography_fragment(
     *,
@@ -7696,67 +7991,13 @@ def _render_cartography_fragment(
         if should_render:
             with st.spinner(t("carto_spinner")):
                 try:
-                    if is_lazy_dem_src:
-                        if _has_cached_dem:
-                            _dem_da = _cached_dem_entry["da"]
-                        else:
-                            _dem_da = load_copernicus_dem(
-                                bbox_4326=eff_bbox,
-                                target_epsg=str(src["crs"]),
-                                resolution=_dem_res_print,
-                                aoi_polygon_4326=active_polygon,
-                            )
-                            if _dem_da is None:
-                                raise RuntimeError(
-                                    "Copernicus DEM 30 m za izbrano območje ni na voljo (STAC ni vrnil podatkov)."
-                                    if lang == "sl"
-                                    else "Copernicus DEM 30 m is unavailable for the selected area."
-                                )
-                            st.session_state["tab4_aoi_dem_cache"] = {
-                                "key": _dem_cache_key,
-                                "da": _dem_da,
-                            }
-                        _vals = np.asarray(_dem_da.values, dtype=np.float32)
-                        _fin = _vals[np.isfinite(_vals)]
-                        if _fin.size == 0:
-                            raise RuntimeError(
-                                "Naloženi reliefni raster ne vsebuje veljavnih višinskih podatkov."
-                                if lang == "sl"
-                                else "Loaded DEM raster contains no valid elevation pixels."
-                            )
-                        src["raster"] = _dem_da
-                        src["resolution_m"] = float(_dem_res_print)
-                        src["vmin"] = float(np.nanpercentile(_fin, 2))
-                        src["vmax"] = max(float(np.nanpercentile(_fin, 98)), float(np.nanpercentile(_fin, 2)) + 1.0)
-                        src["stats_summary"] = [
-                            ("Min H", f"{float(np.nanmin(_fin)):,.0f} m"),
-                            ("Max H", f"{float(np.nanmax(_fin)):,.0f} m"),
-                            ("Povprečje H" if lang == "sl" else "Mean H", f"{float(np.nanmean(_fin)):,.0f} m"),
-                        ]
-                    elif is_lazy_gee_src:
-                        if _has_cached_gee:
-                            _g_print = _cached_gee_entry["data"]
-                        else:
-                            _g_bbox_use = src.get("aoi_bbox_4326") or eff_bbox
-                            _g_print = gee_fetch_print_raster(
-                                _g_bbox_use,
-                                sensor=str(_g_meta.get("sensor") or "sentinel-2-l2a"),
-                                start_date=_g_meta.get("start_date"),
-                                end_date=_g_meta.get("end_date"),
-                                max_cloud_pct=float(st.session_state.get("search_max_cloud", 25.0)),
-                                vis_mode=str(_g_meta.get("vis_mode") or "RGB"),
-                                index_name=(str(_g_meta["index_name"]) if src.get("gee_kind") == "index" else None),
-                                target_epsg=str(src["crs"]),
-                                polygon_geojson=active_polygon,
-                                max_dim=1400,
-                            )
-                            st.session_state["tab4_gee_raster_cache"] = {
-                                "key": _gee_cache_key,
-                                "data": _g_print,
-                            }
-                        src["pre_styled_rgba"] = _g_print["rgba_u8"]
-                        src["extent_m"] = _g_print["extent_m"]
-                        src["raster"] = _g_print["raster_da"]
+                    src = _materialize_carto_source(
+                        src,
+                        eff_bbox=eff_bbox,
+                        active_polygon=active_polygon,
+                        lang=lang,
+                        area_km2=area_km2,
+                    )
 
                     res_map = render_geodetic_map(
                         src,
@@ -7812,19 +8053,7 @@ def _render_cartography_fragment(
                 control_scale=True,
                 prefer_canvas=True,
             )
-            folium.TileLayer(
-                tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                attr="Esri World Imagery",
-                name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
-                overlay=False,
-                control=True,
-            ).add_to(m_prev)
-            folium.TileLayer(
-                tiles="OpenStreetMap",
-                name="Osnovna karta (OSM)" if lang == "sl" else "Base Map (OSM)",
-                overlay=False,
-                control=True,
-            ).add_to(m_prev)
+            _add_standard_basemaps(m_prev, active_key="satellite", lang=lang)
             if active_polygon is not None:
                 folium.GeoJson(
                     data={"type": "Feature", "geometry": active_polygon, "properties": {}},
@@ -8078,19 +8307,7 @@ def _build_gnss_open_sky_folium_map(
         scrollWheelZoom=True,
     )
     Fullscreen(position="topleft").add_to(m_sky)
-    folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        attr="Esri World Imagery",
-        name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
-        max_zoom=19,
-    ).add_to(m_sky)
-    folium.TileLayer(
-        tiles="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-        attr="OpenStreetMap",
-        name="OpenStreetMap",
-        max_zoom=19,
-        show=False,
-    ).add_to(m_sky)
+    _add_standard_basemaps(m_sky, active_key="satellite", lang=lang)
 
     # Render selectable ±1.4 km thematic context layers BELOW the ±350 m Open-Sky overlay (zindex=200..215 < 300)
     if has_s2_rgb:
@@ -9221,6 +9438,9 @@ def _resolve_ai_target_carto_layer(target_layer: str, lang: str) -> dict[str, An
 
     # If user specifically asked for the satellite RGB scene of the latest AI result
     if target_layer == "satellite_rgb":
+        for s in sources:
+            if s["id"] == "tab6_ai" and s.get("is_rgb"):
+                return s
         if isinstance(ai_res, dict) and isinstance(ai_res.get("scene_ds"), xr.Dataset):
             ai_plan = ai_res.get("plan") or {}
             ai_place = str(ai_plan.get("place_name") or "AOI")
@@ -9703,6 +9923,13 @@ def _render_ai_chat_turn(
                         unsafe_allow_html=True,
                     )
                 fb_chat = str(asst_msg.get("fallback_note") or "").strip()
+                if tier_badge == "paid" and fb_chat:
+                    for _dup_p in (
+                        "Free API zaseden/kvota → uporabljen Paid API",
+                        "Free API busy/quota → switched to Paid API",
+                    ):
+                        fb_chat = fb_chat.replace(_dup_p, "")
+                    fb_chat = " · ".join(p.strip() for p in fb_chat.split("·") if p.strip())
                 if fb_chat:
                     st.caption(f"ℹ️ {fb_chat}")
                 res_id = asst_msg.get("result_id")
@@ -9735,11 +9962,73 @@ def _render_ai_chat_turn(
                     if replay_clicked:
                         with st.spinner(t("ai_replay_spinner", lang=lang)):
                             try:
-                                restored_out = replay_visual_analysis_no_llm(
-                                    asst_msg,
-                                    user_prompt=user_text,
-                                    lang=lang,
-                                )
+                                _rep_spec_raw = asst_msg.get("replay_spec") or {}
+                                _rep_action = str(asst_msg.get("action") or _rep_spec_raw.get("action") or "").strip().lower()
+                                if _rep_action == "generate_map":
+                                    _t_layer_m = str(_rep_spec_raw.get("target_layer") or "latest_ai")
+                                    _t_src_m = _resolve_ai_target_carto_layer(_t_layer_m, lang=lang)
+                                    if _t_src_m is None:
+                                        raise RuntimeError(t("ai_map_no_layer_clarify"))
+                                    _sess_bbox_m = st.session_state.get("search_bbox_4326")
+                                    if not _sess_bbox_m:
+                                        _sess_bbox_m, _ = create_bbox_from_center(
+                                            float(st.session_state.get("map_lat", 46.0569)),
+                                            float(st.session_state.get("map_lon", 14.5058)),
+                                            max(500.0, float(st.session_state.get("map_radius_m", 2000))),
+                                        )
+                                    _sess_poly_m = st.session_state.get("search_polygon_4326") or (
+                                        st.session_state.get("custom_polygon_geojson")
+                                        if st.session_state.get("aoi_mode") == "draw"
+                                        else None
+                                    )
+                                    _eff_bb_m = list(_t_src_m.get("aoi_bbox_4326") or _sess_bbox_m or [])
+                                    _eff_pl_m = (
+                                        _t_src_m["aoi_polygon_4326"]
+                                        if "aoi_polygon_4326" in _t_src_m
+                                        else _sess_poly_m
+                                    )
+                                    _t_src_m = _materialize_carto_source(
+                                        _t_src_m,
+                                        eff_bbox=_eff_bb_m,
+                                        active_polygon=_eff_pl_m,
+                                        lang=lang,
+                                    )
+                                    _rep_cfg_m = apply_incremental_layout_overrides(
+                                        None,
+                                        _rep_spec_raw.get("layout_config"),
+                                        reset_layout=True,
+                                    )
+                                    _rep_map_res = render_geodetic_map(
+                                        _t_src_m,
+                                        layout_config=_rep_cfg_m,
+                                        custom_symbol_bytes=st.session_state.get("tab4_custom_symbol_bytes"),
+                                        dpi=150,
+                                        aoi_polygon_geojson=_eff_pl_m,
+                                        aoi_bbox_4326=_eff_bb_m or None,
+                                        aoi_legend_label=t("slippy_aoi_outline"),
+                                        lang=lang,
+                                    )
+                                    _m_crs_r = str(_t_src_m.get("crs", target_crs))
+                                    _m_stem_r = str(
+                                        _rep_spec_raw.get("stem")
+                                        or f"{_t_src_m.get('file_stem', 'AI_Map')}_{_m_crs_r.replace(':', '')}"
+                                    )
+                                    restored_out = {
+                                        "kind": "carto_map",
+                                        "crs": _m_crs_r,
+                                        "stem": _m_stem_r,
+                                        "layer_source_id": str(_rep_spec_raw.get("layer_source_id") or _t_src_m.get("id") or "tab6_ai"),
+                                        "layout_config": _rep_cfg_m,
+                                        "map_result": _rep_map_res,
+                                        "tif_bytes": _t_src_m.get("tif_bytes"),
+                                        "tif_filename": _t_src_m.get("tif_filename") or f"{_m_stem_r}.tif",
+                                    }
+                                else:
+                                    restored_out = replay_visual_analysis_no_llm(
+                                        asst_msg,
+                                        user_prompt=user_text,
+                                        lang=lang,
+                                    )
                                 new_res_key = str(
                                     res_id
                                     or f"ai_replay_{t_idx}_{datetime.now().strftime('%H%M%S')}"
@@ -10061,7 +10350,7 @@ def _render_ai_chat_analysis_fragment(
     if not isinstance(ai_res_show, dict):
         return
 
-    # --- Direct AI Chat Cartographic Map Result (Part 3: Inline 150 DPI Preview + 300 DPI PDF/PNG + WS4 Handoff) ---
+    # --- Direct AI Chat Cartographic Map Result (Inline 150 DPI Preview + 300 DPI PNG/PDF + WS3 Layout Handoff) ---
     if ai_res_show.get("kind") == "carto_map" and isinstance(ai_res_show.get("map_result"), dict):
         m_res = ai_res_show["map_result"]
         m_cfg = ai_res_show.get("layout_config") or {}
@@ -10069,6 +10358,8 @@ def _render_ai_chat_analysis_fragment(
         m_stem = str(ai_res_show.get("stem") or "AI_Geodetic_Map")
         fmt_lbl = t(CARTO_FORMAT_I18N.get(str(m_cfg.get("paper_format", "A4_LANDSCAPE")), "carto_fmt_a4_land"))
         theme_lbl = t(CARTO_THEME_I18N.get(str(m_cfg.get("theme", "classic_light")), "carto_theme_classic"))
+        frame_lbl = t(CARTO_FRAME_STYLE_I18N.get(str(m_cfg.get("frame_style", "simple_thin")), "carto_fstyle_simple"))
+        north_lbl = t(CARTO_NORTH_STYLE_I18N.get(str(m_cfg.get("north_style", "classic_compass")), "carto_nstyle_classic"))
         scale_str = format_metric_number(int(m_res.get("scale_denom", 10000)))
 
         # Crisp 150 DPI preview image
@@ -10081,22 +10372,15 @@ def _render_ai_chat_analysis_fragment(
             f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">📄 {t("ai_map_pill_format")}: {fmt_lbl}</span>'
             f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">📐 {t("ai_plan_crs")}: {m_crs}</span>'
             f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">🎨 {t("ai_map_pill_theme")}: {theme_lbl}</span>'
+            f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">🖼️ {frame_lbl}</span>'
+            f'<span style="background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;">🧭 {north_lbl}</span>'
             f'</div>'
         )
         st.markdown(pills_html, unsafe_allow_html=True)
 
-        # 3 side-by-side action buttons: 300 DPI PDF, 300 DPI PNG, Fine-tune in Workspace 4
+        # 3 side-by-side action buttons: 300 DPI PNG, 300 DPI PDF, Open in Cartography Layout Editor
         mc1, mc2, mc3 = st.columns(3)
         with mc1:
-            st.download_button(
-                label=t("ai_map_btn_pdf"),
-                data=m_res["pdf_bytes"],
-                file_name=f"{m_stem}_300dpi.pdf",
-                mime="application/pdf",
-                width="stretch",
-                key=f"ai_map_dl_pdf_{result_id}",
-            )
-        with mc2:
             st.download_button(
                 label=t("ai_map_btn_png"),
                 data=m_res["png_hires_bytes"],
@@ -10104,6 +10388,15 @@ def _render_ai_chat_analysis_fragment(
                 mime="image/png",
                 width="stretch",
                 key=f"ai_map_dl_png_{result_id}",
+            )
+        with mc2:
+            st.download_button(
+                label=t("ai_map_btn_pdf"),
+                data=m_res["pdf_bytes"],
+                file_name=f"{m_stem}_300dpi.pdf",
+                mime="application/pdf",
+                width="stretch",
+                key=f"ai_map_dl_pdf_{result_id}",
             )
         with mc3:
             if st.button(
@@ -10117,6 +10410,8 @@ def _render_ai_chat_analysis_fragment(
                 st.session_state["tab4_pending_layout_overrides"] = dict(m_cfg)
                 st.session_state["tab4_layout_config"] = dict(m_cfg)
                 st.session_state["tab4_carto_result"] = m_res
+                st.session_state["karto_png_bytes"] = m_res["png_hires_bytes"]
+                st.session_state["karto_pdf_bytes"] = m_res["pdf_bytes"]
                 st.session_state["tab4_carto_meta"] = {
                     "crs": m_crs,
                     "stem": m_stem,
@@ -10338,211 +10633,194 @@ def _render_ai_chat_analysis_fragment(
         st.caption(t("ai_layer_toggle_hint"))
 
     elif ai_kind_show == "spectral_index":
-        st_ai = ai_res_show["stats"]
-        idx_n = str(pl["index_name"])
-        is_sar_ai = pl["sensor"] == SENSOR_S1
-        spec_ai = (
-            SAR_METRICS.get(idx_n, SAR_METRICS["VV"])
-            if is_sar_ai
-            else SPECTRAL_INDICES.get(idx_n, SPECTRAL_INDICES["NDVI"])
-        )
-        units_s = str(spec_ai.get("units") or "")
-        unit_suf = f" {units_s}" if units_s else ""
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric(t("col_date"), str(ai_res_show["date_str"]))
-        m2.metric("Povprečje" if lang == "sl" else "Mean", f"{st_ai['mean']:.3f}{unit_suf}")
-        m3.metric(t("m_valid_ha"), f"{st_ai['valid_area_ha']:,.2f} ha")
-        m4.metric(t("ai_plan_crs"), ai_crs_show)
-
-        # Optical + Thermal UHI Cooling KPIs when available
-        syn_m = ai_res_show.get("synergy_metrics")
-        if isinstance(syn_m, dict) and syn_m.get("uhi_cooling_delta_c") is not None:
-            u1, u2, u3, u4 = st.columns(4)
-            u1.metric(t("ai_uhi_lst_urban", lang=lang), f"{float(syn_m['lst_urban_mean_c']):.1f} °C")
-            u2.metric(t("ai_uhi_lst_veg", lang=lang), f"{float(syn_m['lst_veg_mean_c']):.1f} °C")
-            u3.metric(t("ai_uhi_cooling", lang=lang), f"−{abs(float(syn_m['uhi_cooling_delta_c'])):.1f} °C")
-            r_uhi = syn_m.get("pearson_r_ndvi_lst")
-            u4.metric(t("ai_uhi_corr", lang=lang), f"r = {float(r_uhi):+.3f}" if r_uhi is not None else "—")
-
-        # NDSI Snow / Glacier + DEM Snowline KPIs when available
-        snow_st = ai_res_show.get("snow_stats")
-        if isinstance(snow_st, dict):
-            s1, s2, s3 = st.columns(3)
-            s1.metric(
-                "❄️ Površina snega/ledu" if lang == "sl" else "❄️ Snow / Ice Area",
-                f"{float(snow_st.get('snow_area_ha', 0.0)):,.1f} ha",
-                delta=f"{float(snow_st.get('snow_area_km2', 0.0)):.2f} km²",
-                delta_color="off",
+        _g_idx_ai = ai_res_show.get("gee_tile_res")
+        if isinstance(_g_idx_ai, dict) and _g_idx_ai.get("tile_url"):
+            _render_gee_index_result_view(
+                _g_idx_ai,
+                center_lat=float(ai_res_show["lat"]),
+                center_lon=float(ai_res_show["lon"]),
+                aoi_polygon_4326=None,
+                key_prefix=f"ai_{result_id}",
+                lang=lang,
+                embed_html=True,
             )
-            s2.metric(
-                "❄️ Delež AOI" if lang == "sl" else "❄️ Snow Cover %",
-                f"{float(snow_st.get('snow_pct', 0.0)):.1f} %",
-            )
-            sl_m = snow_st.get("snowline_p10_m")
-            s3.metric(
-                "⛰️ Snežna meja (p10 DEM)" if lang == "sl" else "⛰️ Snowline (p10 DEM)",
-                f"{float(sl_m):,.0f} m" if sl_m is not None else "—",
-            )
-
-        ai_op_i = st.slider(
-            t("opacity_index_label"),
-            0,
-            100,
-            85,
-            5,
-            key=f"ai_chat_idx_op_{result_id}",
-        )
-        st.markdown(
-            build_horizontal_colorbar_html(
-                spec_ai["cmap"],
-                float(spec_ai["vmin"]),
-                float(spec_ai["vmax"]),
-                label=idx_n,
-                units=units_s,
-            ),
-            unsafe_allow_html=True,
-        )
-
-        # Dual toggleable layers: True Color RGB / SAR scene + Computed Spectral Index
-        overlay_layers = []
-        sat_uri = ai_res_show.get("sat_overlay_uri")
-        sat_bnds = ai_res_show.get("sat_overlay_bounds")
-        if sat_uri and sat_bnds:
-            sat_lbl = (
-                t("ai_layer_sat_sar", date=str(ai_res_show["date_str"]))
+        else:
+            st_ai = ai_res_show["stats"]
+            idx_n = str(pl["index_name"])
+            is_sar_ai = pl["sensor"] == SENSOR_S1
+            spec_ai = (
+                SAR_METRICS.get(idx_n, SAR_METRICS["VV"])
                 if is_sar_ai
-                else t("ai_layer_sat_rgb", date=str(ai_res_show["date_str"]))
+                else SPECTRAL_INDICES.get(idx_n, SPECTRAL_INDICES["NDVI"])
             )
-            overlay_layers.append(
-                {
-                    "name": sat_lbl,
-                    "image": sat_uri,
-                    "bounds": sat_bnds,
-                    "opacity": 1.0,
-                    "show": True,
-                    "zindex": 12,
-                }
+            units_s = str(spec_ai.get("units") or "")
+            unit_suf = f" {units_s}" if units_s else ""
+            _disp_dt_i = str(ai_res_show.get("latest_scene_date") or ai_res_show["date_str"])
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", _disp_dt_i)
+            m2.metric("Povprečje" if lang == "sl" else "Mean", f"{st_ai['mean']:.3f}{unit_suf}")
+            m3.metric(t("m_valid_ha"), f"{st_ai['valid_area_ha']:,.2f} ha")
+            m4.metric(t("ai_plan_crs"), ai_crs_show)
+
+            # Optical + Thermal UHI Cooling KPIs when available
+            syn_m = ai_res_show.get("synergy_metrics")
+            if isinstance(syn_m, dict) and syn_m.get("uhi_cooling_delta_c") is not None:
+                u1, u2, u3, u4 = st.columns(4)
+                u1.metric(t("ai_uhi_lst_urban", lang=lang), f"{float(syn_m['lst_urban_mean_c']):.1f} °C")
+                u2.metric(t("ai_uhi_lst_veg", lang=lang), f"{float(syn_m['lst_veg_mean_c']):.1f} °C")
+                u3.metric(t("ai_uhi_cooling", lang=lang), f"−{abs(float(syn_m['uhi_cooling_delta_c'])):.1f} °C")
+                r_uhi = syn_m.get("pearson_r_ndvi_lst")
+                u4.metric(t("ai_uhi_corr", lang=lang), f"r = {float(r_uhi):+.3f}" if r_uhi is not None else "—")
+
+            # NDSI Snow / Glacier + DEM Snowline KPIs when available
+            snow_st = ai_res_show.get("snow_stats")
+            if isinstance(snow_st, dict):
+                s1, s2, s3 = st.columns(3)
+                s1.metric(
+                    "❄️ Površina snega/ledu" if lang == "sl" else "❄️ Snow / Ice Area",
+                    f"{float(snow_st.get('snow_area_ha', 0.0)):,.1f} ha",
+                    delta=f"{float(snow_st.get('snow_area_km2', 0.0)):.2f} km²",
+                    delta_color="off",
+                )
+                s2.metric(
+                    "❄️ Delež AOI" if lang == "sl" else "❄️ Snow Cover %",
+                    f"{float(snow_st.get('snow_pct', 0.0)):.1f} %",
+                )
+                sl_m = snow_st.get("snowline_p10_m")
+                s3.metric(
+                    "⛰️ Snežna meja (p10 DEM)" if lang == "sl" else "⛰️ Snowline (p10 DEM)",
+                    f"{float(sl_m):,.0f} m" if sl_m is not None else "—",
+                )
+
+            ai_op_i = st.slider(
+                t("opacity_index_label"),
+                0,
+                100,
+                85,
+                5,
+                key=f"ai_chat_idx_op_{result_id}",
+            )
+            st.markdown(
+                build_horizontal_colorbar_html(
+                    spec_ai["cmap"],
+                    float(spec_ai["vmin"]),
+                    float(spec_ai["vmax"]),
+                    label=idx_n,
+                    units=units_s,
+                ),
+                unsafe_allow_html=True,
             )
 
-        idx_uri = ai_res_show.get("analysis_overlay_uri")
-        idx_bnds = ai_res_show.get("analysis_overlay_bounds")
-        if not (idx_uri and idx_bnds):
-            idx_uri, idx_bnds = raster_to_map_overlay_png(
-                ai_res_show["index_da"],
-                src_epsg=ai_crs_show,
-                is_rgb=False,
-                cmap_name=spec_ai["cmap"],
-                vmin=float(spec_ai["vmin"]),
-                vmax=float(spec_ai["vmax"]),
-            )
-            ai_res_show["analysis_overlay_uri"] = idx_uri
-            ai_res_show["analysis_overlay_bounds"] = idx_bnds
-
-        overlay_layers.append(
-            {
-                "name": f"📊 {idx_n} ({ai_res_show['date_str']})",
-                "image": idx_uri,
-                "bounds": idx_bnds,
-                "opacity": float(ai_op_i) / 100.0,
-                "show": True,
-                "zindex": 18,
-            }
-        )
-        for ex_i, ex_ov in enumerate(ai_res_show.get("extra_overlay_layers") or []):
-            if isinstance(ex_ov, dict) and ex_ov.get("image") and ex_ov.get("bounds"):
+            # Dual toggleable layers: True Color RGB / SAR scene + Computed Spectral Index
+            overlay_layers = []
+            sat_uri = ai_res_show.get("sat_overlay_uri")
+            sat_bnds = ai_res_show.get("sat_overlay_bounds")
+            if sat_uri and sat_bnds:
+                sat_lbl = (
+                    t("ai_layer_sat_sar", date=_disp_dt_i)
+                    if is_sar_ai
+                    else t("ai_layer_sat_rgb", date=_disp_dt_i)
+                )
                 overlay_layers.append(
                     {
-                        "name": str(ex_ov.get("name") or ex_ov.get("code") or f"Layer {ex_i + 1}"),
-                        "image": ex_ov["image"],
-                        "bounds": ex_ov["bounds"],
-                        "opacity": float(ai_op_i) / 100.0,
-                        "show": False,
-                        "zindex": 15 + ex_i,
+                        "name": sat_lbl,
+                        "image": sat_uri,
+                        "bounds": sat_bnds,
+                        "opacity": 1.0,
+                        "show": True,
+                        "zindex": 12,
                     }
                 )
 
-        slippy_ai = build_satellite_slippy_map(
-            center_lat=float(ai_res_show["lat"]),
-            center_lon=float(ai_res_show["lon"]),
-            zoom=None,
-            basemap_mode=basemap_now,
-            overlay_layers=overlay_layers,
-            aoi_bbox_4326=ai_res_show["bbox_4326"],
-            aoi_outline_label=t("slippy_aoi_outline"),
-            lang=lang,
-        )
-        components.html(slippy_ai.get_root().render(), height=475, scrolling=False)
-        st.caption(t("ai_layer_toggle_hint"))
+            idx_uri = ai_res_show.get("analysis_overlay_uri")
+            idx_bnds = ai_res_show.get("analysis_overlay_bounds")
+            if not (idx_uri and idx_bnds):
+                idx_uri, idx_bnds = raster_to_map_overlay_png(
+                    ai_res_show["index_da"],
+                    src_epsg=ai_crs_show,
+                    is_rgb=False,
+                    cmap_name=spec_ai["cmap"],
+                    vmin=float(spec_ai["vmin"]),
+                    vmax=float(spec_ai["vmax"]),
+                )
+                ai_res_show["analysis_overlay_uri"] = idx_uri
+                ai_res_show["analysis_overlay_bounds"] = idx_bnds
+
+            overlay_layers.append(
+                {
+                    "name": f"📊 {idx_n} ({_disp_dt_i})",
+                    "image": idx_uri,
+                    "bounds": idx_bnds,
+                    "opacity": float(ai_op_i) / 100.0,
+                    "show": True,
+                    "zindex": 18,
+                }
+            )
+            for ex_i, ex_ov in enumerate(ai_res_show.get("extra_overlay_layers") or []):
+                if isinstance(ex_ov, dict) and ex_ov.get("image") and ex_ov.get("bounds"):
+                    overlay_layers.append(
+                        {
+                            "name": str(ex_ov.get("name") or ex_ov.get("code") or f"Layer {ex_i + 1}"),
+                            "image": ex_ov["image"],
+                            "bounds": ex_ov["bounds"],
+                            "opacity": float(ai_op_i) / 100.0,
+                            "show": False,
+                            "zindex": 15 + ex_i,
+                        }
+                    )
+
+            slippy_ai = build_satellite_slippy_map(
+                center_lat=float(ai_res_show["lat"]),
+                center_lon=float(ai_res_show["lon"]),
+                zoom=None,
+                basemap_mode=basemap_now,
+                overlay_layers=overlay_layers,
+                aoi_bbox_4326=ai_res_show["bbox_4326"],
+                aoi_outline_label=t("slippy_aoi_outline"),
+                lang=lang,
+            )
+            components.html(slippy_ai.get_root().render(), height=475, scrolling=False)
+            st.caption(t("ai_layer_toggle_hint"))
 
     elif ai_kind_show == "scene_rgb":
-        m1, m2, m3 = st.columns(3)
-        m1.metric(t("col_date"), str(ai_res_show["date_str"]))
-        m2.metric(t("col_tile"), str(ai_res_show.get("tile", "")))
-        m3.metric(t("ai_plan_crs"), ai_crs_show)
-
-        ai_op_r = st.slider(
-            t("opacity_layer_label"),
-            0,
-            100,
-            100,
-            5,
-            key=f"ai_chat_rgb_op_{result_id}",
-        )
-        sat_uri = ai_res_show.get("sat_overlay_uri")
-        sat_bnds = ai_res_show.get("sat_overlay_bounds")
-        if not (sat_uri and sat_bnds):
-            sat_uri, sat_bnds = raster_to_map_overlay_png(
-                ai_res_show["scene_ds"],
-                src_epsg=ai_crs_show,
-                is_rgb=True,
-                bands=ai_res_show.get("bands", ["B04", "B03", "B02"]),
+        _g_rgb_ai = ai_res_show.get("gee_tile_res")
+        if isinstance(_g_rgb_ai, dict) and _g_rgb_ai.get("tile_url"):
+            _render_gee_composite_result_view(
+                _g_rgb_ai,
+                center_lat=float(ai_res_show["lat"]),
+                center_lon=float(ai_res_show["lon"]),
+                aoi_polygon_4326=None,
+                key_prefix=f"ai_rgb_{result_id}",
+                lang=lang,
+                embed_html=True,
             )
-            ai_res_show["sat_overlay_uri"] = sat_uri
-            ai_res_show["sat_overlay_bounds"] = sat_bnds
+        else:
+            _disp_dt_r = str(ai_res_show.get("latest_scene_date") or ai_res_show["date_str"])
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Zadnji posnetek" if lang == "sl" else "Latest Scene", _disp_dt_r)
+            m2.metric(t("col_tile"), str(ai_res_show.get("tile", "")))
+            m3.metric(t("ai_plan_crs"), ai_crs_show)
 
-        slippy_ai = build_satellite_slippy_map(
-            center_lat=float(ai_res_show["lat"]),
-            center_lon=float(ai_res_show["lon"]),
-            zoom=None,
-            basemap_mode=basemap_now,
-            overlay_layers=[
-                {
-                    "name": t("ai_layer_sat_rgb", date=str(ai_res_show["date_str"])),
-                    "image": sat_uri,
-                    "bounds": sat_bnds,
-                    "opacity": float(ai_op_r) / 100.0,
-                    "show": True,
-                    "zindex": 15,
-                }
-            ],
-            aoi_bbox_4326=ai_res_show["bbox_4326"],
-            aoi_outline_label=t("slippy_aoi_outline"),
-            lang=lang,
-        )
-        components.html(slippy_ai.get_root().render(), height=475, scrolling=False)
+            ai_op_r = st.slider(
+                t("opacity_layer_label"),
+                0,
+                100,
+                100,
+                5,
+                key=f"ai_chat_rgb_op_{result_id}",
+            )
+            sat_uri = ai_res_show.get("sat_overlay_uri")
+            sat_bnds = ai_res_show.get("sat_overlay_bounds")
+            if not (sat_uri and sat_bnds):
+                sat_uri, sat_bnds = raster_to_map_overlay_png(
+                    ai_res_show["scene_ds"],
+                    src_epsg=ai_crs_show,
+                    is_rgb=True,
+                    bands=ai_res_show.get("bands", ["B04", "B03", "B02"]),
+                )
+                ai_res_show["sat_overlay_uri"] = sat_uri
+                ai_res_show["sat_overlay_bounds"] = sat_bnds
 
-    elif ai_kind_show == "cloud_free_composite":
-        cm = ai_res_show.get("composite_meta") or {}
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Št. posnetkov" if lang == "sl" else "Scenes Used", f"{int(cm.get('scenes_used', 0))}")
-        m2.metric(t("m_valid_ha"), f"{float(cm.get('valid_area_ha', 0.0)):,.1f} ha")
-        m3.metric(
-            "Mediana opazovanj/px" if lang == "sl" else "Median Obs/px",
-            f"{float(cm.get('median_obs_per_px', 0.0)):.1f}",
-        )
-        m4.metric(t("ai_plan_crs"), ai_crs_show)
-
-        ai_op_c = st.slider(
-            t("opacity_layer_label"),
-            0,
-            100,
-            100,
-            5,
-            key=f"ai_chat_comp_op_{result_id}",
-        )
-        sat_uri = ai_res_show.get("sat_overlay_uri")
-        sat_bnds = ai_res_show.get("sat_overlay_bounds")
-        if sat_uri and sat_bnds:
             slippy_ai = build_satellite_slippy_map(
                 center_lat=float(ai_res_show["lat"]),
                 center_lon=float(ai_res_show["lon"]),
@@ -10550,10 +10828,10 @@ def _render_ai_chat_analysis_fragment(
                 basemap_mode=basemap_now,
                 overlay_layers=[
                     {
-                        "name": t("ai_layer_comp_rgb"),
+                        "name": t("ai_layer_sat_rgb", date=_disp_dt_r),
                         "image": sat_uri,
                         "bounds": sat_bnds,
-                        "opacity": float(ai_op_c) / 100.0,
+                        "opacity": float(ai_op_r) / 100.0,
                         "show": True,
                         "zindex": 15,
                     }
@@ -10563,6 +10841,65 @@ def _render_ai_chat_analysis_fragment(
                 lang=lang,
             )
             components.html(slippy_ai.get_root().render(), height=475, scrolling=False)
+
+    elif ai_kind_show == "cloud_free_composite":
+        _g_cmp_ai = ai_res_show.get("gee_tile_res")
+        if isinstance(_g_cmp_ai, dict) and _g_cmp_ai.get("tile_url"):
+            _render_gee_composite_result_view(
+                _g_cmp_ai,
+                center_lat=float(ai_res_show["lat"]),
+                center_lon=float(ai_res_show["lon"]),
+                aoi_polygon_4326=None,
+                key_prefix=f"ai_comp_{result_id}",
+                lang=lang,
+                embed_html=True,
+            )
+        else:
+            cm = ai_res_show.get("composite_meta") or {}
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Št. posnetkov" if lang == "sl" else "Scenes Used", f"{int(cm.get('scenes_used', 0))}")
+            m2.metric(t("m_valid_ha"), f"{float(cm.get('valid_area_ha', 0.0)):,.1f} ha")
+            m3.metric(
+                "Mediana opazovanj/px" if lang == "sl" else "Median Obs/px",
+                f"{float(cm.get('median_obs_per_px', 0.0)):.1f}",
+            )
+            m4.metric(t("ai_plan_crs"), ai_crs_show)
+
+            ai_op_c = st.slider(
+                t("opacity_layer_label"),
+                0,
+                100,
+                100,
+                5,
+                key=f"ai_chat_comp_op_{result_id}",
+            )
+            sat_uri = ai_res_show.get("sat_overlay_uri")
+            sat_bnds = ai_res_show.get("sat_overlay_bounds")
+            if sat_uri and sat_bnds:
+                slippy_ai = build_satellite_slippy_map(
+                    center_lat=float(ai_res_show["lat"]),
+                    center_lon=float(ai_res_show["lon"]),
+                    zoom=None,
+                    basemap_mode=basemap_now,
+                    overlay_layers=[
+                        {
+                            "name": t(
+                                "ai_layer_comp_rgb",
+                                d1=str(cm.get("date_start") or pl.get("start_date") or ""),
+                                d2=str(cm.get("date_end") or pl.get("end_date") or ""),
+                            ),
+                            "image": sat_uri,
+                            "bounds": sat_bnds,
+                            "opacity": float(ai_op_c) / 100.0,
+                            "show": True,
+                            "zindex": 15,
+                        }
+                    ],
+                    aoi_bbox_4326=ai_res_show["bbox_4326"],
+                    aoi_outline_label=t("slippy_aoi_outline"),
+                    lang=lang,
+                )
+                components.html(slippy_ai.get_root().render(), height=475, scrolling=False)
 
     elif ai_kind_show == "change_comparison":
         comp_r = ai_res_show.get("comparison_result") or {}
@@ -10895,6 +11232,14 @@ def _render_ai_chat_analysis_fragment(
         n_unav = int(er.get("n_unavailable", 0))
         acs_lbl = " · ".join(er.get("analysis_centers") or []) or "—"
         antex_lbl = ("✅ Vključen" if lang == "sl" else "✅ Included") if er.get("include_antex") else "—"
+        _has_eom_card = bool(er.get("include_eom") or ("EOM" in (er.get("product_types") or [])))
+        _eom_step_cur = int(er.get("eom_step_seconds") or 300)
+        _eom_step_txt = {
+            150: "150 s (2,5 min)" if lang == "sl" else "150 s (2.5 min)",
+            300: "300 s (5 min SP3)",
+            900: "900 s (15 min SP3)",
+            3600: "3600 s (1 h)",
+        }.get(_eom_step_cur, f"{_eom_step_cur} s")
         if n_unav == 0:
             av_badge = "🟢 Na voljo" if lang == "sl" else "🟢 Available"
         elif n_ok > 0 or n_unav < len(er.get("availability_rows") or []):
@@ -10903,6 +11248,19 @@ def _render_ai_chat_analysis_fragment(
             av_badge = "🔴 Še ni objavljeno" if lang == "sl" else "🔴 Not published"
 
         period_txt = s_d if s_d == e_d else f"{s_d} .. {e_d}"
+        _eom_kpi_html = (
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{t("gnss_ephem_eom_step_lbl")}</div>'
+            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(_eom_step_txt)}</div></div>'
+            if _has_eom_card
+            else f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">ANTEX (igs20.atx)</div>'
+            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(antex_lbl)}</div></div>'
+        )
+        _antex_extra_kpi = (
+            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">ANTEX (igs20.atx)</div>'
+            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(antex_lbl)}</div></div>'
+            if _has_eom_card
+            else ""
+        )
         st.markdown(
             f'<div class="dz-kpi-grid" style="margin:6px 0 10px 0;">'
             f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Obdobje" if lang == "sl" else "Period"}</div>'
@@ -10914,8 +11272,7 @@ def _render_ai_chat_analysis_fragment(
             f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(av_badge)}</div></div>'
             f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">{"Analizni centri" if lang == "sl" else "Analysis Centers"}</div>'
             f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(acs_lbl)}</div></div>'
-            f'<div class="dz-kpi-card"><div class="dz-kpi-lbl">ANTEX (igs20.atx)</div>'
-            f'<div class="dz-kpi-val" style="font-size:14px;">{html.escape(antex_lbl)}</div></div>'
+            f'{_eom_kpi_html}{_antex_extra_kpi}'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -10997,9 +11354,20 @@ def _render_ai_chat_analysis_fragment(
                     pw_ep["ws5_ephem_end_date"] = datetime.strptime(e_d, "%Y-%m-%d").date()
                 except Exception:
                     pass
-                pw_ep["ws5_ephem_prod_pills"] = list(er.get("product_types") or ["BRDC", "RAP"])
-                pw_ep["ws5_ephem_ac_pills"] = list(er.get("analysis_centers") or ["CODE", "ESOC"])
-                pw_ep["ws5_ephem_inc_antex"] = bool(er.get("include_antex", False))
+                st.session_state["ws5_ephem_preset_ver"] = int(st.session_state.get("ws5_ephem_preset_ver", 0)) + 1
+                st.session_state["ws5_ephem_def_daily"] = list(er.get("product_types") or ["BRDC", "RAP"])
+                st.session_state["ws5_ephem_def_acs"] = list(er.get("analysis_centers") or ["CODE", "ESOC"])
+                _def_stat: list[str] = []
+                if er.get("include_antex"):
+                    _def_stat.append("ANTEX")
+                if er.get("include_quasigeoid_slo"):
+                    _def_stat.append("SLO_VRP2016")
+                if er.get("include_gpt3"):
+                    _def_stat.append("GPT3")
+                if er.get("include_ngs_antcal"):
+                    _def_stat.append("NGS_ANTCAL")
+                st.session_state["ws5_ephem_def_static"] = _def_stat
+                pw_ep["ws5_ephem_eom_step_s"] = int(_eom_step_cur if _eom_step_cur in (150, 300, 900, 3600) else 300)
                 st.session_state["_pending_widget_state"] = pw_ep
                 st.session_state["pending_workspace"] = "ws_gnss"
                 st.rerun()
@@ -11713,24 +12081,38 @@ def _render_ai_chat_analysis_fragment(
                     st.rerun(scope="app")
     else:
         has_tif = bool(ai_res_show.get("tif_bytes"))
-        if has_tif:
+        has_gee_carto = bool(isinstance(ai_res_show.get("gee_tile_res"), dict) and ai_res_show["gee_tile_res"].get("tile_url"))
+        if has_tif or has_gee_carto:
             _crs_btn_lbl = format_crs_label(ai_crs_show, short=True)
             _send_carto_lbl = (
                 f"🗺️ Pošlji v Izdelavo karte ({_crs_btn_lbl})"
                 if lang == "sl"
                 else f"🗺️ Send to Map Composer ({_crs_btn_lbl})"
             )
-            ac1, ac2 = st.columns(2)
-            with ac1:
-                st.download_button(
-                    label=t("ai_btn_dl_tif"),
-                    data=ai_res_show["tif_bytes"],
-                    file_name=ai_res_show["tif_filename"],
-                    mime="image/tiff",
-                    width="stretch",
-                    key=f"ai_chat_dl_tif_{result_id}",
-                )
-            with ac2:
+            if has_tif:
+                ac1, ac2 = st.columns(2)
+                with ac1:
+                    st.download_button(
+                        label=t("ai_btn_dl_tif"),
+                        data=ai_res_show["tif_bytes"],
+                        file_name=ai_res_show["tif_filename"],
+                        mime="image/tiff",
+                        width="stretch",
+                        key=f"ai_chat_dl_tif_{result_id}",
+                    )
+                with ac2:
+                    if st.button(
+                        _send_carto_lbl,
+                        type="primary",
+                        width="stretch",
+                        key=f"ai_chat_send_carto_{result_id}",
+                    ):
+                        st.session_state["tab6_ai_result"] = ai_res_show
+                        st.session_state["tab4_pending_source_select"] = "tab6_ai"
+                        st.session_state["tab6_sent_to_carto"] = True
+                        st.session_state["pending_workspace"] = "ws_geo"
+                        st.rerun(scope="app")
+            else:
                 if st.button(
                     _send_carto_lbl,
                     type="primary",
@@ -16345,16 +16727,25 @@ def main() -> None:
                             if not merged_cfg.get("legend_title"):
                                 merged_cfg["legend_title"] = str(target_src.get("legend_title") or "")
 
+                            eff_map_bbox = list(target_src.get("aoi_bbox_4326") or active_bbox or [])
+                            eff_map_poly = (
+                                target_src["aoi_polygon_4326"]
+                                if "aoi_polygon_4326" in target_src
+                                else active_polygon
+                            )
+                            target_src = _materialize_carto_source(
+                                target_src,
+                                eff_bbox=eff_map_bbox,
+                                active_polygon=eff_map_poly,
+                                lang=lang,
+                            )
                             map_res = render_geodetic_map(
                                 target_src,
                                 layout_config=merged_cfg,
+                                custom_symbol_bytes=st.session_state.get("tab4_custom_symbol_bytes"),
                                 dpi=150,
-                                aoi_polygon_geojson=(
-                                    target_src["aoi_polygon_4326"]
-                                    if "aoi_polygon_4326" in target_src
-                                    else active_polygon
-                                ),
-                                aoi_bbox_4326=target_src.get("aoi_bbox_4326") or active_bbox,
+                                aoi_polygon_geojson=eff_map_poly,
+                                aoi_bbox_4326=eff_map_bbox or None,
                                 aoi_legend_label=t("slippy_aoi_outline"),
                                 lang=lang,
                             )
@@ -16409,7 +16800,23 @@ def main() -> None:
                                     "content": str(reply_res.get("text") or ""),
                                     "action": "generate_map",
                                     "plan": None,
+                                    "replay_spec": {
+                                        "version": 1,
+                                        "action": "generate_map",
+                                        "target_layer": t_layer_req,
+                                        "layer_source_id": str(target_src.get("id") or "tab6_ai"),
+                                        "crs": m_crs,
+                                        "stem": m_stem,
+                                        "layout_config": merged_cfg,
+                                        "user_prompt": str(incoming_prompt),
+                                    },
+                                    "result_meta": {
+                                        "is_visual_analysis": True,
+                                        "crs": m_crs,
+                                    },
                                     "result_id": res_key,
+                                    "used_model": reply_res.get("used_model") or reply_res.get("gemini_model"),
+                                    "api_tier": reply_res.get("api_tier") or "local",
                                     "fallback_note": fb_map_str,
                                 }
                             )
@@ -16457,6 +16864,21 @@ def main() -> None:
                                 model=effective_gemini_model,
                                 lang=lang,
                             )
+                        if (not is_ephem_exec) and (not is_gnss_exec):
+                            if (
+                                not parsed_plan.get("resolution_explicit")
+                                and parsed_plan.get("sensor") in (SENSOR_S2, SENSOR_LANDSAT, SENSOR_S1)
+                                and parsed_plan.get("task_type") != "terrain_dem"
+                            ):
+                                _sess_res = st.session_state.get("resolution_m") or st.session_state.get("selected_resolution")
+                                try:
+                                    _sess_res_i = int(_sess_res) if _sess_res is not None else None
+                                except (TypeError, ValueError):
+                                    _sess_res_i = None
+                                if _sess_res_i in (10, 20, 30, 60):
+                                    if parsed_plan.get("sensor") == SENSOR_LANDSAT and _sess_res_i < 30:
+                                        _sess_res_i = 30
+                                    parsed_plan["resolution_m"] = _sess_res_i
                         ai_out = execute_ai_plan(
                             parsed_plan,
                             target_epsg=None,
@@ -16524,6 +16946,7 @@ def main() -> None:
                             "place_name": str(ai_out.get("resolved_place") or parsed_plan.get("place_name") or ""),
                             "lat": round(float(ai_out["lat"]), 6),
                             "lon": round(float(ai_out["lon"]), 6),
+                            "coords_locked": bool(parsed_plan.get("coords_locked", False)),
                             "radius_m": int(parsed_plan.get("radius_m", 2500)),
                             "bbox_4326": list(ai_out.get("bbox_4326") or []),
                             "target_epsg": str(ai_out.get("crs") or ""),
@@ -16541,6 +16964,8 @@ def main() -> None:
                             "fusion_mode": str(parsed_plan.get("fusion_mode") or ""),
                             "resolution_m": int(parsed_plan.get("resolution_m", 10)),
                             "include_comparison": bool(parsed_plan.get("include_comparison", False)),
+                            "vis_mode": str(ai_out.get("vis_mode") or parsed_plan.get("vis_mode") or ""),
+                            "eom_step_seconds": int(parsed_plan.get("eom_step_seconds") or 300),
                             "engine": str(ai_out.get("engine") or "stac"),
                             "user_prompt": str(incoming_prompt),
                         }
@@ -16771,26 +17196,7 @@ def main() -> None:
                 scrollWheelZoom=True,
             )
             _GnssFullscreen(position="topleft").add_to(m_gnss)
-            folium.TileLayer(
-                tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                attr="Esri World Imagery",
-                name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
-                max_zoom=19,
-            ).add_to(m_gnss)
-            folium.TileLayer(
-                tiles="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
-                attr="OpenTopoMap",
-                name="Topografska (OpenTopoMap)" if lang == "sl" else "Topographic (OpenTopoMap)",
-                max_zoom=17,
-                show=False,
-            ).add_to(m_gnss)
-            folium.TileLayer(
-                tiles="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-                attr="OpenStreetMap",
-                name="OpenStreetMap",
-                max_zoom=19,
-                show=False,
-            ).add_to(m_gnss)
+            _add_standard_basemaps(m_gnss, active_key="satellite", lang=lang)
             folium.Marker(
                 location=[g_lat_cur, g_lon_cur],
                 tooltip=_pin_lbl,

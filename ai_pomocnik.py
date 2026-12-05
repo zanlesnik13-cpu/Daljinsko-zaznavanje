@@ -117,6 +117,8 @@ from stac_loader import (
 
 from gee_engine import (
     GEE_SUPPORTED_INDICES,
+    gee_build_composite_and_tiles,
+    gee_compute_spectral_index_map,
     gee_run_temporal_analysis,
     is_gee_iam_permission_error,
     is_gee_ready,
@@ -947,12 +949,12 @@ def detect_fusion_mode(
         r_sl = (
             "Za analizo območja kontinentalnega ali polarnega merila je bil izbran 8-dnevni mozaik **Terra MODIS (500 m–1 km)** "
             "v ustrezni polarni stereografski (**EPSG:3413 / EPSG:3031**) ali lokalni UTM projekciji, ki omogoča hiter, "
-            "brezoblačen pregled celotnega ledenega pokrova ali porečja znotraj 1 GB RAM-a brez popačenj UTM na visokih širinah."
+            "brezoblačen pregled celotnega ledenega pokrova ali porečja brez popačenj UTM na visokih širinah."
         )
         r_en = (
             "For continental or polar-scale analysis, **Terra MODIS 8-day composites (500 m–1 km)** were selected "
             "in Polar Stereographic (**EPSG:3413 / EPSG:3031**) or local UTM projection, enabling fast, cloud-minimized "
-            "coverage of entire ice sheets or river basins within 1 GB RAM without high-latitude UTM distortion."
+            "coverage of entire ice sheets or river basins without high-latitude UTM distortion."
         )
         return FUSION_SINGLE, [sensor], r_sl, r_en
 
@@ -1044,6 +1046,48 @@ def detect_fusion_mode(
     return FUSION_SINGLE, [sensor], "", ""
 
 
+def _extract_explicit_resolution_m(query: str) -> int | None:
+    """Extract an explicit spatial resolution (10, 20, 30, or 60 m) from a user prompt."""
+    norm = _normalize_ascii(str(query or ""))
+    if not norm:
+        return None
+    m_pref = re.search(
+        r"(?:locljivost\w*|resolut\w*|piksl\w*|pixel\w*|meril\w*|scale)\s*(?:je\s*|na\s*|of\s*|at\s*|:\s*|=\s*)?(10|20|30|60)\s*m\b",
+        norm,
+    )
+    if m_pref:
+        return int(m_pref.group(1))
+    m_suf = re.search(
+        r"\b(10|20|30|60)\s*m\s*(?:locljivost\w*|resolut\w*|piksl\w*|pixel\w*)",
+        norm,
+    )
+    if m_suf:
+        return int(m_suf.group(1))
+    exclude_toks = (
+        "radij",
+        "polmer",
+        "radius",
+        "visin",
+        "nadmorsk",
+        "ant",
+        "mask",
+        "cutoff",
+        "dem",
+        "glo-30",
+        "svf",
+        "km",
+        "okoli",
+        "globin",
+        "depth",
+    )
+    for m_any in re.finditer(r"\b(10|20|30|60)\s*m\b", norm):
+        ctx_before = norm[max(0, m_any.start() - 24) : m_any.start()]
+        if any(tok in ctx_before for tok in exclude_toks):
+            continue
+        return int(m_any.group(1))
+    return None
+
+
 def validate_and_normalize_plan(
     raw_plan: dict[str, Any],
     engine: str = "local",
@@ -1129,7 +1173,16 @@ def validate_and_normalize_plan(
         max_cont_r = 1_500_000 if gee_now else 1_200_000
         radius_m = int(np.clip(radius_m, 25_000, max_cont_r))
     else:
-        radius_m = int(np.clip(radius_m, 500, 12_000))
+        max_local_r = (
+            80_000
+            if (
+                gee_now
+                and sensor in (SENSOR_S2, SENSOR_LANDSAT, SENSOR_S1)
+                and task_type in ("scene_rgb", "cloud_free_composite", "spectral_index", "time_series", "time_series_and_comparison")
+            )
+            else 12_000
+        )
+        radius_m = int(np.clip(radius_m, 500, max_local_r))
 
     # Normalize temporal interval label
     interval = str(raw_plan.get("interval") or "Mesečno").strip()
@@ -1154,8 +1207,10 @@ def validate_and_normalize_plan(
             else (30 if sensor == SENSOR_LANDSAT else 10)
         )
     )
+    explicit_res = _extract_explicit_resolution_m(query or str(raw_plan.get("original_query") or ""))
+    resolution_explicit = bool(raw_plan.get("resolution_explicit", False)) or (explicit_res is not None)
     try:
-        res_m = int(raw_plan.get("resolution_m", default_res_for_sensor))
+        res_m = int(explicit_res if (explicit_res is not None and not is_modis_plan) else raw_plan.get("resolution_m", default_res_for_sensor))
     except Exception:
         res_m = default_res_for_sensor
     if is_modis_plan:
@@ -1166,6 +1221,8 @@ def validate_and_normalize_plan(
     if res_m not in VALID_RESOLUTIONS:
         res_m = min(VALID_RESOLUTIONS, key=lambda r: abs(r - res_m))
     if sensor == SENSOR_LANDSAT and res_m < 30:
+        res_m = 30
+    if task_type == "terrain_dem":
         res_m = 30
 
     expl_sl = str(raw_plan.get("explanation_sl") or "").strip()
@@ -1218,6 +1275,7 @@ def validate_and_normalize_plan(
         "event_date": event_d.isoformat(),
         "interval": interval,
         "resolution_m": res_m,
+        "resolution_explicit": resolution_explicit,
         "explanation_sl": expl_sl,
         "explanation_en": expl_en,
         "parser_engine": engine,
@@ -1326,7 +1384,7 @@ def parse_eo_request_gemini(
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
     parsed = json.loads(cleaned)
-    plan = validate_and_normalize_plan(parsed, engine="gemini")
+    plan = validate_and_normalize_plan(parsed, engine="gemini", query=query)
     plan["gemini_model"] = clean_model
     return plan
 
@@ -1978,11 +2036,23 @@ def build_technical_summary(
                 lines.append(str(result["gee_fallback_note"]))
     elif task == "spectral_index":
         st_d = result["stats"]
+        latest_d = str(result.get("latest_scene_date") or result.get("date_str") or "")
+        span_d = (
+            f"{result.get('earliest_scene_date', '')} – {latest_d}"
+            if result.get("earliest_scene_date") and result.get("earliest_scene_date") != latest_d
+            else latest_d
+        )
+        tile_s = str(result.get("tile", "") or "").strip()
+        mean_f = _sfloat(st_d.get("mean"), float("nan"))
+        med_f = _sfloat(st_d.get("median"), float("nan"))
+        min_f = _sfloat(st_d.get("min"), float("nan"))
+        max_f = _sfloat(st_d.get("max"), float("nan"))
+        ha_f = _sfloat(st_d.get("valid_area_ha"), 0.0)
         if lang == "sl":
-            lines.append(f"Datum posnetka: {result['date_str']} ({result.get('tile', '')})")
+            lines.append(f"Datum posnetka / zadnji posnetek: {span_d}" + (f" ({tile_s})" if tile_s else ""))
             lines.append(
-                f"Statistika {plan['index_name']}: povprečje={st_d['mean']:.3f}, mediana={st_d['median']:.3f}, "
-                f"min={st_d['min']:.3f}, max={st_d['max']:.3f}, veljavna površina={st_d['valid_area_ha']:,.2f} ha"
+                f"Statistika {plan['index_name']}: povprečje={mean_f:.3f}, mediana={med_f:.3f}, "
+                f"min={min_f:.3f}, max={max_f:.3f}, veljavna površina={ha_f:,.2f} ha"
             )
             if isinstance(result.get("snow_stats"), dict):
                 sn = result["snow_stats"]
@@ -1991,10 +2061,10 @@ def build_technical_summary(
                     f"snežna meja={sn.get('snowline_min_m', '—')} m n. m."
                 )
         else:
-            lines.append(f"Scene Date: {result['date_str']} ({result.get('tile', '')})")
+            lines.append(f"Scene Date / Latest Scene: {span_d}" + (f" ({tile_s})" if tile_s else ""))
             lines.append(
-                f"{plan['index_name']} Statistics: mean={st_d['mean']:.3f}, median={st_d['median']:.3f}, "
-                f"min={st_d['min']:.3f}, max={st_d['max']:.3f}, valid area={st_d['valid_area_ha']:,.2f} ha"
+                f"{plan['index_name']} Statistics: mean={mean_f:.3f}, median={med_f:.3f}, "
+                f"min={min_f:.3f}, max={max_f:.3f}, valid area={ha_f:,.2f} ha"
             )
             if isinstance(result.get("snow_stats"), dict):
                 sn = result["snow_stats"]
@@ -2004,11 +2074,18 @@ def build_technical_summary(
                 )
     elif task == "cloud_free_composite":
         cm = result.get("composite_meta") or {}
+        latest_c = str(result.get("latest_scene_date") or cm.get("latest_scene_date") or cm.get("date_end") or "")
         if lang == "sl":
-            lines.append(f"Brezoblačni mediani mozaik: {cm.get('date_start', '')} – {cm.get('date_end', '')} ({cm.get('scenes_used', 0)} posnetkov)")
+            lines.append(
+                f"Brezoblačni mediani mozaik: {cm.get('date_start', '')} – {cm.get('date_end', '')} "
+                f"({cm.get('scenes_used', 0)} posnetkov, zadnji posnetek: {latest_c})"
+            )
             lines.append(f"Veljavna površina: {cm.get('valid_area_ha', 0.0):,.2f} ha ({cm.get('valid_pct', 0.0):.1f} %), med. opazovanj/px: {cm.get('median_obs_per_px', 0.0):.1f}")
         else:
-            lines.append(f"Cloud-Free Median Composite: {cm.get('date_start', '')} – {cm.get('date_end', '')} ({cm.get('scenes_used', 0)} scenes)")
+            lines.append(
+                f"Cloud-Free Median Composite: {cm.get('date_start', '')} – {cm.get('date_end', '')} "
+                f"({cm.get('scenes_used', 0)} scenes, latest scene: {latest_c})"
+            )
             lines.append(f"Valid Area: {cm.get('valid_area_ha', 0.0):,.2f} ha ({cm.get('valid_pct', 0.0):.1f}%), median obs/px: {cm.get('median_obs_per_px', 0.0):.1f}")
     elif task == "change_comparison":
         comp = result.get("comparison_result") or {}
@@ -2106,9 +2183,12 @@ def build_technical_summary(
         e_d = er.get("end_date", "")
         prods_s = ", ".join(er.get("product_types") or [])
         acs_s = ", ".join(er.get("analysis_centers") or [])
+        has_eom_l = bool(er.get("include_eom") or ("EOM" in (er.get("product_types") or [])))
+        eom_step_val = int(er.get("eom_step_seconds") or 300)
         if lang == "sl":
             lines.append(f"Prenos / preverjanje GNSS efemerid: {s_d} .. {e_d} ({er.get('calendar_span', '')})")
-            lines.append(f"Zahtevani produkti: {prods_s} | Analizni centri: {acs_s} | ANTEX (igs20.atx): {'Da' if er.get('include_antex') else 'Ne'}")
+            eom_part = f" | Korak EOM (ITRF→ICRF): {eom_step_val} s" if has_eom_l else ""
+            lines.append(f"Zahtevani produkti: {prods_s} | Analizni centri: {acs_s} | ANTEX (igs20.atx): {'Da' if er.get('include_antex') else 'Ne'}{eom_part}")
             lines.append(
                 f"Zakasnitve objave: BRDC 2–4 h | Ultra-Rapid (ULT) 3–9 h | Rapid (RAP) 17–41 h | Final (FIN) 12–18 dni"
             )
@@ -2124,7 +2204,8 @@ def build_technical_summary(
             )
         else:
             lines.append(f"GNSS Ephemerides Check / Download: {s_d} .. {e_d} ({er.get('calendar_span', '')})")
-            lines.append(f"Products: {prods_s} | Analysis Centers: {acs_s} | ANTEX (igs20.atx): {'Yes' if er.get('include_antex') else 'No'}")
+            eom_part_e = f" | EOM Step (ITRF→ICRF): {eom_step_val} s" if has_eom_l else ""
+            lines.append(f"Products: {prods_s} | Analysis Centers: {acs_s} | ANTEX (igs20.atx): {'Yes' if er.get('include_antex') else 'No'}{eom_part_e}")
             lines.append(
                 "Publication Latencies: BRDC 2–4 h | Ultra-Rapid (ULT) 3–9 h | Rapid (RAP) 17–41 h | Final (FIN) 12–18 days"
             )
@@ -2139,10 +2220,17 @@ def build_technical_summary(
                 "Geodetic note: Broadcast (BRDC) orbits refer to the satellite Antenna Phase Center (APC), whereas precise (.SP3) orbits refer to the Center of Mass (CoM) — ANTEX (igs20.atx) is required when comparing them."
             )
     else:
+        latest_r = str(result.get("latest_scene_date") or result.get("date_str") or "")
+        span_r = (
+            f"{result.get('earliest_scene_date', '')} – {latest_r}"
+            if result.get("earliest_scene_date") and result.get("earliest_scene_date") != latest_r
+            else latest_r
+        )
+        tile_r = str(result.get("tile", "") or "").strip()
         if lang == "sl":
-            lines.append(f"Datum posnetka: {result.get('date_str', '')} ({result.get('tile', '')})")
+            lines.append(f"Datum posnetka / zadnji posnetek: {span_r}" + (f" ({tile_r})" if tile_r else ""))
         else:
-            lines.append(f"Scene Date: {result.get('date_str', '')} ({result.get('tile', '')})")
+            lines.append(f"Scene Date / Latest Scene: {span_r}" + (f" ({tile_r})" if tile_r else ""))
 
     if result.get("engine") == "gee":
         lines.append(
@@ -2259,7 +2347,9 @@ def build_analysis_context_dict(
         st_d = result["stats"]
         ctx.update(
             {
-                "date_str": str(result.get("date_str", "")),
+                "date_str": str(result.get("latest_scene_date") or result.get("date_str") or ""),
+                "latest_scene_date": str(result.get("latest_scene_date") or result.get("date_str") or ""),
+                "earliest_scene_date": str(result.get("earliest_scene_date") or ""),
                 "tile": str(result.get("tile", "")),
                 "stats": {
                     "min": round(_sfloat(st_d.get("min"), 0.0), 4),
@@ -2277,12 +2367,19 @@ def build_analysis_context_dict(
     elif kind == "scene_rgb":
         ctx.update(
             {
-                "date_str": str(result.get("date_str", "")),
+                "date_str": str(result.get("latest_scene_date") or result.get("date_str") or ""),
+                "latest_scene_date": str(result.get("latest_scene_date") or result.get("date_str") or ""),
+                "earliest_scene_date": str(result.get("earliest_scene_date") or ""),
                 "tile": str(result.get("tile", "")),
             }
         )
     elif kind == "cloud_free_composite":
-        ctx["composite_meta"] = dict(result.get("composite_meta") or {})
+        cm_ctx = dict(result.get("composite_meta") or {})
+        if result.get("latest_scene_date"):
+            cm_ctx.setdefault("latest_scene_date", str(result["latest_scene_date"]))
+        ctx["composite_meta"] = cm_ctx
+        ctx["latest_scene_date"] = str(result.get("latest_scene_date") or cm_ctx.get("latest_scene_date") or "")
+        ctx["earliest_scene_date"] = str(result.get("earliest_scene_date") or cm_ctx.get("date_start") or "")
     elif kind == "change_comparison":
         comp = result.get("comparison_result") or {}
         ctx.update(
@@ -2420,6 +2517,8 @@ def build_analysis_context_dict(
                     "product_types": list(er.get("product_types") or []),
                     "analysis_centers": list(er.get("analysis_centers") or []),
                     "include_antex": bool(er.get("include_antex", False)),
+                    "include_eom": bool(er.get("include_eom", False)),
+                    "eom_step_seconds": int(er.get("eom_step_seconds") or 300),
                     "check_only": bool(er.get("check_only", False)),
                     "n_ok": int(er.get("n_ok", 0)),
                     "n_total": int(er.get("n_total", 0)),
@@ -3342,6 +3441,113 @@ def execute_ai_plan(
         res_m = int(plan["resolution_m"])
         epsg_num = str(target_epsg).split(":")[-1]
 
+    aoi_area_km2 = (
+        abs(float(bbox_3794[2]) - float(bbox_3794[0]))
+        * abs(float(bbox_3794[3]) - float(bbox_3794[1]))
+        / 1e6
+    )
+    _q_norm_all = _normalize_ascii(
+        str(plan.get("user_query") or plan.get("user_prompt") or plan.get("explanation_sl") or "")
+    ).lower()
+    _user_asked_gee_any = any(
+        k in _q_norm_all for k in ("google earth engine", "earth engine", " gee", "gee ")
+    )
+    _wants_gee_single = bool(
+        is_gee_ready()
+        and (sensor in (SENSOR_S2, SENSOR_LANDSAT, SENSOR_S1))
+        and (
+            aoi_area_km2 > 250.0
+            or _user_asked_gee_any
+            or str(plan.get("engine") or "").strip().lower() == "gee"
+        )
+    )
+
+    def _resolve_gee_vis_mode() -> str:
+        req_v = str(plan.get("vis_mode") or "").strip().upper()
+        if sensor == SENSOR_S1:
+            if req_v in ("VV", "VH", "SAR_RGB"):
+                return req_v
+            if re.search(r"\bvh\b", _q_norm_all):
+                return "VH"
+            if re.search(r"\bvv\b", _q_norm_all) and "sar_rgb" not in _q_norm_all:
+                return "VV"
+            return "SAR_RGB"
+        if req_v in ("RGB", "NIR", "SWIR"):
+            return req_v
+        if "swir" in _q_norm_all:
+            return "SWIR"
+        if any(k in _q_norm_all for k in ("nir", "lazn", "false color", "false-color")):
+            return "NIR"
+        return "RGB"
+
+    def _run_gee_composite_tile_path(eff_kind: str) -> dict[str, Any] | None:
+        _vis_mode_eff = _resolve_gee_vis_mode()
+        _prog(
+            0.22,
+            f"🌍 Povezujem se z Google Earth Engine ({SENSOR_META.get(sensor, {}).get('short_name', sensor)} · {_vis_mode_eff})..."
+            if lang == "sl"
+            else f"🌍 Connecting to Google Earth Engine ({SENSOR_META.get(sensor, {}).get('short_name', sensor)} · {_vis_mode_eff})...",
+        )
+        try:
+            g_comp = gee_build_composite_and_tiles(
+                bbox_4326,
+                sensor=sensor,
+                start_date=plan["start_date"],
+                end_date=plan["end_date"],
+                max_cloud_pct=float(plan.get("max_cloud", 25.0)),
+                vis_mode=_vis_mode_eff,
+                progress_cb=lambda msg: _prog(0.55, str(msg)),
+            )
+        except Exception as _g_exc:
+            if is_gee_iam_permission_error(_g_exc) or aoi_area_km2 > 1500.0:
+                raise
+            base_out["gee_fallback_note"] = (
+                "ℹ️ Google Earth Engine je bil preobremenjen; analiza je bila samodejno izvedena prek Planetary Computer (STAC)."
+                if lang == "sl"
+                else "ℹ️ Google Earth Engine was overloaded; the analysis fell back automatically to Planetary Computer (STAC)."
+            )
+            return None
+
+        earliest_d = str(g_comp.get("earliest_scene_date") or g_comp.get("start_date") or plan["start_date"])
+        latest_d = str(g_comp.get("latest_scene_date") or g_comp.get("end_date") or plan["end_date"])
+        n_sc = int(g_comp.get("n_scenes") or 0)
+        sc_m = int(g_comp.get("scale_m") or res_m)
+        ar_km2 = float(g_comp.get("area_km2") or aoi_area_km2)
+        s_short = str(SENSOR_META.get(sensor, {}).get("short_name", sensor))
+        base_out.update(
+            {
+                "kind": eff_kind,
+                "engine": "gee",
+                "gee_tile_res": g_comp,
+                "vis_mode": _vis_mode_eff,
+                "date_str": latest_d,
+                "sat_date_str": latest_d,
+                "latest_scene_date": latest_d,
+                "earliest_scene_date": earliest_d,
+                "recent_scene_dates": list(g_comp.get("recent_scene_dates") or []),
+                "tile": f"GEE ({n_sc} posnetkov)" if lang == "sl" else f"GEE ({n_sc} scenes)",
+                "actual_sensors": [s_short],
+                "actual_start_date": earliest_d,
+                "actual_end_date": latest_d,
+                "actual_resolution_m": sc_m,
+                "actual_aoi_area_km2": ar_km2,
+                "composite_meta": {
+                    "scenes_used": n_sc,
+                    "date_start": earliest_d,
+                    "date_end": latest_d,
+                    "latest_scene_date": latest_d,
+                    "valid_area_ha": round(ar_km2 * 100.0, 2),
+                    "valid_pct": 100.0,
+                    "median_obs_per_px": float(n_sc),
+                },
+            }
+        )
+        reconcile_executed_metadata(base_out["plan"], base_out)
+        base_out["technical_summary"] = build_technical_summary(base_out["plan"], base_out, lang=lang)
+        base_out["analysis_context"] = build_analysis_context_dict(base_out["plan"], base_out)
+        _prog(1.0, "Zaključeno." if lang == "sl" else "Complete.")
+        return base_out
+
     base_out: dict[str, Any] = {
         "plan": {**plan, "lat": lat, "lon": lon, "target_epsg": target_epsg},
         "crs": target_epsg,
@@ -3737,6 +3943,10 @@ def execute_ai_plan(
 
     # --- D. Cloud-Free Temporal Median Composite ---
     if task == "cloud_free_composite":
+        if _wants_gee_single:
+            _gee_comp_out = _run_gee_composite_tile_path("cloud_free_composite")
+            if _gee_comp_out is not None:
+                return _gee_comp_out
         opt_sensor = SENSOR_LANDSAT if sensor == SENSOR_LANDSAT else SENSOR_S2
         _prog(0.20, "Iščem najčistejše posnetke za brezoblačni mozaik..." if lang == "sl" else "Searching clearest scenes for cloud-free composite...")
         items, df = search_scenes(
@@ -4322,6 +4532,82 @@ def execute_ai_plan(
             progress_cb=progress_cb,
         )
 
+    if task == "scene_rgb" and _wants_gee_single:
+        _gee_rgb_out = _run_gee_composite_tile_path("scene_rgb")
+        if _gee_rgb_out is not None:
+            return _gee_rgb_out
+
+    if (
+        task == "spectral_index"
+        and _wants_gee_single
+        and sensor != SENSOR_S1
+        and str(plan.get("index_name") or "").strip().upper() in GEE_SUPPORTED_INDICES
+    ):
+        _idx_u = str(plan["index_name"]).strip().upper()
+        _prog(
+            0.22,
+            f"🌍 Povezujem se z Google Earth Engine ({SENSOR_META.get(sensor, {}).get('short_name', sensor)} · {_idx_u})..."
+            if lang == "sl"
+            else f"🌍 Connecting to Google Earth Engine ({SENSOR_META.get(sensor, {}).get('short_name', sensor)} · {_idx_u})...",
+        )
+        _gee_idx_res: dict[str, Any] | None = None
+        try:
+            _gee_idx_res = gee_compute_spectral_index_map(
+                bbox_4326,
+                sensor=sensor,
+                index_name=_idx_u,
+                start_date=plan["start_date"],
+                end_date=plan["end_date"],
+                max_cloud_pct=float(plan.get("max_cloud", 25.0)),
+                progress_cb=lambda msg: _prog(0.55, str(msg)),
+            )
+        except Exception as _g_exc:
+            if is_gee_iam_permission_error(_g_exc) or aoi_area_km2 > 1500.0:
+                raise
+            base_out["gee_fallback_note"] = (
+                "ℹ️ Google Earth Engine je bil preobremenjen; analiza je bila samodejno izvedena prek Planetary Computer (STAC)."
+                if lang == "sl"
+                else "ℹ️ Google Earth Engine was overloaded; the analysis fell back automatically to Planetary Computer (STAC)."
+            )
+            _gee_idx_res = None
+
+        if isinstance(_gee_idx_res, dict) and _gee_idx_res.get("tile_url"):
+            _earliest_i = str(_gee_idx_res.get("earliest_scene_date") or _gee_idx_res.get("start_date") or plan["start_date"])
+            _latest_i = str(_gee_idx_res.get("latest_scene_date") or _gee_idx_res.get("end_date") or plan["end_date"])
+            _n_sc_i = int(_gee_idx_res.get("n_scenes") or 0)
+            _sc_m_i = int(_gee_idx_res.get("scale_m") or res_m)
+            _ar_km2_i = float(_gee_idx_res.get("area_km2") or aoi_area_km2)
+            _s_short_i = str(SENSOR_META.get(sensor, {}).get("short_name", sensor))
+            _st_raw = dict(_gee_idx_res.get("stats") or {})
+            _st_raw.setdefault("valid_area_ha", round(_ar_km2_i * 100.0, 2))
+            _st_raw.setdefault("valid_pct", 100.0)
+            base_out.update(
+                {
+                    "kind": "spectral_index",
+                    "engine": "gee",
+                    "gee_tile_res": _gee_idx_res,
+                    "stats": _st_raw,
+                    "class_breakdown": list(_gee_idx_res.get("class_breakdown") or []),
+                    "snow_stats": None,
+                    "date_str": _latest_i,
+                    "sat_date_str": _latest_i,
+                    "latest_scene_date": _latest_i,
+                    "earliest_scene_date": _earliest_i,
+                    "recent_scene_dates": list(_gee_idx_res.get("recent_scene_dates") or []),
+                    "tile": f"GEE ({_n_sc_i} posnetkov)" if lang == "sl" else f"GEE ({_n_sc_i} scenes)",
+                    "actual_sensors": [_s_short_i],
+                    "actual_start_date": _earliest_i,
+                    "actual_end_date": _latest_i,
+                    "actual_resolution_m": _sc_m_i,
+                    "actual_aoi_area_km2": _ar_km2_i,
+                }
+            )
+            reconcile_executed_metadata(base_out["plan"], base_out)
+            base_out["technical_summary"] = build_technical_summary(base_out["plan"], base_out, lang=lang)
+            base_out["analysis_context"] = build_analysis_context_dict(base_out["plan"], base_out)
+            _prog(1.0, "Zaključeno." if lang == "sl" else "Complete.")
+            return base_out
+
     _prog(0.22, "Iščem najčistejši satelitski posnetek..." if lang == "sl" else "Searching for the clearest satellite scene...")
     max_cc = 100.0 if sensor == SENSOR_S1 else 20.0
     items, df = search_scenes(
@@ -4531,6 +4817,7 @@ def execute_ai_plan(
                 "snow_stats": snow_stats,
                 "date_str": date_str,
                 "sat_date_str": date_str,
+                "latest_scene_date": date_str,
                 "tile": tile_str,
                 "sat_overlay_uri": sat_uri,
                 "sat_overlay_bounds": sat_bnds,
@@ -4578,6 +4865,7 @@ def execute_ai_plan(
             "bands": rgb_vars,
             "date_str": date_str,
             "sat_date_str": date_str,
+            "latest_scene_date": date_str,
             "tile": tile_str,
             "sat_overlay_uri": sat_uri,
             "sat_overlay_bounds": sat_bnds,
@@ -4992,6 +5280,13 @@ def parse_map_layout_overrides_local(message: str) -> tuple[dict[str, Any], str,
     elif any(k in norm for k in ("magistrsk", "elaborat", "thesis preset")):
         ov.update(LAYOUT_PRESETS["thesis"])
 
+    # Quick DTK preset cue
+    if any(k in norm for k in ("dtk", "drzavn", "topografsk", "topographic")):
+        ov["frame_style"] = "double_geodetic"
+        ov["north_style"] = "topographic_dtk"
+        ov["scale_style"] = "double_subdivided"
+        ov["font_family"] = "DejaVu Serif"
+
     # 1. Paper format
     if any(k in norm for k in ("pokonc", "portrait")):
         ov["paper_format"] = "A4_PORTRAIT"
@@ -5002,13 +5297,30 @@ def parse_map_layout_overrides_local(message: str) -> tuple[dict[str, Any], str,
     elif any(k in norm for k in ("lezec", "landscape")):
         ov["paper_format"] = "A4_LANDSCAPE"
 
-    # 2. Theme
+    # 2. Theme, Frame Style & Font Family
     if any(k in norm for k in ("temn", "dark theme", "dark_technical", "temno temo", "temna tema")):
         ov["theme"] = "dark_technical"
     elif any(k in norm for k in ("minimal", "brez okvirj", "frameless")):
         ov["theme"] = "minimal_white"
     elif any(k in norm for k in ("svetl", "klasic", "classic_light", "light theme")):
         ov["theme"] = "classic_light"
+
+    if any(k in norm for k in ("dvojni okvir", "dvojnim okvir", "double frame", "double_geodetic", "geodetski okvir")):
+        ov["frame_style"] = "double_geodetic"
+    elif any(k in norm for k in ("brez okvir", "no frame", "frameless")):
+        ov["frame_style"] = "none"
+    elif any(k in norm for k in ("enojni okvir", "simple frame", "simple_thin")):
+        ov["frame_style"] = "simple_thin"
+
+    if any(k in norm for k in ("serif", "times", "georgia", "klasicen tiskan")):
+        ov["font_family"] = "DejaVu Serif"
+    elif any(k in norm for k in ("dejavu sans", "sans serif", "geometrijsk")):
+        ov["font_family"] = "DejaVu Sans"
+    elif "plex" in norm:
+        ov["font_family"] = "IBM Plex Sans"
+
+    if any(k in norm for k in ("prosta postavitev", "prosto postavit", "free position", "use_free_positions")):
+        ov["use_free_positions"] = True
 
     # 3. Title, subtitle, author, note, footer
     if any(k in norm for k in ("brez naslov", "skrij naslov", "no title", "hide title")):
@@ -5058,7 +5370,7 @@ def parse_map_layout_overrides_local(message: str) -> tuple[dict[str, Any], str,
     elif any(k in norm for k in ("vklopi nogo", "prikazi nogo", "show footer")):
         ov["show_footer"] = True
 
-    # 4. North arrow
+    # 4. North arrow (all 6 vector styles)
     if any(k in norm for k in ("brez severnic", "skrij severnic", "no north", "hide north")):
         ov["show_north_arrow"] = False
     else:
@@ -5069,7 +5381,13 @@ def parse_map_layout_overrides_local(message: str) -> tuple[dict[str, Any], str,
             c_n = _detect_corner_in_span(span_n)
             if c_n:
                 ov["north_position"] = c_n
-            if any(w in span_n for w in ("zvezd", "star", "kompas")):
+            if any(w in span_n for w in ("dtk", "topograf")):
+                ov["north_style"] = "topographic_dtk"
+            elif any(w in span_n for w in ("roz", "rose")):
+                ov["north_style"] = "compass_rose"
+            elif any(w in span_n for w in ("krog", "circle")):
+                ov["north_style"] = "circle_arrow"
+            elif any(w in span_n for w in ("zvezd", "star", "kompas")):
                 ov["north_style"] = "geodetic_star"
             elif "minimal" in span_n:
                 ov["north_style"] = "minimal_arrow"
@@ -5080,7 +5398,7 @@ def parse_map_layout_overrides_local(message: str) -> tuple[dict[str, Any], str,
             elif any(w in span_n for w in ("majhn", "small")):
                 ov["north_size"] = "small"
 
-    # 5. Scale bar
+    # 5. Scale bar (all 4 vector styles)
     if any(k in norm for k in ("brez meril", "skrij meril", "no scale", "hide scale")):
         ov["show_scale_bar"] = False
     else:
@@ -5091,7 +5409,11 @@ def parse_map_layout_overrides_local(message: str) -> tuple[dict[str, Any], str,
             c_s = _detect_corner_in_span(span_s)
             if c_s:
                 ov["scale_position"] = c_s
-            if any(w in span_s for w in ("crt", "line")):
+            if any(w in span_s for w in ("dvojn", "double", "razdeljen", "subdivid")):
+                ov["scale_style"] = "double_subdivided"
+            elif any(w in span_s for w in ("topo", "odprt", "dtk")):
+                ov["scale_style"] = "topo_open"
+            elif any(w in span_s for w in ("crt", "line")):
                 ov["scale_style"] = "simple_line"
             elif any(w in span_s for w in ("izmenic", "alternat")):
                 ov["scale_style"] = "alternating_bar"
@@ -5841,6 +6163,8 @@ def extract_gnss_ephemeris_params(message: str) -> dict[str, Any]:
 
     eom_step_seconds = 300
     m_step = re.search(r"\b(150|300|900|3600)\s*(?:s|sec|sek|sekund|sekunde|sekundah)\b", norm)
+    if not m_step:
+        m_step = re.search(r"(?:eom\s+na|korak(?:om)?|step)\s*(150|300|900|3600)\b", norm)
     if m_step:
         eom_step_seconds = int(m_step.group(1))
     elif any(k in norm for k in ("2.5 min", "2,5 min", "2.5-min", "2,5-min")):
@@ -7253,10 +7577,12 @@ def build_replay_spec(
             "location_name": str(ai_out.get("resolved_place") or plan.get("place_name") or plan.get("location_name") or ""),
             "lat": round(float(resolved_lat), 6),
             "lon": round(float(resolved_lon), 6),
+            "coords_locked": True,
             "target_epsg": int(resolved_epsg),
             "survey_date": str(g_res.get("plan_date") or plan.get("survey_date") or plan.get("event_date") or ""),
             "start_hour": int(_sint(g_res.get("session_start_hour", plan.get("start_hour")), 7)),
             "end_hour": int(_sint(g_res.get("session_end_hour", plan.get("end_hour")), 18)),
+            "ant_height_m": float(_sfloat(g_res.get("ant_height_m", plan.get("ant_height_m")), 2.0)),
             "cutoff_deg": float(_sfloat(g_res.get("cutoff_deg", plan.get("cutoff_deg")), 15.0)),
             "constellations": list(g_res.get("constellations") or plan.get("constellations") or list(GNSS_CONSTELLATIONS)),
             "method_hint": str(plan.get("method_hint") or "auto"),
@@ -7265,7 +7591,7 @@ def build_replay_spec(
             "user_prompt": str(user_prompt or plan.get("user_query") or ""),
         }
 
-    return {
+    eo_spec: dict[str, Any] = {
         "version": 1,
         "action": str(plan.get("task_type") or ai_out.get("kind") or "spectral_index"),
         "location_name": str(ai_out.get("resolved_place") or plan.get("place_name") or plan.get("location_name") or ""),
@@ -7287,6 +7613,13 @@ def build_replay_spec(
         "engine": str(ai_out.get("engine") or plan.get("engine") or "stac"),
         "user_prompt": str(user_prompt or plan.get("user_query") or ""),
     }
+    _vis_m = str(ai_out.get("vis_mode") or plan.get("vis_mode") or "").strip().upper()
+    if _vis_m:
+        eo_spec["vis_mode"] = _vis_m
+    _latest_sc = str(ai_out.get("latest_scene_date") or plan.get("latest_scene_date") or "").strip()
+    if _latest_sc:
+        eo_spec["latest_scene_date"] = _latest_sc
+    return eo_spec
 
 
 def _extract_coords_from_text(text: str) -> tuple[float, float] | None:
@@ -7391,11 +7724,13 @@ def reconstruct_plan_without_llm(
             norm_plan["task_type"] = "gnss_plan"
             norm_plan["lat"] = lat_v
             norm_plan["lon"] = lon_v
+            norm_plan["coords_locked"] = bool(spec.get("coords_locked", True))
             norm_plan["place_name"] = str(spec.get("location_name") or norm_plan.get("place_name") or "")
             norm_plan["survey_date"] = s_date
             norm_plan["event_date"] = s_date
             norm_plan["start_hour"] = int(_sint(spec.get("start_hour"), 7))
             norm_plan["end_hour"] = int(_sint(spec.get("end_hour"), 18))
+            norm_plan["ant_height_m"] = float(_sfloat(spec.get("ant_height_m"), 2.0))
             norm_plan["cutoff_deg"] = float(_sfloat(spec.get("cutoff_deg"), 15.0))
             norm_plan["constellations"] = list(spec.get("constellations") or list(GNSS_CONSTELLATIONS))
             norm_plan["method_hint"] = str(spec.get("method_hint") or "auto")
@@ -7445,6 +7780,8 @@ def reconstruct_plan_without_llm(
             norm_plan["complementary_indices"] = list(spec["complementary_indices"])
         if spec.get("max_cloud") is not None:
             norm_plan["max_cloud"] = int(_sint(spec["max_cloud"], 25))
+        if spec.get("vis_mode"):
+            norm_plan["vis_mode"] = str(spec["vis_mode"]).strip().upper()
         norm_plan["engine"] = str(spec.get("engine") or "stac")
         norm_plan["sensors"] = sensors_list
         norm_plan["fusion_mode"] = str(spec.get("fusion_mode") or norm_plan.get("fusion_mode") or FUSION_SINGLE)

@@ -100,6 +100,8 @@ def sanitize_json_payload(obj: Any, *, depth: int = 0) -> Any:
                     "inline_data",
                     "raw_photo",
                     "photo_thumb",
+                    "rgba",
+                    "symbol_bytes",
                 )
             ):
                 continue
@@ -118,6 +120,7 @@ _REPLAY_PLAN_KEYS: tuple[str, ...] = (
     "place_name",
     "lat",
     "lon",
+    "coords_locked",
     "radius_m",
     "bbox_4326",
     "target_epsg",
@@ -128,13 +131,22 @@ _REPLAY_PLAN_KEYS: tuple[str, ...] = (
     "survey_date",
     "start_hour",
     "end_hour",
+    "ant_height_m",
     "cutoff_deg",
     "constellations",
     "method_hint",
     "photo_obstruction_summary",
     "product_types",
     "analysis_centers",
+    "include_clk",
+    "include_erp",
+    "include_bia",
+    "include_ionex",
+    "include_brdc_v2",
     "include_antex",
+    "include_quasigeoid_slo",
+    "include_gpt3",
+    "include_ngs_antcal",
     "include_eom",
     "eom_step_seconds",
     "decompress_gz",
@@ -154,6 +166,11 @@ _REPLAY_PLAN_KEYS: tuple[str, ...] = (
     "include_comparison",
     "disaster_type",
     "layer_type",
+    "vis_mode",
+    "latest_scene_date",
+    "earliest_scene_date",
+    "layout_config",
+    "target_layer",
     "engine",
     "user_prompt",
     "user_query",
@@ -242,7 +259,7 @@ def sanitize_chat_messages(messages: Any) -> list[dict[str, Any]]:
             if compact_meta:
                 entry["result_meta"] = compact_meta
         elif (
-            entry.get("action") in ("run_analysis", "gnss_planning", "gnss_ephemeris_download")
+            entry.get("action") in ("run_analysis", "gnss_planning", "gnss_ephemeris_download", "generate_map")
             or bool(entry.get("replay_spec"))
             or bool(compact_plan.get("task_type") or compact_plan.get("action"))
         ):

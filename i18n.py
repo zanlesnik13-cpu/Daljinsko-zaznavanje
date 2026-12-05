@@ -665,9 +665,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_map_pill_scale": "Merilo",
         "ai_map_pill_format": "Format",
         "ai_map_pill_theme": "Tema",
-        "ai_map_btn_pdf": "📄 Prenesi karto (300 DPI PDF)",
-        "ai_map_btn_png": "🖼️ Prenesi sliko (300 DPI PNG)",
-        "ai_map_btn_edit_ws4": "✏️ Dodatno uredi v Kartografiji",
+        "ai_map_btn_pdf": "📄 Prenesi PDF (vektorski tisk)",
+        "ai_map_btn_png": "🖼️ Prenesi PNG (300 DPI)",
+        "ai_map_btn_edit_ws4": "🗺️ Odpri v Kartografiji (urejevalnik postavitve)",
         "ai_map_no_layer_clarify": (
             "Z veseljem vam izdelam 300 DPI geodetsko karto, vendar v seji še ni naloženega nobenega satelitskega ali DEM sloja.\n\n"
             "Najprej mi povejte **lokacijo in analizo**, ki naj jo izvedem, npr.:\n"
@@ -1770,9 +1770,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_map_pill_scale": "Scale",
         "ai_map_pill_format": "Format",
         "ai_map_pill_theme": "Theme",
-        "ai_map_btn_pdf": "📄 Download Map (300 DPI PDF)",
-        "ai_map_btn_png": "🖼️ Download Image (300 DPI PNG)",
-        "ai_map_btn_edit_ws4": "✏️ Fine-Tune in Cartography",
+        "ai_map_btn_pdf": "📄 Download PDF (Vector Print)",
+        "ai_map_btn_png": "🖼️ Download PNG (300 DPI)",
+        "ai_map_btn_edit_ws4": "🗺️ Open in Cartography (Layout Editor)",
         "ai_map_no_layer_clarify": (
             "I'd be happy to generate a 300 DPI geodetic map, but there is no satellite or DEM raster loaded in this session yet.\n\n"
             "Please tell me which **location and analysis** to run first, for example:\n"
