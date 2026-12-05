@@ -1912,6 +1912,8 @@ def build_multidate_visual_frames(
     max_thumb_width: int = 640,
     overlay_max_width: int = 1200,
     default_fps: float = 1.5,
+    build_gifs: bool = True,
+    max_workers: int = 4,
     progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Load an evenly-spaced chronological stack of clear intermediate visual frames (RGB + multi-index).
@@ -1985,262 +1987,290 @@ def build_multidate_visual_frames(
     da_last: xr.DataArray | None = None
 
     total = len(sorted_groups)
-    for idx_i, (grp, d_lbl) in enumerate(zip(sorted_groups, sorted_dates)):
-        if progress_callback is not None:
-            progress_callback(idx_i + 1, total, d_lbl)
+    batch_size = max(1, min(int(max_workers or 4), 4))
+    completed_cnt = 0
 
-        cand_pool: list[StacItemOrGroup] = []
-        if candidates_by_date and str(d_lbl) in candidates_by_date:
-            cand_pool.extend(candidates_by_date[str(d_lbl)])
+    def _fetch_one_frame(item_idx: int, grp_i: StacItemOrGroup, d_lbl_i: str) -> tuple[int, str, Any, dict[str, Any] | None]:
+        cand_pool_i: list[StacItemOrGroup] = []
+        if candidates_by_date and str(d_lbl_i) in candidates_by_date:
+            cand_pool_i.extend(candidates_by_date[str(d_lbl_i)])
         if all_candidates:
-            cand_pool.extend(all_candidates)
-        if not cand_pool:
-            cand_pool = [grp]
-
+            cand_pool_i.extend(all_candidates)
+        if not cand_pool_i:
+            cand_pool_i = [grp_i]
         try:
-            ds_ep, fb_info = load_clear_scene_with_fallback(
-                target_date=str(d_lbl),
-                all_candidates=cand_pool,
+            ds_i, fb_i = load_clear_scene_with_fallback(
+                target_date=str(d_lbl_i),
+                all_candidates=cand_pool_i,
                 bbox_4326=bbox_4326,
                 target_epsg=target_epsg,
                 sensor=sensor,
                 resolution=float(resolution),
                 min_clear_pct=float(min_clear_pct),
                 bands=req_bands,
-                primary_group=grp,
+                primary_group=grp_i,
                 aoi_polygon_4326=aoi_polygon_4326,
                 auto_fallback=bool(auto_cloud_fallback and not is_sar),
             )
+            return item_idx, str(d_lbl_i), ds_i, fb_i
+        except Exception as exc:
+            logger.warning("Skipping visual frame %s: %s", d_lbl_i, exc)
+            return item_idx, str(d_lbl_i), None, None
+
+    pairs_all = list(enumerate(zip(sorted_groups, sorted_dates)))
+    for b_start in range(0, total, batch_size):
+        batch = pairs_all[b_start : b_start + batch_size]
+        fetched_batch: list[tuple[int, str, Any, dict[str, Any] | None]] = []
+        if len(batch) == 1 or batch_size == 1:
+            idx_i, (grp, d_lbl) = batch[0]
+            fetched_batch.append(_fetch_one_frame(idx_i, grp, d_lbl))
+            completed_cnt += 1
+            if progress_callback is not None:
+                progress_callback(min(completed_cnt, total), total, d_lbl)
+        else:
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                futs = {
+                    executor.submit(_fetch_one_frame, idx_i, grp, d_lbl): d_lbl
+                    for idx_i, (grp, d_lbl) in batch
+                }
+                for fut in as_completed(futs):
+                    res_tup = fut.result()
+                    fetched_batch.append(res_tup)
+                    completed_cnt += 1
+                    if progress_callback is not None:
+                        progress_callback(min(completed_cnt, total), total, res_tup[1])
+            fetched_batch.sort(key=lambda t: t[0])
+
+        for _idx_i, d_lbl, ds_ep, fb_info in fetched_batch:
+            if ds_ep is None or not isinstance(fb_info, dict):
+                continue
             act_date = str(fb_info.get("actual_date") or d_lbl)
             clear_pct = float(fb_info.get("actual_clear_pct", 100.0))
             rep_info = fb_info if fb_info.get("replaced") else None
-        except Exception as exc:
-            logger.warning("Skipping visual frame %s: %s", d_lbl, exc)
-            continue
 
-        if act_date in seen_actual_dates:
-            del ds_ep
-            gc.collect()
-            continue
-        seen_actual_dates.add(act_date)
+            if act_date in seen_actual_dates:
+                del ds_ep
+                gc.collect()
+                continue
+            seen_actual_dates.add(act_date)
 
-        if rep_info is not None:
-            replacements.append(rep_info)
+            if rep_info is not None:
+                replacements.append(rep_info)
 
-        plat_raw = str(ds_ep.attrs.get("platform") or fb_info.get("platform") or "")
-        plat_lbl = _format_platform_stamp(plat_raw, sensor)
-        res_int = int(round(float(resolution)))
-        plat_banner = f"{plat_lbl} ({res_int} m)"
-        y_coords = np.asarray(ds_ep.coords["y"].values, dtype=np.float64)
+            plat_raw = str(ds_ep.attrs.get("platform") or fb_info.get("platform") or "")
+            plat_lbl = _format_platform_stamp(plat_raw, sensor)
+            res_int = int(round(float(resolution)))
+            plat_banner = f"{plat_lbl} ({res_int} m)"
+            y_coords = np.asarray(ds_ep.coords["y"].values, dtype=np.float64)
 
-        # 1. True Color RGB overlay & date-stamped PNG (always for optical sensors)
-        rgb_uri: str | None = None
-        rgb_png: bytes | None = None
-        bounds_4326: list[list[float]] | None = None
+            # 1. True Color RGB overlay & date-stamped PNG (always for optical sensors)
+            rgb_uri: str | None = None
+            rgb_png: bytes | None = None
+            bounds_4326: list[list[float]] | None = None
 
-        if not is_sar and all(b in ds_ep.data_vars for b in ("B04", "B03", "B02")):
+            if not is_sar and all(b in ds_ep.data_vars for b in ("B04", "B03", "B02")):
+                try:
+                    rgb_uri, bounds_4326 = raster_to_map_overlay_png(
+                        ds_ep,
+                        src_epsg=target_epsg,
+                        is_rgb=True,
+                        bands=["B04", "B03", "B02"],
+                        max_width=overlay_max_width,
+                    )
+                    rgb_u8 = _stretch_rgb_for_pil(ds_ep, ["B04", "B03", "B02"], y_coords)
+                    pil_rgb = Image.fromarray(rgb_u8, mode="RGB")
+                    pil_rgb = _resize_pil_frame(pil_rgb, max_width=max_thumb_width, target_size=target_size)
+                    if target_size is None:
+                        target_size = pil_rgb.size
+                    pil_rgb_stamped = _stamp_banner_on_pil(pil_rgb, f"{act_date} | {plat_banner} | RGB")
+                    rgb_png = pil_to_png_bytes(pil_rgb_stamped)
+                    del rgb_u8, pil_rgb, pil_rgb_stamped
+                except Exception as exc:
+                    logger.warning("RGB frame render skipped for %s: %s", act_date, exc)
+
+            # Cloud-masked dataset for clean spectral indices (MODIS 8-day composites are pre-composited)
+            if not is_sar and sensor not in MODIS_SENSORS:
+                try:
+                    ds_masked, _ = apply_cloud_mask(ds_ep, mask_clouds=True, sensor=sensor)
+                except Exception:
+                    ds_masked = ds_ep
+            else:
+                ds_masked = ds_ep
+
+            # 2. Primary Spectral Index / SAR overlay, scalar mean, lightweight grid & date-stamped PNG
+            idx_uri: str | None = None
+            idx_png: bytes | None = None
+            idx_mean: float | None = None
+            index_grid_small: dict[str, Any] | None = None
+            ndwi_grid_small: dict[str, Any] | None = None
+            nir_grid_small: dict[str, Any] | None = None
             try:
-                rgb_uri, bounds_4326 = raster_to_map_overlay_png(
-                    ds_ep,
+                da_idx = _compute_layer(ds_masked, sensor=sensor, metric_name=idx_key)
+                vals_arr = np.asarray(da_idx.values, dtype=np.float32)
+                fin = vals_arr[np.isfinite(vals_arr)]
+                if fin.size > 0:
+                    idx_mean = round(float(np.mean(fin)), 4)
+
+                try:
+                    index_grid_small = _downsample_da_to_small_grid(da_idx, max_dim=280, fallback_crs=target_epsg)
+                    if idx_key == "NDSI" and not is_sar:
+                        if "B08" in ds_masked.data_vars:
+                            nir_grid_small = _downsample_da_to_small_grid(ds_masked["B08"], max_dim=280, fallback_crs=target_epsg)
+                        if all(b in ds_masked.data_vars for b in ("B03", "B08")):
+                            da_ndwi_tmp = _compute_layer(ds_masked, sensor=sensor, metric_name="NDWI")
+                            ndwi_grid_small = _downsample_da_to_small_grid(da_ndwi_tmp, max_dim=280, fallback_crs=target_epsg)
+                            del da_ndwi_tmp
+                except Exception:
+                    pass
+
+                vmin_v = float(idx_spec["vmin"])
+                vmax_v = float(idx_spec["vmax"])
+                cmap_n = str(idx_spec["cmap"])
+
+                idx_uri, idx_bnds = raster_to_map_overlay_png(
+                    da_idx,
                     src_epsg=target_epsg,
-                    is_rgb=True,
-                    bands=["B04", "B03", "B02"],
+                    is_rgb=False,
+                    cmap_name=cmap_n,
+                    vmin=vmin_v,
+                    vmax=vmax_v,
                     max_width=overlay_max_width,
                 )
-                rgb_u8 = _stretch_rgb_for_pil(ds_ep, ["B04", "B03", "B02"], y_coords)
-                pil_rgb = Image.fromarray(rgb_u8, mode="RGB")
-                pil_rgb = _resize_pil_frame(pil_rgb, max_width=max_thumb_width, target_size=target_size)
+                if bounds_4326 is None:
+                    bounds_4326 = idx_bnds
+
+                mean_tag = f" | {idx_key}={idx_mean:.2f}" if idx_mean is not None else f" | {idx_key}"
+                pil_idx = render_dataarray_to_pil(
+                    da_idx,
+                    cmap_name=cmap_n,
+                    vmin=vmin_v,
+                    vmax=vmax_v,
+                    stamp_text=f"{act_date} | {plat_banner}{mean_tag}",
+                    max_width=max_thumb_width,
+                    target_size=target_size,
+                )
                 if target_size is None:
-                    target_size = pil_rgb.size
-                pil_rgb_stamped = _stamp_banner_on_pil(pil_rgb, f"{act_date} | {plat_banner} | RGB")
-                rgb_png = pil_to_png_bytes(pil_rgb_stamped)
-                del rgb_u8, pil_rgb, pil_rgb_stamped
+                    target_size = pil_idx.size
+                idx_png = pil_to_png_bytes(pil_idx)
+                del pil_idx
+
+                if da_first is None:
+                    da_first = da_idx
+                da_last = da_idx
             except Exception as exc:
-                logger.warning("RGB frame render skipped for %s: %s", act_date, exc)
+                logger.warning("Index frame render skipped for %s: %s", act_date, exc)
 
-        # Cloud-masked dataset for clean spectral indices (MODIS 8-day composites are pre-composited)
-        if not is_sar and sensor not in MODIS_SENSORS:
-            try:
-                ds_masked, _ = apply_cloud_mask(ds_ep, mask_clouds=True, sensor=sensor)
-            except Exception:
-                ds_masked = ds_ep
-        else:
-            ds_masked = ds_ep
-
-        # 2. Primary Spectral Index / SAR overlay, scalar mean, lightweight grid & date-stamped PNG
-        idx_uri: str | None = None
-        idx_png: bytes | None = None
-        idx_mean: float | None = None
-        index_grid_small: dict[str, Any] | None = None
-        ndwi_grid_small: dict[str, Any] | None = None
-        nir_grid_small: dict[str, Any] | None = None
-        try:
-            da_idx = _compute_layer(ds_masked, sensor=sensor, metric_name=idx_key)
-            vals_arr = np.asarray(da_idx.values, dtype=np.float32)
-            fin = vals_arr[np.isfinite(vals_arr)]
-            if fin.size > 0:
-                idx_mean = round(float(np.mean(fin)), 4)
-
-            try:
-                index_grid_small = _downsample_da_to_small_grid(da_idx, max_dim=280, fallback_crs=target_epsg)
-                if idx_key == "NDSI" and not is_sar:
-                    if "B08" in ds_masked.data_vars:
-                        nir_grid_small = _downsample_da_to_small_grid(ds_masked["B08"], max_dim=280, fallback_crs=target_epsg)
-                    if all(b in ds_masked.data_vars for b in ("B03", "B08")):
-                        da_ndwi_tmp = _compute_layer(ds_masked, sensor=sensor, metric_name="NDWI")
-                        ndwi_grid_small = _downsample_da_to_small_grid(da_ndwi_tmp, max_dim=280, fallback_crs=target_epsg)
-                        del da_ndwi_tmp
-            except Exception:
-                pass
-
-            vmin_v = float(idx_spec["vmin"])
-            vmax_v = float(idx_spec["vmax"])
-            cmap_n = str(idx_spec["cmap"])
-
-            idx_uri, idx_bnds = raster_to_map_overlay_png(
-                da_idx,
-                src_epsg=target_epsg,
-                is_rgb=False,
-                cmap_name=cmap_n,
-                vmin=vmin_v,
-                vmax=vmax_v,
-                max_width=overlay_max_width,
-            )
-            if bounds_4326 is None:
-                bounds_4326 = idx_bnds
-
-            mean_tag = f" | {idx_key}={idx_mean:.2f}" if idx_mean is not None else f" | {idx_key}"
-            pil_idx = render_dataarray_to_pil(
-                da_idx,
-                cmap_name=cmap_n,
-                vmin=vmin_v,
-                vmax=vmax_v,
-                stamp_text=f"{act_date} | {plat_banner}{mean_tag}",
-                max_width=max_thumb_width,
-                target_size=target_size,
-            )
-            if target_size is None:
-                target_size = pil_idx.size
-            idx_png = pil_to_png_bytes(pil_idx)
-            del pil_idx
-
-            if da_first is None:
-                da_first = da_idx
-            da_last = da_idx
-        except Exception as exc:
-            logger.warning("Index frame render skipped for %s: %s", act_date, exc)
-
-        # 3. Complementary Spectral Indices / SWIR False Color from the SAME loaded scene!
-        extra_overlays: dict[str, str] = {}
-        extra_pngs: dict[str, bytes] = {}
-        extra_means: dict[str, float | None] = {}
-        for ex_code in clean_extras:
-            try:
-                if ex_code == "SWIR":
-                    if all(b in ds_ep.data_vars for b in ("B12", "B08", "B04")):
-                        sw_uri, sw_bnds = raster_to_map_overlay_png(
-                            ds_ep,
+            # 3. Complementary Spectral Indices / SWIR False Color from the SAME loaded scene!
+            extra_overlays: dict[str, str] = {}
+            extra_pngs: dict[str, bytes] = {}
+            extra_means: dict[str, float | None] = {}
+            for ex_code in clean_extras:
+                try:
+                    if ex_code == "SWIR":
+                        if all(b in ds_ep.data_vars for b in ("B12", "B08", "B04")):
+                            sw_uri, sw_bnds = raster_to_map_overlay_png(
+                                ds_ep,
+                                src_epsg=target_epsg,
+                                is_rgb=True,
+                                bands=["B12", "B08", "B04"],
+                                max_width=overlay_max_width,
+                            )
+                            if bounds_4326 is None:
+                                bounds_4326 = sw_bnds
+                            extra_overlays["SWIR"] = sw_uri
+                            sw_u8 = _stretch_rgb_for_pil(ds_ep, ["B12", "B08", "B04"], y_coords)
+                            pil_sw = _resize_pil_frame(
+                                Image.fromarray(sw_u8, mode="RGB"),
+                                max_width=max_thumb_width,
+                                target_size=target_size,
+                            )
+                            extra_pngs["SWIR"] = pil_to_png_bytes(
+                                _stamp_banner_on_pil(pil_sw, f"{act_date} | {plat_lbl} | SWIR")
+                            )
+                            extra_means["SWIR"] = None
+                            del sw_u8, pil_sw
+                    elif ex_code in SPECTRAL_INDICES:
+                        da_ex = _compute_layer(ds_masked, sensor=sensor, metric_name=ex_code)
+                        ex_vals = np.asarray(da_ex.values, dtype=np.float32)
+                        ex_fin = ex_vals[np.isfinite(ex_vals)]
+                        ex_mean = round(float(np.mean(ex_fin)), 4) if ex_fin.size > 0 else None
+                        ex_spec = SPECTRAL_INDICES[ex_code]
+                        ex_uri, ex_bnds = raster_to_map_overlay_png(
+                            da_ex,
                             src_epsg=target_epsg,
-                            is_rgb=True,
-                            bands=["B12", "B08", "B04"],
+                            is_rgb=False,
+                            cmap_name=str(ex_spec["cmap"]),
+                            vmin=float(ex_spec["vmin"]),
+                            vmax=float(ex_spec["vmax"]),
                             max_width=overlay_max_width,
                         )
                         if bounds_4326 is None:
-                            bounds_4326 = sw_bnds
-                        extra_overlays["SWIR"] = sw_uri
-                        sw_u8 = _stretch_rgb_for_pil(ds_ep, ["B12", "B08", "B04"], y_coords)
-                        pil_sw = _resize_pil_frame(
-                            Image.fromarray(sw_u8, mode="RGB"),
+                            bounds_4326 = ex_bnds
+                        extra_overlays[ex_code] = ex_uri
+                        extra_means[ex_code] = ex_mean
+                        ex_tag = f" | {ex_code}={ex_mean:.2f}" if ex_mean is not None else f" | {ex_code}"
+                        pil_ex = render_dataarray_to_pil(
+                            da_ex,
+                            cmap_name=str(ex_spec["cmap"]),
+                            vmin=float(ex_spec["vmin"]),
+                            vmax=float(ex_spec["vmax"]),
+                            stamp_text=f"{act_date} | {plat_lbl}{ex_tag}",
                             max_width=max_thumb_width,
                             target_size=target_size,
                         )
-                        extra_pngs["SWIR"] = pil_to_png_bytes(
-                            _stamp_banner_on_pil(pil_sw, f"{act_date} | {plat_lbl} | SWIR")
-                        )
-                        extra_means["SWIR"] = None
-                        del sw_u8, pil_sw
-                elif ex_code in SPECTRAL_INDICES:
-                    da_ex = _compute_layer(ds_masked, sensor=sensor, metric_name=ex_code)
-                    ex_vals = np.asarray(da_ex.values, dtype=np.float32)
-                    ex_fin = ex_vals[np.isfinite(ex_vals)]
-                    ex_mean = round(float(np.mean(ex_fin)), 4) if ex_fin.size > 0 else None
-                    ex_spec = SPECTRAL_INDICES[ex_code]
-                    ex_uri, ex_bnds = raster_to_map_overlay_png(
-                        da_ex,
-                        src_epsg=target_epsg,
-                        is_rgb=False,
-                        cmap_name=str(ex_spec["cmap"]),
-                        vmin=float(ex_spec["vmin"]),
-                        vmax=float(ex_spec["vmax"]),
-                        max_width=overlay_max_width,
-                    )
-                    if bounds_4326 is None:
-                        bounds_4326 = ex_bnds
-                    extra_overlays[ex_code] = ex_uri
-                    extra_means[ex_code] = ex_mean
-                    ex_tag = f" | {ex_code}={ex_mean:.2f}" if ex_mean is not None else f" | {ex_code}"
-                    pil_ex = render_dataarray_to_pil(
-                        da_ex,
-                        cmap_name=str(ex_spec["cmap"]),
-                        vmin=float(ex_spec["vmin"]),
-                        vmax=float(ex_spec["vmax"]),
-                        stamp_text=f"{act_date} | {plat_lbl}{ex_tag}",
-                        max_width=max_thumb_width,
-                        target_size=target_size,
-                    )
-                    extra_pngs[ex_code] = pil_to_png_bytes(pil_ex)
-                    del da_ex, pil_ex
-            except Exception as exc:
-                logger.warning("Complementary layer %s skipped for %s: %s", ex_code, act_date, exc)
+                        extra_pngs[ex_code] = pil_to_png_bytes(pil_ex)
+                        del da_ex, pil_ex
+                except Exception as exc:
+                    logger.warning("Complementary layer %s skipped for %s: %s", ex_code, act_date, exc)
 
-        sat_pct_fr = compute_optical_saturation_pct(ds_masked, sensor=sensor)
-        if ds_masked is not ds_ep:
-            del ds_masked
-        del ds_ep
-        gc.collect()
+            sat_pct_fr = compute_optical_saturation_pct(ds_masked, sensor=sensor)
+            if ds_masked is not ds_ep:
+                del ds_masked
+            del ds_ep
+            gc.collect()
 
-        if rgb_uri or idx_uri:
-            if sensor in MODIS_SENSORS:
-                sensor_fam = "MODIS (500 m–1 km)"
-            elif sensor == SENSOR_LANDSAT:
-                sensor_fam = "Landsat (30 m)"
-            elif sensor == SENSOR_S1:
-                sensor_fam = "Sentinel-1 SAR"
-            else:
-                sensor_fam = "Sentinel-2 (10–20 m)"
-            rel_ok_fr, q_note_fr = assess_scene_analysis_reliability(
-                act_date,
-                sensor_fam,
-                float(clear_pct),
-                saturated_pct=sat_pct_fr,
-            )
-            frames.append(
-                {
-                    "date": act_date,
-                    "requested_date": str(d_lbl),
-                    "sensor": sensor,
-                    "sensor_family": sensor_fam,
-                    "platform": plat_lbl,
-                    "resolution_m": res_int,
-                    "clear_pct": round(float(clear_pct), 1),
-                    "saturated_pct": sat_pct_fr,
-                    "analysis_reliable": rel_ok_fr,
-                    "quality_note": q_note_fr,
-                    "index_name": idx_key,
-                    "index_mean": idx_mean,
-                    "bounds_4326": bounds_4326,
-                    "rgb_overlay_uri": rgb_uri,
-                    "index_overlay_uri": idx_uri,
-                    "extra_overlays": extra_overlays,
-                    "extra_pngs": extra_pngs,
-                    "extra_means": extra_means,
-                    "rgb_png_bytes": rgb_png,
-                    "index_png_bytes": idx_png,
-                    "index_grid_small": index_grid_small,
-                    "ndwi_grid_small": ndwi_grid_small,
-                    "nir_grid_small": nir_grid_small,
-                }
-            )
+            if rgb_uri or idx_uri:
+                if sensor in MODIS_SENSORS:
+                    sensor_fam = "MODIS (500 m–1 km)"
+                elif sensor == SENSOR_LANDSAT:
+                    sensor_fam = "Landsat (30 m)"
+                elif sensor == SENSOR_S1:
+                    sensor_fam = "Sentinel-1 SAR"
+                else:
+                    sensor_fam = "Sentinel-2 (10–20 m)"
+                rel_ok_fr, q_note_fr = assess_scene_analysis_reliability(
+                    act_date,
+                    sensor_fam,
+                    float(clear_pct),
+                    saturated_pct=sat_pct_fr,
+                )
+                frames.append(
+                    {
+                        "date": act_date,
+                        "requested_date": str(d_lbl),
+                        "sensor": sensor,
+                        "sensor_family": sensor_fam,
+                        "platform": plat_lbl,
+                        "resolution_m": res_int,
+                        "clear_pct": round(float(clear_pct), 1),
+                        "saturated_pct": sat_pct_fr,
+                        "analysis_reliable": rel_ok_fr,
+                        "quality_note": q_note_fr,
+                        "index_name": idx_key,
+                        "index_mean": idx_mean,
+                        "bounds_4326": bounds_4326,
+                        "rgb_overlay_uri": rgb_uri,
+                        "index_overlay_uri": idx_uri,
+                        "extra_overlays": extra_overlays,
+                        "extra_pngs": extra_pngs,
+                        "extra_means": extra_means,
+                        "rgb_png_bytes": rgb_png,
+                        "index_png_bytes": idx_png,
+                        "index_grid_small": index_grid_small,
+                        "ndwi_grid_small": ndwi_grid_small,
+                        "nir_grid_small": nir_grid_small,
+                    }
+                )
 
     # Pixel-aligned Δ between earliest RADIOMETRICALLY RELIABLE (>=1990) and latest clear frames (water-aware for NDSI!)
     default_t1_idx = get_default_reliable_t1_index(frames)
@@ -2304,10 +2334,14 @@ def build_multidate_visual_frames(
             logger.warning("Diverging Δ change overlay skipped: %s", exc)
 
     # Pre-compile default RGB and Index Timelapse GIFs at default_fps
-    rgb_png_list = [f["rgb_png_bytes"] for f in frames if f.get("rgb_png_bytes")]
-    idx_png_list = [f["index_png_bytes"] for f in frames if f.get("index_png_bytes")]
-    gif_rgb = compile_timelapse_gif_fps(rgb_png_list, fps=default_fps) if len(rgb_png_list) >= 2 else None
-    gif_idx = compile_timelapse_gif_fps(idx_png_list, fps=default_fps) if len(idx_png_list) >= 2 else None
+    if build_gifs:
+        rgb_png_list = [f["rgb_png_bytes"] for f in frames if f.get("rgb_png_bytes")]
+        idx_png_list = [f["index_png_bytes"] for f in frames if f.get("index_png_bytes")]
+        gif_rgb = compile_timelapse_gif_fps(rgb_png_list, fps=default_fps) if len(rgb_png_list) >= 2 else None
+        gif_idx = compile_timelapse_gif_fps(idx_png_list, fps=default_fps) if len(idx_png_list) >= 2 else None
+    else:
+        gif_rgb = None
+        gif_idx = None
 
     gc.collect()
     return {

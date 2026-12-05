@@ -10337,16 +10337,29 @@ def render_interactive_timelapse_panel(
 
     gif_bytes_show = cache_store.get(cache_k)
     if gif_bytes_show is None:
-        gif_bytes_show, _ = rebuild_timelapse_gif_from_frames(
-            filtered_frames,
-            mode=tl_mode,
-            fps=sel_fps,
-            duration_ms=duration_ms_override,
-        )
-        if gif_bytes_show:
-            cache_store[cache_k] = gif_bytes_show
-            if len(cache_store) > 12:
-                cache_store.pop(next(iter(cache_store)), None)
+        if st.button(
+            "🎞️ Generiraj Timelapse GIF" if lang == "sl" else "🎞️ Generate Timelapse GIF",
+            type="primary",
+            width="stretch",
+            key=f"{key_prefix}_btn_gen_gif_{tl_mode}_{len(filtered_frames)}_{sel_fps}",
+        ):
+            with st.spinner("Sestavljam Timelapse GIF..." if lang == "sl" else "Building Timelapse GIF..."):
+                gif_bytes_show, _ = rebuild_timelapse_gif_from_frames(
+                    filtered_frames,
+                    mode=tl_mode,
+                    fps=sel_fps,
+                    duration_ms=duration_ms_override,
+                )
+                if gif_bytes_show:
+                    cache_store[cache_k] = gif_bytes_show
+                    if len(cache_store) > 12:
+                        cache_store.pop(next(iter(cache_store)), None)
+        else:
+            st.caption(
+                f"ℹ️ Pripravljenih je {len(filtered_frames)} časovnih presekov — kliknite zgornji gumb za takojšnjo izdelavo animiranega GIF-a (< 2 s)."
+                if lang == "sl"
+                else f"ℹ️ {len(filtered_frames)} chronological frames ready — click above to compile the animated GIF on demand (< 2 s)."
+            )
 
     if gif_bytes_show:
         gif_b64 = base64.b64encode(gif_bytes_show).decode("ascii")
@@ -16801,15 +16814,25 @@ def main() -> None:
             last_ctx = st.session_state.get("ai_last_analysis_context")
 
             with st.chat_message("assistant"):
-                ai_prog = st.progress(0.0)
-                ai_status = st.empty()
+                _ai_live_status = st.status(
+                    "Obdelujem zahtevo..." if lang == "sl" else "Processing request...",
+                    expanded=True,
+                )
+                ai_prog = _ai_live_status.progress(0.0)
+                ai_status = _ai_live_status.empty()
 
                 def _on_ai_prog(frac: float, msg_txt: str) -> None:
                     ai_prog.progress(min(max(float(frac), 0.0), 1.0))
                     ai_status.caption(msg_txt)
 
                 try:
-                    _on_ai_prog(0.05, t("ai_chat_thinking_route"))
+                    _st1_lbl = (
+                        "1/3 Načrtovanje analize"
+                        if lang == "sl"
+                        else "1/3 Planning analysis"
+                    )
+                    _ai_live_status.update(label=_st1_lbl, state="running", expanded=True)
+                    _on_ai_prog(0.05, f"{_st1_lbl} · {t('ai_chat_thinking_route')}")
                     route_res = route_user_message(
                         incoming_prompt,
                         chat_history=prior_history,
@@ -17009,6 +17032,20 @@ def main() -> None:
                                     if parsed_plan.get("sensor") == SENSOR_LANDSAT and _sess_res_i < 30:
                                         _sess_res_i = 30
                                     parsed_plan["resolution_m"] = _sess_res_i
+                        _st2_lbl = (
+                            "2/3 Prenos in obdelava satelitskih posnetkov (8–10 epoh)"
+                            if (lang == "sl" and not is_gnss_exec and not is_ephem_exec)
+                            else (
+                                "2/3 Downloading & processing satellite scenes (8–10 epochs)"
+                                if (not is_gnss_exec and not is_ephem_exec)
+                                else (
+                                    "2/3 Izračun GNSS analize"
+                                    if lang == "sl"
+                                    else "2/3 Computing GNSS analysis"
+                                )
+                            )
+                        )
+                        _ai_live_status.update(label=_st2_lbl, state="running", expanded=True)
                         ai_out = execute_ai_plan(
                             parsed_plan,
                             target_epsg=None,
@@ -17019,7 +17056,13 @@ def main() -> None:
                         new_ctx = ai_out.get("analysis_context") or build_analysis_context_dict(
                             parsed_plan, ai_out
                         )
-                        _on_ai_prog(0.90, t("ai_chat_thinking_reply"))
+                        _st3_lbl = (
+                            "3/3 Priprava geodetske interpretacije"
+                            if lang == "sl"
+                            else "3/3 Preparing geodetic interpretation"
+                        )
+                        _ai_live_status.update(label=_st3_lbl, state="running", expanded=True)
+                        _on_ai_prog(0.90, f"{_st3_lbl} · {t('ai_chat_thinking_reply')}")
                         reply_res = generate_conversational_reply(
                             incoming_prompt,
                             chat_history=prior_history,
@@ -17173,6 +17216,11 @@ def main() -> None:
                             }
                         )
 
+                    _ai_live_status.update(
+                        label="Analiza zaključena" if lang == "sl" else "Analysis complete",
+                        state="complete",
+                        expanded=False,
+                    )
                     ai_prog.empty()
                     ai_status.empty()
                     _snapshot_active_thread_to_store(_ws5_uname, sync_cloud=bool(_ws5_logged_in))
@@ -17181,6 +17229,11 @@ def main() -> None:
                     gc.collect()
                     st.rerun()
                 except Exception as exc:
+                    _ai_live_status.update(
+                        label="Napaka pri obdelavi" if lang == "sl" else "Processing error",
+                        state="error",
+                        expanded=False,
+                    )
                     ai_prog.empty()
                     ai_status.empty()
                     err_msg = t("ai_error", err=exc)

@@ -17,12 +17,15 @@ from __future__ import annotations
 import calendar
 import gc
 import json
+import logging
 import math
 import os
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Sequence
+
+logger = logging.getLogger(__name__)
 
 import numpy as np
 import pandas as pd
@@ -1368,7 +1371,8 @@ def parse_eo_request_gemini(
         "generationConfig": {
             "responseMimeType": "application/json",
             "temperature": 0.1,
-            "maxOutputTokens": 2048,
+            "maxOutputTokens": 4096,
+            "thinkingConfig": {"thinkingBudget": 512},
         },
     }
     resp = requests.post(
@@ -2748,6 +2752,45 @@ def _resolve_ai_target_season(plan: dict[str, Any]) -> str:
     return SEASON_SUMMER
 
 
+def _compute_ai_chat_resolution_m(
+    area_km2: float,
+    sensor: str,
+    requested_res: int | float = 10,
+    *,
+    explicit: bool = False,
+) -> int:
+    """Auto-scale raster pixel resolution for fast, razor-sharp AI chat time-series downloads.
+
+    - ``<= 50 km²``: 10–20 m (or 30 m Landsat)
+    - ``50–250 km²``: 30 m
+    - ``250–1500 km²`` (e.g. 655 km² Seoul): 60 m
+    - ``> 1500 km²``: 100 m (or native MODIS 500–1000 m)
+    """
+    if sensor in MODIS_SENSORS:
+        return max(int(requested_res or 500), 1000 if sensor == SENSOR_MODIS_LST else 500)
+    base_min = 30 if sensor == SENSOR_LANDSAT else 10
+    req_i = max(int(round(float(requested_res or base_min))), base_min)
+    if area_km2 > 1500.0:
+        auto_res = 100
+    elif area_km2 > 250.0:
+        auto_res = 60
+    elif area_km2 > 50.0:
+        auto_res = 30
+    else:
+        auto_res = max(base_min, 20 if (is_low_ram_cloud() and sensor != SENSOR_LANDSAT) else base_min)
+    if explicit:
+        # Respect explicit user resolution for small/medium AOIs, but still protect >250 km² from multi-minute STAC stalls
+        return max(req_i, auto_res) if area_km2 > 250.0 else req_i
+    return max(req_i, auto_res)
+
+
+def _wants_eager_timelapse_gif(plan: dict[str, Any]) -> bool:
+    """Return True only when the user explicitly requested a Timelapse or GIF animation."""
+    raw_q = str(plan.get("original_query") or plan.get("explanation_sl") or plan.get("explanation_en") or "")
+    norm_q = _normalize_ascii(raw_q)
+    return any(tok in norm_q for tok in ("timelapse", "time-lapse", "time lapse", "gif", "animacij", "animation"))
+
+
 def execute_temporal_fusion(
     plan: dict[str, Any],
     *,
@@ -2759,9 +2802,9 @@ def execute_temporal_fusion(
 ) -> dict[str, Any]:
     """Engine A — Unified Multi-Decade Temporal Fusion: Landsat C2 L2 (1984–2016) + Sentinel-2 L2A (2017–present).
 
-    Harmonizes historical 30 m Landsat and modern 10–20 m Sentinel-2 into ONE chronological DataFrame,
-    ONE RAM-safe visual frame stack (<= 10 frames on 1 GB cloud, <= 14 on High-RAM), ONE cross-resolution
-    pixel-aligned Δ change map (``t2_S2 - t1_Landsat``), and ONE multi-decade Timelapse GIF.
+    Harmonizes historical Landsat and modern Sentinel-2 into ONE chronological DataFrame,
+    ONE fast visual frame stack (<= 10 epochs total with 4-thread parallel STAC streaming),
+    ONE cross-resolution pixel-aligned Δ change map (``t2_S2 - t1_Landsat``), and on-demand Timelapse GIF.
     """
     def _prog(pct: float, msg: str) -> None:
         if progress_cb is not None:
@@ -2785,9 +2828,18 @@ def execute_temporal_fusion(
     extra_idx_list = [c for c in relevant_layers if c not in ("RGB", "SAR", layer_m)]
 
     low_ram = is_low_ram_cloud()
-    max_ls_frames = 5 if low_ram else 7
-    max_s2_frames = 5 if low_ram else 7
-    vis_res_s2 = max(int(plan.get("resolution_m", 10)), 20 if low_ram else 10)
+    area_est_km2 = ((2.0 * float(plan.get("radius_m", 4000))) ** 2) / 1e6
+    max_ls_epochs = 6
+    max_s2_epochs = 4
+    max_ls_frames = 5
+    max_s2_frames = 4
+    ls_res_m = _compute_ai_chat_resolution_m(
+        area_est_km2, SENSOR_LANDSAT, 30, explicit=bool(plan.get("resolution_explicit"))
+    )
+    vis_res_s2 = _compute_ai_chat_resolution_m(
+        area_est_km2, SENSOR_S2, int(plan.get("resolution_m", 10)), explicit=bool(plan.get("resolution_explicit"))
+    )
+    wants_gif = _wants_eager_timelapse_gif(plan)
 
     # 1. Search historical Landsat (start_date .. 2016-12-31)
     _prog(
@@ -2819,8 +2871,8 @@ def execute_temporal_fusion(
             interval_mode=interval_key,
             target_season=ai_target_season,
         )
-    if len(ls_items) > 12:
-        p_idx = np.linspace(0, len(ls_items) - 1, 12, dtype=int)
+    if len(ls_items) > max_ls_epochs:
+        p_idx = np.linspace(0, len(ls_items) - 1, max_ls_epochs, dtype=int)
         ls_items = [ls_items[i] for i in p_idx]
         ls_df_search = ls_df_search.iloc[p_idx].reset_index(drop=True)
 
@@ -2854,33 +2906,33 @@ def execute_temporal_fusion(
             interval_mode=interval_key,
             target_season=ai_target_season,
         )
-    if len(s2_items) > 12:
-        p_idx = np.linspace(0, len(s2_items) - 1, 12, dtype=int)
+    if len(s2_items) > max_s2_epochs:
+        p_idx = np.linspace(0, len(s2_items) - 1, max_s2_epochs, dtype=int)
         s2_items = [s2_items[i] for i in p_idx]
         s2_df_search = s2_df_search.iloc[p_idx].reset_index(drop=True)
 
-    # 3. Extract harmonized time series from both archives
+    # 3. Extract harmonized time series from both archives (4-thread parallel streaming)
     ts_parts: list[pd.DataFrame] = []
     if ls_items:
-        _prog(0.30, "Računam zgodovinsko časovno vrsto (Landsat 30 m)..." if lang == "sl" else "Extracting historical Landsat (30 m) time series...")
+        _prog(0.30, f"Računam zgodovinsko časovno vrsto (Landsat {ls_res_m} m, {len(ls_items)} epoh)..." if lang == "sl" else f"Extracting historical Landsat ({ls_res_m} m, {len(ls_items)} epochs)...")
         ts_ls = extract_time_series(
             items=ls_items,
             bbox_4326=bbox_4326,
             index_name=layer_m,
             target_epsg=target_epsg,
-            resolution=30,
+            resolution=ls_res_m,
             mask_clouds=True,
             sensor=SENSOR_LANDSAT,
             candidates_by_date=ls_df_search.attrs.get("candidates_by_bucket"),
         )
         if not ts_ls.empty:
             ts_ls = ts_ls.copy()
-            ts_ls["sensor_family"] = "Landsat (30 m)"
-            ts_ls["resolution_m"] = 30
+            ts_ls["sensor_family"] = f"Landsat ({ls_res_m} m)"
+            ts_ls["resolution_m"] = ls_res_m
             ts_parts.append(ts_ls)
 
     if s2_items:
-        _prog(0.46, "Računam sodobno časovno vrsto (Sentinel-2 10–20 m)..." if lang == "sl" else "Extracting modern Sentinel-2 (10–20 m) time series...")
+        _prog(0.46, f"Računam sodobno časovno vrsto (Sentinel-2 {vis_res_s2} m, {len(s2_items)} epoh)..." if lang == "sl" else f"Extracting modern Sentinel-2 ({vis_res_s2} m, {len(s2_items)} epochs)...")
         ts_s2 = extract_time_series(
             items=s2_items,
             bbox_4326=bbox_4326,
@@ -2893,7 +2945,7 @@ def execute_temporal_fusion(
         )
         if not ts_s2.empty:
             ts_s2 = ts_s2.copy()
-            ts_s2["sensor_family"] = "Sentinel-2 (10–20 m)"
+            ts_s2["sensor_family"] = f"Sentinel-2 ({vis_res_s2} m)"
             ts_s2["resolution_m"] = vis_res_s2
             ts_parts.append(ts_s2)
 
@@ -2909,7 +2961,7 @@ def execute_temporal_fusion(
     csv_bytes = ts_df.to_csv(index=False).encode("utf-8")
     csv_fname = f"AI_Fusion_Landsat_S2_{layer_m}_{plan['place_name']}_{start_s}_{end_s}.csv"
 
-    # 4. Build unified RAM-safe chronological visual frames (Landsat + Sentinel-2)
+    # 4. Build unified chronological visual frames (Landsat + Sentinel-2, 4-thread parallel, lazy GIF)
     frames: list[dict[str, Any]] = []
     da_first = None
     da_last = None
@@ -2923,7 +2975,7 @@ def execute_temporal_fusion(
             bbox_4326=bbox_4326,
             index_name=layer_m,
             target_epsg=target_epsg,
-            resolution=30,
+            resolution=ls_res_m,
             sensor=SENSOR_LANDSAT,
             extra_indices=extra_idx_list,
             max_frames=max_ls_frames,
@@ -2933,6 +2985,8 @@ def execute_temporal_fusion(
             max_thumb_width=560 if low_ram else 680,
             overlay_max_width=1000 if low_ram else 1300,
             default_fps=1.5,
+            build_gifs=wants_gif,
+            max_workers=4,
         )
         frames.extend(ls_bundle.get("frames") or [])
         if ls_bundle.get("da_first") is not None:
@@ -2960,6 +3014,8 @@ def execute_temporal_fusion(
             max_thumb_width=560 if low_ram else 680,
             overlay_max_width=1000 if low_ram else 1300,
             default_fps=1.5,
+            build_gifs=wants_gif,
+            max_workers=4,
         )
         frames.extend(s2_bundle.get("frames") or [])
         if da_first is None and s2_bundle.get("da_first") is not None:
@@ -3040,14 +3096,26 @@ def execute_temporal_fusion(
             tif_bytes = export_to_geotiff_bytes(diff_da, target_epsg=target_epsg)
             tif_fname = f"AI_Fusion_Delta_{layer_m}_{plan['place_name']}_{frames[default_t1_idx]['date']}_to_{frames[-1]['date']}_EPSG{epsg_num}.tif"
 
-    # 6. Unified Multi-Decade Timelapse GIFs
-    rgb_pngs = [f["rgb_png_bytes"] for f in frames if f.get("rgb_png_bytes")]
-    idx_pngs = [f["index_png_bytes"] for f in frames if f.get("index_png_bytes")]
-    gif_rgb = compile_timelapse_gif_fps(rgb_pngs, fps=1.5) if len(rgb_pngs) >= 2 else None
-    gif_idx = compile_timelapse_gif_fps(idx_pngs, fps=1.5) if len(idx_pngs) >= 2 else None
+    # 6. Unified Multi-Decade Timelapse GIFs (lazy on-demand unless user explicitly asked for Timelapse/GIF)
+    if wants_gif:
+        rgb_pngs = [f["rgb_png_bytes"] for f in frames if f.get("rgb_png_bytes")]
+        idx_pngs = [f["index_png_bytes"] for f in frames if f.get("index_png_bytes")]
+        gif_rgb = compile_timelapse_gif_fps(rgb_pngs, fps=1.5) if len(rgb_pngs) >= 2 else None
+        gif_idx = compile_timelapse_gif_fps(idx_pngs, fps=1.5) if len(idx_pngs) >= 2 else None
+    else:
+        gif_rgb = None
+        gif_idx = None
 
-    n_ls_obs = int((ts_df["sensor_family"] == "Landsat (30 m)").sum()) if "sensor_family" in ts_df.columns else 0
-    n_s2_obs = int((ts_df["sensor_family"] == "Sentinel-2 (10–20 m)").sum()) if "sensor_family" in ts_df.columns else 0
+    n_ls_obs = (
+        int(ts_df["sensor_family"].astype(str).str.startswith("Landsat").sum())
+        if "sensor_family" in ts_df.columns
+        else 0
+    )
+    n_s2_obs = (
+        int(ts_df["sensor_family"].astype(str).str.startswith("Sentinel-2").sum())
+        if "sensor_family" in ts_df.columns
+        else 0
+    )
     synergy_metrics = {
         "fusion_type": FUSION_TEMPORAL_LANDSAT_S2,
         "landsat_obs": n_ls_obs,
@@ -4279,9 +4347,10 @@ def execute_ai_plan(
                 if lang == "sl"
                 else "No scenes found for the requested time series period and location."
             )
-        # Cap to 24 dates for crisp responsiveness
-        if len(items) > 24:
-            pick_idx = np.linspace(0, len(items) - 1, 24, dtype=int)
+        # Smart AI-chat epoch cap (<= 10 evenly-spaced clearest epochs for ~25-45s end-to-end speed)
+        max_ts_epochs = 10
+        if len(items) > max_ts_epochs:
+            pick_idx = np.linspace(0, len(items) - 1, max_ts_epochs, dtype=int)
             items = [items[i] for i in pick_idx]
             df = df.iloc[pick_idx].reset_index(drop=True)
 
@@ -4295,7 +4364,10 @@ def execute_ai_plan(
         def _ts_cb(cur: int, total: int, d_str: str) -> None:
             _prog(0.18 + ts_prog_span * (cur / max(total, 1)), f"{d_str} ({cur}/{total})")
 
-        eff_ts_res = max(res_m, 30 if sensor == SENSOR_LANDSAT else 10)
+        area_est_km2 = ((2.0 * float(plan["radius_m"])) ** 2) / 1e6
+        eff_ts_res = _compute_ai_chat_resolution_m(
+            area_est_km2, sensor, res_m, explicit=bool(plan.get("resolution_explicit"))
+        )
         ts_df = extract_time_series(
             items=items,
             bbox_4326=bbox_4326,
@@ -4317,7 +4389,7 @@ def execute_ai_plan(
         csv_bytes = ts_df.to_csv(index=False).encode("utf-8")
         csv_fname = f"AI_TimeSeries_{plan['index_name']}_{plan['place_name']}_{plan['start_date']}_{plan['end_date']}.csv"
 
-        # Step B: Build RAM-safe chronological multi-date frame stack (RGB + Index) & Timelapse GIFs!
+        # Step B: Build chronological multi-date frame stack (RGB + Index, 4-thread parallel, lazy GIF)
         frames: list[dict[str, Any]] = []
         gif_rgb_bytes: bytes | None = None
         gif_idx_bytes: bytes | None = None
@@ -4340,6 +4412,7 @@ def execute_ai_plan(
         layer_m = str(plan["index_name"])
         relevant_layers = get_relevant_indices(layer_m, task)
         extra_idx_list = [l for l in relevant_layers if l not in ("RGB", "SAR", layer_m)]
+        wants_gif = _wants_eager_timelapse_gif(plan)
 
         if want_visuals and len(ts_df) >= 2:
             raw_by_date = df.attrs.get("raw_items_by_date") or {}
@@ -4364,10 +4437,9 @@ def execute_ai_plan(
 
             all_cands = list(raw_by_date.values()) if isinstance(raw_by_date, dict) and raw_by_date else list(items)
             low_ram = is_low_ram_cloud()
-            max_vis_frames = 9 if low_ram else 14
-            area_est_km2 = ((2.0 * float(plan["radius_m"])) ** 2) / 1e6
-            safe_res, _ = get_safe_processing_resolution(res_m, area_est_km2, sensor=sensor)
-            vis_res_m = float(max(safe_res, 20 if low_ram else res_m, 30 if sensor == SENSOR_LANDSAT else 10))
+            max_vis_frames = 8 if low_ram else 10
+            safe_res, _ = get_safe_processing_resolution(eff_ts_res, area_est_km2, sensor=sensor)
+            vis_res_m = float(max(safe_res, eff_ts_res))
 
             def _vis_cb(cur: int, total: int, d_str: str) -> None:
                 _prog(
@@ -4394,6 +4466,8 @@ def execute_ai_plan(
                 max_thumb_width=640 if low_ram else 760,
                 overlay_max_width=1000 if low_ram else 1500,
                 default_fps=1.5,
+                build_gifs=wants_gif,
+                max_workers=4,
                 progress_callback=_vis_cb,
             )
             frames = list(mf_out.get("frames") or [])
@@ -4416,6 +4490,8 @@ def execute_ai_plan(
                     max_thumb_width=640 if low_ram else 760,
                     overlay_max_width=1000 if low_ram else 1500,
                     default_fps=1.5,
+                    build_gifs=wants_gif,
+                    max_workers=4,
                 )
                 frames = list(mf_out.get("frames") or [])
 
@@ -4922,49 +4998,78 @@ def _call_gemini_with_failover(
 
     last_err_summary = "unknown error"
     switched_to_paid_from_free = False
+    free_quota_exhausted = False
+
+    def _strip_thinking_cfg(raw_p: dict[str, Any]) -> dict[str, Any]:
+        p_copy = dict(raw_p)
+        gc_raw = p_copy.get("generationConfig")
+        if isinstance(gc_raw, dict) and "thinkingConfig" in gc_raw:
+            gc_new = {k: v for k, v in gc_raw.items() if k != "thinkingConfig"}
+            p_copy["generationConfig"] = gc_new
+        return p_copy
 
     for m_idx, cand_model in enumerate(model_chain):
         for k_idx, (tier_name, cur_key) in enumerate(key_tiers):
+            if tier_name == "free" and free_quota_exhausted and paid_k:
+                continue
             actual_model = (
                 resolve_available_model_id(cur_key, cand_model)
                 if (resolve_live_ids and request_fn is None)
                 else cand_model
             )
-            try:
-                resp = post_fn(
-                    build_gemini_endpoint(actual_model),
-                    params={"key": cur_key},
-                    json=payload,
-                    timeout=timeout,
-                )
-                resp.raise_for_status()
-                body = resp.json()
-                text = _extract_gemini_text(body)
-                if not text:
-                    raise ValueError("Empty text response from Gemini candidate.")
+            cur_payload = payload
+            for _attempt in range(2):
+                try:
+                    resp = post_fn(
+                        build_gemini_endpoint(actual_model),
+                        params={"key": cur_key},
+                        json=cur_payload,
+                        timeout=timeout,
+                    )
+                    resp.raise_for_status()
+                    body = resp.json()
+                    text = _extract_gemini_text(body)
+                    if not text:
+                        raise ValueError("Empty text response from Gemini candidate.")
+                    finish_reason = ""
+                    cands = body.get("candidates") if isinstance(body, dict) else None
+                    if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+                        finish_reason = str(cands[0].get("finishReason") or "").strip().upper()
 
-                notes_sl: list[str] = []
-                notes_en: list[str] = []
-                if tier_name == "paid" and switched_to_paid_from_free:
-                    notes_sl.append("Free API zaseden/kvota → uporabljen Paid API")
-                    notes_en.append("Free API busy/quota → switched to Paid API")
-                if m_idx > 0:
-                    notes_sl.append(f"Model `{req_model}` ni bil dosegljiv → preklop na `{actual_model}`")
-                    notes_en.append(f"Model `{req_model}` unavailable → switched to `{actual_model}`")
+                    notes_sl: list[str] = []
+                    notes_en: list[str] = []
+                    if tier_name == "paid" and switched_to_paid_from_free:
+                        notes_sl.append("Free API zaseden/kvota → uporabljen Paid API")
+                        notes_en.append("Free API busy/quota → switched to Paid API")
+                    if m_idx > 0:
+                        notes_sl.append(f"Model `{req_model}` ni bil dosegljiv → preklop na `{actual_model}`")
+                        notes_en.append(f"Model `{req_model}` unavailable → switched to `{actual_model}`")
 
-                return {
-                    "text": text,
-                    "used_model": actual_model,
-                    "api_tier": tier_name,
-                    "failover_note_sl": " · ".join(notes_sl),
-                    "failover_note_en": " · ".join(notes_en),
-                }
-            except Exception as exc:
-                status_c = getattr(getattr(exc, "response", None), "status_code", None)
-                last_err_summary = f"HTTP {status_c}" if status_c else type(exc).__name__
-                if tier_name == "free" and paid_k:
-                    switched_to_paid_from_free = True
-                continue
+                    return {
+                        "text": text,
+                        "used_model": actual_model,
+                        "api_tier": tier_name,
+                        "finish_reason": finish_reason,
+                        "failover_note_sl": " · ".join(notes_sl),
+                        "failover_note_en": " · ".join(notes_en),
+                    }
+                except Exception as exc:
+                    status_c = getattr(getattr(exc, "response", None), "status_code", None)
+                    # If model rejects thinkingConfig with HTTP 400, immediately retry once without thinkingConfig
+                    if (
+                        _attempt == 0
+                        and status_c == 400
+                        and isinstance(cur_payload.get("generationConfig"), dict)
+                        and "thinkingConfig" in cur_payload["generationConfig"]
+                    ):
+                        cur_payload = _strip_thinking_cfg(cur_payload)
+                        continue
+                    last_err_summary = f"HTTP {status_c}" if status_c else type(exc).__name__
+                    if tier_name == "free" and paid_k:
+                        switched_to_paid_from_free = True
+                        if status_c == 429:
+                            free_quota_exhausted = True
+                    break
 
     raise RuntimeError(f"All Gemini models/keys failed for {req_model} ({last_err_summary}).")
 
@@ -6580,7 +6685,8 @@ def route_user_message(
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "temperature": 0.1,
-                "maxOutputTokens": 2048,
+                "maxOutputTokens": 4096,
+                "thinkingConfig": {"thinkingBudget": 512},
             },
         }
         try:
@@ -7438,7 +7544,8 @@ def generate_conversational_reply(
             "contents": contents,
             "generationConfig": {
                 "temperature": 0.4,
-                "maxOutputTokens": 6144,
+                "maxOutputTokens": 12288,
+                "thinkingConfig": {"thinkingBudget": 1024},
             },
         }
         try:
@@ -7446,9 +7553,45 @@ def generate_conversational_reply(
                 payload,
                 free_api_key=resolved_key,
                 model=model,
-                timeout=35,
+                timeout=45,
             )
             reply_text = str(g_res.get("text") or "")
+            if reply_text and str(g_res.get("finish_reason") or "").upper() == "MAX_TOKENS":
+                logger.warning(
+                    "Gemini reply hit MAX_TOKENS on model=%s; requesting seamless continuation.",
+                    g_res.get("used_model") or model,
+                )
+                cont_prompt = (
+                    "Nadaljuj točno tam, kjer se je besedilo prekinilo, brez ponavljanja že napisanega, in zaključi vse preostale sekcije."
+                    if lang == "sl"
+                    else "Continue seamlessly from the exact point where your previous response stopped, without repeating prior text, and complete all remaining sections."
+                )
+                cont_payload = {
+                    "systemInstruction": {"parts": [{"text": full_sys}]},
+                    "contents": [
+                        *contents,
+                        {"role": "model", "parts": [{"text": reply_text}]},
+                        {"role": "user", "parts": [{"text": cont_prompt}]},
+                    ],
+                    "generationConfig": {
+                        "temperature": 0.35,
+                        "maxOutputTokens": 4096,
+                        "thinkingConfig": {"thinkingBudget": 256},
+                    },
+                }
+                try:
+                    cont_res = _call_gemini_with_failover(
+                        cont_payload,
+                        free_api_key=resolved_key,
+                        model=str(g_res.get("used_model") or model),
+                        timeout=30,
+                    )
+                    cont_txt = str(cont_res.get("text") or "").strip()
+                    if cont_txt:
+                        sep = "" if (reply_text.endswith(("\n", " ")) or cont_txt.startswith((",", ".", ":", ";", ")", "]"))) else " "
+                        reply_text = f"{reply_text}{sep}{cont_txt}"
+                except Exception as cont_exc:
+                    logger.warning("Gemini MAX_TOKENS continuation skipped: %s", cont_exc)
             if reply_text:
                 return {
                     "text": reply_text,
@@ -7456,6 +7599,7 @@ def generate_conversational_reply(
                     "gemini_model": str(g_res.get("used_model") or model),
                     "used_model": str(g_res.get("used_model") or model),
                     "api_tier": str(g_res.get("api_tier") or "free"),
+                    "finish_reason": str(g_res.get("finish_reason") or ""),
                     "fallback_note_sl": str(g_res.get("failover_note_sl") or ""),
                     "fallback_note_en": str(g_res.get("failover_note_en") or ""),
                 }
