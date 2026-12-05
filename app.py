@@ -7470,43 +7470,288 @@ def _build_gnss_open_sky_folium_map(
             dash_array="6 4",
         ).add_to(m_sky)
 
-    # Live satellite azimuth/elevation projection markers for selected epoch
+    # Pure client-side 24h satellite projection animation (Play/Pause + time scrubber, ZERO Streamlit reruns)
     all_ep_sats = gnss_res.get("epoch_sat_states") or []
+    tl_df_map = gnss_res.get("timeline_df")
+    if isinstance(tl_df_map, pd.DataFrame) and "time_str" in tl_df_map.columns and not tl_df_map.empty:
+        t_labels_map = [str(x) for x in tl_df_map["time_str"].tolist()]
+    else:
+        t_labels_map = [f"{(i * 15) // 60:02d}:{(i * 15) % 60:02d}" for i in range(len(all_ep_sats))]
+    tz_lbl_map = str(gnss_res.get("tz_name") or "UTC")
+    tz_short_map = "CET/CEST" if "Ljubljana" in tz_lbl_map else tz_lbl_map
     ep_idx_safe = max(0, min(int(chosen_ep_idx), max(0, len(all_ep_sats) - 1)))
-    ep_sats = all_ep_sats[ep_idx_safe] if all_ep_sats else []
+
     m_per_deg_lat = 111_320.0
     m_per_deg_lon = max(10_000.0, 111_320.0 * float(np.cos(np.radians(sta_lat))))
-    for sat in ep_sats:
-        az_r = float(np.radians(sat["az_deg"]))
-        el_d = float(sat["el_deg"])
-        proj_r_m = ((90.0 - el_d) / 90.0) * 280.0
-        s_lat = sta_lat + (proj_r_m * float(np.cos(az_r))) / m_per_deg_lat
-        s_lon = sta_lon + (proj_r_m * float(np.sin(az_r))) / m_per_deg_lon
-        vis_ok = bool(sat["visible_real"])
-        c_col = GNSS_CONST_COLORS.get(sat["constellation"], "#2563EB") if vis_ok else "#94A3B8"
-        tip_txt = (
-            f"{sat['prn']} ({sat['constellation']}) · El {el_d:.0f}° · Az {sat['az_deg']:.0f}°"
-            + ("" if vis_ok else (" · Oviran" if lang == "sl" else " · Blocked"))
-        )
-        if vis_ok:
-            folium.PolyLine(
-                locations=[[sta_lat, sta_lon], [s_lat, s_lon]],
-                color=c_col,
-                weight=1.1,
-                opacity=0.45,
-            ).add_to(m_sky)
-        folium.CircleMarker(
-            location=[s_lat, s_lon],
-            radius=6.5 if vis_ok else 4.5,
-            color="#FFFFFF" if vis_ok else "#64748B",
-            weight=1.5,
-            fill=True,
-            fill_color=c_col,
-            fill_opacity=0.95 if vis_ok else 0.35,
-            tooltip=tip_txt,
-        ).add_to(m_sky)
+    const_code_map = {"GPS": "G", "GLONASS": "R", "Galileo": "E", "BeiDou": "C"}
+    const_color_map = {
+        "G": GNSS_CONST_COLORS.get("GPS", "#2563EB"),
+        "R": GNSS_CONST_COLORS.get("GLONASS", "#DC2626"),
+        "E": GNSS_CONST_COLORS.get("Galileo", "#D97706"),
+        "C": GNSS_CONST_COLORS.get("BeiDou", "#059669"),
+    }
+    const_name_map = {"G": "GPS", "R": "GLONASS", "E": "Galileo", "C": "BeiDou"}
+
+    anim_frames: list[dict[str, Any]] = []
+    for e_i, ep_list in enumerate(all_ep_sats):
+        s_rows: list[list[Any]] = []
+        vis_cnt = 0
+        for sat in ep_list:
+            az_d = float(sat["az_deg"])
+            el_d = float(sat["el_deg"])
+            az_r = float(np.radians(az_d))
+            proj_r_m = ((90.0 - el_d) / 90.0) * 280.0
+            s_lat = round(sta_lat + (proj_r_m * float(np.cos(az_r))) / m_per_deg_lat, 6)
+            s_lon = round(sta_lon + (proj_r_m * float(np.sin(az_r))) / m_per_deg_lon, 6)
+            vis_ok = 1 if bool(sat["visible_real"]) else 0
+            if vis_ok:
+                vis_cnt += 1
+            cc = const_code_map.get(str(sat.get("constellation", "GPS")), "G")
+            s_rows.append([s_lat, s_lon, str(sat.get("prn", "")), cc, int(round(el_d)), int(round(az_d)), vis_ok])
+        t_lbl = t_labels_map[e_i] if e_i < len(t_labels_map) else f"{(e_i * 15) // 60:02d}:{(e_i * 15) % 60:02d}"
+        anim_frames.append({"t": t_lbl, "v": vis_cnt, "s": s_rows})
 
     folium.LayerControl(position="topright").add_to(m_sky)
+
+    if anim_frames:
+        map_js_var = m_sky.get_name()
+        anim_cfg_json = json.dumps(
+            {
+                "sta": [round(sta_lat, 6), round(sta_lon, 6)],
+                "idx": ep_idx_safe,
+                "tz": tz_short_map,
+                "colors": const_color_map,
+                "names": const_name_map,
+                "playLbl": "▶ Predvajaj" if lang == "sl" else "▶ Play",
+                "pauseLbl": "⏸ Pavza" if lang == "sl" else "⏸ Pause",
+                "visLbl": "Vidnih" if lang == "sl" else "Visible",
+                "satUnit": "sat." if lang == "sl" else "sats",
+                "blockedLbl": " · Oviran" if lang == "sl" else " · Blocked",
+                "frames": anim_frames,
+            },
+            separators=(",", ":"),
+        )
+        anim_html = f"""
+<style>
+.gnss-anim-bar {{
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid #CBD5E1;
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+  padding: 7px 11px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #0F172A;
+  min-width: 310px;
+  max-width: calc(100vw - 36px);
+  flex-wrap: wrap;
+}}
+.gnss-anim-btn {{
+  background: #E0F2FE;
+  color: #0369A1;
+  border: 1px solid #7DD3FC;
+  border-radius: 7px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease;
+}}
+.gnss-anim-btn:hover {{ background: #BAE6FD; }}
+.gnss-anim-btn.playing {{
+  background: #FEF3C7;
+  color: #92400E;
+  border-color: #FCD34D;
+}}
+.gnss-anim-slider {{
+  flex: 1 1 130px;
+  min-width: 110px;
+  accent-color: #0284C7;
+  cursor: pointer;
+  margin: 0;
+}}
+.gnss-anim-badge {{
+  font-size: 12px;
+  font-weight: 700;
+  color: #0F172A;
+  background: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  border-radius: 7px;
+  padding: 3px 9px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}}
+</style>
+<script>
+(function() {{
+  var cfg = {anim_cfg_json};
+  function initGnssAnim() {{
+    var mapObj = window["{map_js_var}"];
+    if (!mapObj || typeof L === "undefined") {{
+      setTimeout(initGnssAnim, 60);
+      return;
+    }}
+    var satGroup = L.layerGroup().addTo(mapObj);
+    var markers = {{}};
+    var rays = {{}};
+    var trails = {{}};
+    var curIdx = cfg.idx || 0;
+    var timer = null;
+
+    function buildTrailCoords(idx, prn) {{
+      var pts = [];
+      var start = Math.max(0, idx - 4);
+      for (var k = start; k <= idx; k++) {{
+        var fr = cfg.frames[k].s;
+        for (var j = 0; j < fr.length; j++) {{
+          if (fr[j][2] === prn) {{
+            pts.push([fr[j][0], fr[j][1]]);
+            break;
+          }}
+        }}
+      }}
+      return pts;
+    }}
+
+    function renderFrame(idx) {{
+      curIdx = ((idx % cfg.frames.length) + cfg.frames.length) % cfg.frames.length;
+      var fr = cfg.frames[curIdx];
+      var activePrns = {{}};
+      for (var i = 0; i < fr.s.length; i++) {{
+        var r = fr.s[i];
+        var lat = r[0], lon = r[1], prn = r[2], cc = r[3], el = r[4], az = r[5], vis = r[6] === 1;
+        activePrns[prn] = true;
+        var col = vis ? (cfg.colors[cc] || "#2563EB") : "#94A3B8";
+        var cname = cfg.names[cc] || cc;
+        var tip = prn + " (" + cname + ") · El " + el + "° · Az " + az + "°" + (vis ? "" : cfg.blockedLbl);
+
+        if (!markers[prn]) {{
+          markers[prn] = L.circleMarker([lat, lon], {{
+            radius: vis ? 6.5 : 4.5,
+            color: vis ? "#FFFFFF" : "#64748B",
+            weight: 1.5,
+            fill: true,
+            fillColor: col,
+            fillOpacity: vis ? 0.95 : 0.35
+          }}).bindTooltip(tip).addTo(satGroup);
+        }} else {{
+          markers[prn].setLatLng([lat, lon]);
+          markers[prn].setStyle({{
+            radius: vis ? 6.5 : 4.5,
+            color: vis ? "#FFFFFF" : "#64748B",
+            fillColor: col,
+            fillOpacity: vis ? 0.95 : 0.35
+          }});
+          markers[prn].setTooltipContent(tip);
+          if (!satGroup.hasLayer(markers[prn])) satGroup.addLayer(markers[prn]);
+        }}
+
+        if (vis) {{
+          if (!rays[prn]) {{
+            rays[prn] = L.polyline([cfg.sta, [lat, lon]], {{
+              color: col, weight: 1.0, opacity: 0.38
+            }}).addTo(satGroup);
+          }} else {{
+            rays[prn].setLatLngs([cfg.sta, [lat, lon]]);
+            rays[prn].setStyle({{ color: col, opacity: 0.38 }});
+            if (!satGroup.hasLayer(rays[prn])) satGroup.addLayer(rays[prn]);
+          }}
+          var tPts = buildTrailCoords(curIdx, prn);
+          if (tPts.length >= 2) {{
+            if (!trails[prn]) {{
+              trails[prn] = L.polyline(tPts, {{
+                color: col, weight: 1.3, opacity: 0.42, dashArray: "3 5"
+              }}).addTo(satGroup);
+            }} else {{
+              trails[prn].setLatLngs(tPts);
+              trails[prn].setStyle({{ color: col }});
+              if (!satGroup.hasLayer(trails[prn])) satGroup.addLayer(trails[prn]);
+            }}
+          }} else if (trails[prn] && satGroup.hasLayer(trails[prn])) {{
+            satGroup.removeLayer(trails[prn]);
+          }}
+        }} else {{
+          if (rays[prn] && satGroup.hasLayer(rays[prn])) satGroup.removeLayer(rays[prn]);
+          if (trails[prn] && satGroup.hasLayer(trails[prn])) satGroup.removeLayer(trails[prn]);
+        }}
+      }}
+      for (var p in markers) {{
+        if (!activePrns[p]) {{
+          if (satGroup.hasLayer(markers[p])) satGroup.removeLayer(markers[p]);
+          if (rays[p] && satGroup.hasLayer(rays[p])) satGroup.removeLayer(rays[p]);
+          if (trails[p] && satGroup.hasLayer(trails[p])) satGroup.removeLayer(trails[p]);
+        }}
+      }}
+      if (sliderEl) sliderEl.value = String(curIdx);
+      if (badgeEl) badgeEl.textContent = fr.t + " (" + cfg.tz + ") · " + cfg.visLbl + ": " + fr.v + " " + cfg.satUnit;
+    }}
+
+    var btnEl = null, sliderEl = null, badgeEl = null;
+    var AnimCtrl = L.Control.extend({{
+      options: {{ position: "bottomleft" }},
+      onAdd: function() {{
+        var div = L.DomUtil.create("div", "gnss-anim-bar");
+        L.DomEvent.disableClickPropagation(div);
+        L.DomEvent.disableScrollPropagation(div);
+
+        btnEl = L.DomUtil.create("button", "gnss-anim-btn", div);
+        btnEl.type = "button";
+        btnEl.textContent = cfg.playLbl;
+
+        sliderEl = L.DomUtil.create("input", "gnss-anim-slider", div);
+        sliderEl.type = "range";
+        sliderEl.min = "0";
+        sliderEl.max = String(Math.max(0, cfg.frames.length - 1));
+        sliderEl.step = "1";
+        sliderEl.value = String(curIdx);
+
+        badgeEl = L.DomUtil.create("span", "gnss-anim-badge", div);
+
+        function stopPlay() {{
+          if (timer !== null) {{
+            clearInterval(timer);
+            timer = null;
+          }}
+          btnEl.textContent = cfg.playLbl;
+          btnEl.classList.remove("playing");
+        }}
+        function startPlay() {{
+          if (timer !== null) return;
+          btnEl.textContent = cfg.pauseLbl;
+          btnEl.classList.add("playing");
+          timer = setInterval(function() {{
+            renderFrame(curIdx + 1);
+          }}, 400);
+        }}
+
+        btnEl.addEventListener("click", function(ev) {{
+          ev.preventDefault();
+          if (timer !== null) stopPlay(); else startPlay();
+        }});
+        sliderEl.addEventListener("input", function() {{
+          renderFrame(parseInt(sliderEl.value, 10) || 0);
+        }});
+
+        return div;
+      }}
+    }});
+    new AnimCtrl().addTo(mapObj);
+    renderFrame(curIdx);
+  }}
+  if (document.readyState === "loading") {{
+    document.addEventListener("DOMContentLoaded", initGnssAnim);
+  }} else {{
+    setTimeout(initGnssAnim, 50);
+  }}
+}})();
+</script>
+"""
+        m_sky.get_root().html.add_child(folium.Element(anim_html))
+
     return m_sky
 
 
@@ -7586,28 +7831,6 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         or ""
     ).strip()
 
-    # Build clean non-truncating 2-row control bar (tablet & desktop safe)
-    r1_c1, r1_c2 = st.columns([1.85, 1.0], vertical_alignment="center")
-    with r1_c1:
-        chosen_ep_idx = st.select_slider(
-            "⏱️ Čas projekcije satelitov na satelitsko karto"
-            if lang == "sl"
-            else "⏱️ Satellite projection timestamp on map",
-            options=list(range(len(t_labels))),
-            value=default_ep_idx,
-            format_func=lambda idx: f"{t_labels[idx]} ({gnss_res['tz_name']})",
-            key=f"{key_prefix}_open_sky_map_epoch_slider",
-        )
-    with r1_c2:
-        open_sky_opacity_pct = st.slider(
-            "Prosojnost slojev [%]" if lang == "sl" else "Layer opacity [%]",
-            min_value=15,
-            max_value=85,
-            value=45,
-            step=5,
-            key=f"{key_prefix}_map_open_sky_opacity",
-        )
-
     extra_opts: list[str] = ["none"]
     extra_lbls: dict[str, str] = {
         "none": "Brez (Esri satelit)" if lang == "sl" else "None (Esri Satellite)",
@@ -7625,14 +7848,15 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         extra_opts.append("ndvi")
         extra_lbls["ndvi"] = "Vegetacija (Sentinel-2 NDVI)" if lang == "sl" else "Vegetation (Sentinel-2 NDVI)"
 
-    r2_c1, r2_c2 = st.columns([1.05, 1.95], vertical_alignment="center")
-    with r2_c1:
+    # Compact 1-row layer control bar (time animation & scrubbing live natively inside Leaflet with zero reruns)
+    r1_c1, r1_c2, r1_c3 = st.columns([0.95, 1.55, 1.15], vertical_alignment="center")
+    with r1_c1:
         show_open_sky = st.checkbox(
             "🩵 Odprto nebo (SVF)" if lang == "sl" else "🩵 Open-Sky (SVF)",
             value=True,
             key=f"{key_prefix}_map_show_open_sky",
         )
-    with r2_c2:
+    with r1_c2:
         sel_extra_layer = st.selectbox(
             "Dodatni sloj" if lang == "sl" else "Thematic layer",
             options=extra_opts,
@@ -7641,22 +7865,25 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             label_visibility="collapsed",
             key=f"{key_prefix}_map_extra_thematic_layer",
         )
+    with r1_c3:
+        open_sky_opacity_pct = st.slider(
+            "Prosojnost slojev [%]" if lang == "sl" else "Layer opacity [%]",
+            min_value=15,
+            max_value=85,
+            value=45,
+            step=5,
+            key=f"{key_prefix}_map_open_sky_opacity",
+        )
 
     m_sky = _build_gnss_open_sky_folium_map(
         gnss_res,
-        chosen_ep_idx=int(chosen_ep_idx),
+        chosen_ep_idx=int(default_ep_idx),
         show_open_sky=bool(show_open_sky),
         extra_layer=str(sel_extra_layer),
         open_sky_opacity_pct=int(open_sky_opacity_pct),
         lang=lang,
     )
-    st_folium(
-        m_sky,
-        height=470,
-        width=None,
-        returned_objects=[],
-        key=f"{key_prefix}_gnss_open_sky_leaflet_{int(chosen_ep_idx)}_{int(show_open_sky)}_{sel_extra_layer}_{int(open_sky_opacity_pct)}",
-    )
+    components.html(m_sky.get_root().render(), height=500, scrolling=False)
 
     # Compact matching mini-legend for active thematic layer (DEM / WorldCover / NDVI)
     dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
@@ -15877,11 +16104,16 @@ def main() -> None:
                         st.session_state["gnss_map_zoom"] = max(3, min(19, int(round(float(_ev_z)))))
                     except (TypeError, ValueError):
                         pass
-                if gnss_map_evt.get("last_clicked"):
-                    lc = gnss_map_evt["last_clicked"]
+                lc = gnss_map_evt.get("last_clicked")
+                if isinstance(lc, dict) and "lat" in lc and "lng" in lc:
                     n_lat = round(float(lc["lat"]), 6)
                     n_lon = round(float(lc["lng"]), 6)
-                    if abs(n_lat - g_lat_cur) > 1e-6 or abs(n_lon - g_lon_cur) > 1e-6:
+                    click_sig = (n_lat, n_lon)
+                    if (
+                        click_sig != st.session_state.get("gnss_last_processed_click")
+                        and (abs(n_lat - g_lat_cur) > 1e-6 or abs(n_lon - g_lon_cur) > 1e-6)
+                    ):
+                        st.session_state["gnss_last_processed_click"] = click_sig
                         st.session_state["gnss_sta_lat"] = n_lat
                         st.session_state["gnss_sta_lon"] = n_lon
                         st.session_state["gnss_location_name"] = ""
@@ -16186,14 +16418,18 @@ def main() -> None:
                         key="tab7_bldg_h",
                     )
 
+            def _mark_gnss_run_requested() -> None:
+                st.session_state["_gnss_run_requested"] = True
+
             btn_run_gnss = st.button(
                 t("gnss_btn_run"),
                 type="primary",
                 width="stretch",
                 key="tab7_btn_run",
+                on_click=_mark_gnss_run_requested,
             )
 
-        if btn_run_gnss:
+        if btn_run_gnss or st.session_state.pop("_gnss_run_requested", False):
             _gnss_st_title = (
                 "Izračun vidnosti GNSS satelitov in modela ovir..."
                 if lang == "sl"
