@@ -2075,9 +2075,25 @@ def _sync_sensor_state(source_key: str | None = None, explicit_sensor: str | Non
         st.session_state["last_rec_res_key"] = None
         default_res = SENSOR_META[new_sensor]["default_res"]
         st.session_state["selected_resolution"] = default_res
+        st.session_state["resolution_m"] = default_res
         st.session_state[f"sidebar_res_select_{new_sensor}"] = default_res
         _clamp_dates_for_sensor(new_sensor)
         _clear_loaded_products()
+
+
+def _sync_resolution_state(source_key: str) -> None:
+    """Sinhronizira ročno izbrano prostorsko ločljivost (selected_resolution + resolution_m)."""
+    cur_sensor = str(st.session_state.get("selected_sensor", SENSOR_S2))
+    valid_opts = list(SENSOR_META.get(cur_sensor, {}).get("res_options", [10, 20, 30, 60]))
+    raw = st.session_state.get(source_key)
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return
+    if val in valid_opts:
+        st.session_state["selected_resolution"] = val
+        st.session_state["resolution_m"] = val
+        st.session_state[f"sidebar_res_select_{cur_sensor}"] = val
 
 
 def _clamp_date(val: Any, min_d: date, max_d: date) -> date:
@@ -2288,6 +2304,7 @@ def _apply_continental_preset(preset_key: str) -> None:
     st.session_state["sidebar_sensor_select"] = target_sensor
     st.session_state["main_bar_sensor_select"] = target_sensor
     st.session_state["selected_resolution"] = target_res
+    st.session_state["resolution_m"] = target_res
     st.session_state[f"sidebar_res_select_{target_sensor}"] = target_res
     st.session_state["last_rec_res_key"] = f"{target_sensor}_{target_res}"
 
@@ -2304,6 +2321,8 @@ def _apply_continental_preset(preset_key: str) -> None:
     st.session_state[f"tab3_ch_metric_{target_sensor}"] = default_idx
     st.session_state[f"tab3_tl_layer_{target_sensor}"] = default_idx
     st.session_state["map_zoom"] = 5
+    st.session_state["ws1_map_zoom"] = 5
+    st.session_state["ws2_map_zoom"] = 5
     st.session_state["live_map_zoom"] = 5
     st.session_state["map_jump_version"] = int(st.session_state.get("map_jump_version", 0)) + 1
     st.session_state["search_performed"] = False
@@ -2910,6 +2929,8 @@ def _jump_to_location(lat: float, lon: float, label: str, zoom: int = 12) -> Non
     st.session_state["map_lat"] = round(float(lat), 6)
     st.session_state["map_lon"] = round(float(lon), 6)
     st.session_state["map_zoom"] = int(zoom)
+    st.session_state["ws1_map_zoom"] = int(zoom)
+    st.session_state["ws2_map_zoom"] = int(zoom)
     st.session_state["live_map_zoom"] = int(zoom)
     st.session_state["map_jump_version"] = int(st.session_state.get("map_jump_version", 0)) + 1
     st.session_state["last_processed_click"] = None
@@ -3005,9 +3026,9 @@ def _create_base_folium_map(
     zoom_start: int = 10,
     basemap_key: str = "satellite",
 ) -> folium.Map:
-    """Ustvari Folium zemljevid z natanko eno izbrano podlago (brez ponastavljanja ob kliku)."""
-    spec = BASEMAP_SPECS.get(basemap_key, BASEMAP_SPECS["satellite"])
-    max_z = int(spec["max_zoom"])
+    """Ustvari Folium zemljevid z vsemi 3 podlagami (Satelit / Topografska / OSM) v Leaflet LayerControl."""
+    active_key = basemap_key if basemap_key in BASEMAP_SPECS else "satellite"
+    max_z = max(int(BASEMAP_SPECS[k]["max_zoom"]) for k in BASEMAP_KEYS)
     clamped_zoom = max(1, min(int(zoom_start), max_z))
 
     fmap = folium.Map(
@@ -3017,16 +3038,19 @@ def _create_base_folium_map(
         control_scale=True,
         max_zoom=max_z,
     )
-    tile_kwargs: dict[str, Any] = {
-        "tiles": spec["tiles"],
-        "name": t(spec["label_key"]),
-        "overlay": False,
-        "control": False,
-        "max_zoom": max_z,
-    }
-    if spec["attr"]:
-        tile_kwargs["attr"] = spec["attr"]
-    folium.TileLayer(**tile_kwargs).add_to(fmap)
+    for k in BASEMAP_KEYS:
+        spec = BASEMAP_SPECS[k]
+        tile_kwargs: dict[str, Any] = {
+            "tiles": spec["tiles"],
+            "name": t(spec["label_key"]),
+            "overlay": False,
+            "control": True,
+            "show": (k == active_key),
+            "max_zoom": int(spec["max_zoom"]),
+        }
+        if spec["attr"]:
+            tile_kwargs["attr"] = spec["attr"]
+        folium.TileLayer(**tile_kwargs).add_to(fmap)
     return fmap
 
 
@@ -3051,6 +3075,7 @@ def _build_aoi_folium_map(
     if polygon_geojson_4326 is not None:
         folium.GeoJson(
             data={"type": "Feature", "geometry": polygon_geojson_4326, "properties": {}},
+            name="AOI",
             style_function=lambda _feat: {
                 "color": "#0F766E",
                 "weight": 2.5,
@@ -3103,6 +3128,7 @@ def _build_aoi_folium_map(
         secondary_area_unit="sqkilometers",
     ).add_to(fmap)
 
+    folium.LayerControl(position="topright").add_to(fmap)
     return fmap
 
 
@@ -3162,6 +3188,8 @@ def _build_draw_folium_map(
         },
         edit_options={"edit": True, "remove": True},
     ).add_to(fmap)
+
+    folium.LayerControl(position="topright").add_to(fmap)
 
     MeasureControl(
         position="topright",
@@ -4731,9 +4759,10 @@ def _render_interactive_aoi_section(
     lon_jump = center_lon
 
     with st.container(border=True):
-        # Vrstica 1: Satelitski senzor + Podlaga zemljevida (dotiku prijazni gumbi brez tipkovnice)
+        # Vrstica 1: Satelitski senzor + Prostorska ločljivost (podlage so v Leaflet LayerControl zgoraj desno)
+        selected_basemap = prev_basemap
         if show_sensor_row:
-            col_sensor, col_bm = st.columns([1.35, 1.0], vertical_alignment="bottom")
+            col_sensor, col_res = st.columns([1.45, 1.0], vertical_alignment="bottom")
             with col_sensor:
                 _touch_selector(
                     t("sensor_select_label"),
@@ -4744,22 +4773,32 @@ def _render_interactive_aoi_section(
                     on_change=_sync_sensor_state,
                     args=(f"{kp}_bar_sensor_select",),
                 )
-            with col_bm:
-                selected_basemap = _touch_selector(
-                    t("basemap_selector_label"),
-                    options=BASEMAP_KEYS,
-                    default=prev_basemap,
-                    format_func=lambda k, _lang=lang: t(BASEMAP_SPECS[k]["short_label_key"], lang=_lang),
-                    key=f"{kp}_map_basemap_ctrl",
+            with col_res:
+                _cur_s_bar = str(st.session_state.get("selected_sensor", SENSOR_S2))
+                _s_meta_bar = SENSOR_META.get(_cur_s_bar, SENSOR_META[SENSOR_S2])
+                _bar_res_opts: list[int] = list(_s_meta_bar.get("res_options", [10, 20, 30, 60]))[:4]
+                _cur_r_bar = int(
+                    st.session_state.get(
+                        "resolution_m",
+                        st.session_state.get("selected_resolution", _s_meta_bar.get("default_res", 10)),
+                    )
                 )
-        else:
-            selected_basemap = _touch_selector(
-                t("basemap_selector_label"),
-                options=BASEMAP_KEYS,
-                default=prev_basemap,
-                format_func=lambda k, _lang=lang: t(BASEMAP_SPECS[k]["short_label_key"], lang=_lang),
-                key=f"{kp}_map_basemap_ctrl",
-            )
+                if _cur_r_bar not in _bar_res_opts:
+                    _cur_r_bar = int(_s_meta_bar.get("default_res", _bar_res_opts[0]))
+                    if _cur_r_bar not in _bar_res_opts:
+                        _cur_r_bar = _bar_res_opts[0]
+                _res_ctrl_key = f"{kp}_bar_res_ctrl_{_cur_s_bar}"
+                st.session_state[_res_ctrl_key] = _cur_r_bar
+                _touch_selector(
+                    t("sb_ctx_res"),
+                    options=_bar_res_opts,
+                    default=_cur_r_bar,
+                    format_func=lambda r: f"{int(r)} m",
+                    key=_res_ctrl_key,
+                    on_change=_sync_resolution_state,
+                    args=(_res_ctrl_key,),
+                    use_pills=True,
+                )
 
         # Vrstica 2: Preklopnik načina iskanja (Kraj / D96/TM / WGS84) + obrazec za takojšen skok
         loc_mode = _touch_selector(
@@ -5011,11 +5050,12 @@ def _render_interactive_aoi_section(
         st.success(f"📍 {st.session_state['geocoded_place_msg']}")
 
     jump_ver = int(st.session_state.get("map_jump_version", 0))
+    ws_zoom_key = f"{ws_kp}_map_zoom"
 
     # Način 1: Interaktivno risanje poligona / pravokotnika na 470 px zemljevidu
     if aoi_mode_key == "draw":
         st.caption(t("draw_main_hint"))
-        draw_zoom = int(st.session_state.get("map_zoom", 11))
+        draw_zoom = int(st.session_state.get(ws_zoom_key, st.session_state.get("map_zoom", 11)))
         draw_map = _build_draw_folium_map(
             center_lat=center_lat,
             center_lon=center_lon,
@@ -5031,11 +5071,14 @@ def _render_interactive_aoi_section(
             height=470,
             use_container_width=True,
             returned_objects=["last_active_drawing", "all_drawings", "zoom"],
-            key=f"{kp}_aoi_draw_map_{draw_ver}_{jump_ver}_{selected_basemap}",
+            key=f"{kp}_aoi_draw_map_{draw_ver}_{jump_ver}",
         )
         if isinstance(draw_out, dict) and draw_out.get("zoom") is not None:
             try:
-                st.session_state["live_map_zoom"] = int(draw_out["zoom"])
+                _z_d = int(round(float(draw_out["zoom"])))
+                st.session_state["live_map_zoom"] = _z_d
+                st.session_state[ws_zoom_key] = _z_d
+                st.session_state["map_zoom"] = _z_d
             except (TypeError, ValueError):
                 pass
         extracted_poly = _extract_drawn_polygon(draw_out)
@@ -5048,7 +5091,9 @@ def _render_interactive_aoi_section(
             if json.dumps(extracted_poly, sort_keys=True) != json.dumps(prev_poly, sort_keys=True):
                 if isinstance(draw_out, dict) and draw_out.get("zoom") is not None:
                     try:
-                        st.session_state["map_zoom"] = int(draw_out["zoom"])
+                        _z_d = int(round(float(draw_out["zoom"])))
+                        st.session_state[ws_zoom_key] = _z_d
+                        st.session_state["map_zoom"] = _z_d
                     except (TypeError, ValueError):
                         pass
                 st.session_state["drawn_polygon_4326"] = extracted_poly
@@ -5067,7 +5112,7 @@ def _render_interactive_aoi_section(
         if is_click_mode:
             st.caption(t("map_click_hint"))
 
-        zoom_val = int(st.session_state.get("map_zoom", 10))
+        zoom_val = int(st.session_state.get(ws_zoom_key, st.session_state.get("map_zoom", 10)))
         main_map = _build_aoi_folium_map(
             center_lat=center_lat,
             center_lon=center_lon,
@@ -5086,13 +5131,16 @@ def _render_interactive_aoi_section(
             height=470,
             use_container_width=True,
             returned_objects=returned_objs,
-            key=f"{kp}_interactive_aoi_map_{jump_ver}_{selected_basemap}",
+            key=f"{kp}_interactive_aoi_map_{jump_ver}",
         )
         if isinstance(map_out, dict):
             raw_zoom = map_out.get("zoom")
             if raw_zoom is not None:
                 try:
-                    st.session_state["live_map_zoom"] = int(raw_zoom)
+                    _z_m = int(round(float(raw_zoom)))
+                    st.session_state["live_map_zoom"] = _z_m
+                    st.session_state[ws_zoom_key] = _z_m
+                    st.session_state["map_zoom"] = _z_m
                 except (TypeError, ValueError):
                     pass
 
@@ -5110,11 +5158,15 @@ def _render_interactive_aoi_section(
                             st.session_state["active_location_label"] = f"{new_lat:.4f}°, {new_lon:.4f}°"
                             if raw_zoom is not None:
                                 try:
-                                    st.session_state["map_zoom"] = int(raw_zoom)
+                                    _z_c = int(round(float(raw_zoom)))
+                                    st.session_state[ws_zoom_key] = _z_c
+                                    st.session_state["map_zoom"] = _z_c
                                 except (TypeError, ValueError):
                                     pass
                             elif st.session_state.get("live_map_zoom") is not None:
-                                st.session_state["map_zoom"] = int(st.session_state["live_map_zoom"])
+                                _z_c = int(st.session_state["live_map_zoom"])
+                                st.session_state[ws_zoom_key] = _z_c
+                                st.session_state["map_zoom"] = _z_c
                             st.session_state["geocoded_place_msg"] = None
                             st.rerun()
 
@@ -11768,9 +11820,15 @@ def main() -> None:
 
     # Automatic processing defaults resolved cleanly from session_state (no duplicate sidebar Global Settings)
     res_options: list[int] = list(sensor_cfg["res_options"])
-    cur_sel_res = int(st.session_state.get("selected_resolution", sensor_cfg["default_res"]))
+    cur_sel_res = int(
+        st.session_state.get(
+            "resolution_m",
+            st.session_state.get("selected_resolution", sensor_cfg["default_res"]),
+        )
+    )
     selected_resolution = cur_sel_res if cur_sel_res in res_options else res_options[0]
     st.session_state["selected_resolution"] = int(selected_resolution)
+    st.session_state["resolution_m"] = int(selected_resolution)
     eff_res_safe, res_auto_adj = get_safe_processing_resolution(
         int(selected_resolution), area_km2, sensor=sensor
     )
@@ -11990,10 +12048,7 @@ def main() -> None:
                 except Exception as exc:
                     st.error(t("search_error", err=exc))
 
-        map_expanded = (not has_ws1_output) or (
-            aoi_mode_key == "draw" and st.session_state.get("drawn_polygon_4326") is None
-        )
-        with st.expander(_ws1_exp_lbl, expanded=map_expanded):
+        with st.expander(_ws1_exp_lbl, expanded=True):
             if not has_ws1_output:
                 st.info(t("onboarding_info"))
             _render_interactive_aoi_section(
@@ -13446,7 +13501,7 @@ def main() -> None:
             st.session_state.get("active_location_label") or f"{center_lat:.3f}°, {center_lon:.3f}°"
         )
         _ws2_aoi_exp_lbl = f"{t('ws2_aoi_expander_prefix')} · {_ws2_loc_lbl} ({area_km2:.1f} km²)"
-        with st.expander(_ws2_aoi_exp_lbl, expanded=(bbox_4326 is None)):
+        with st.expander(_ws2_aoi_exp_lbl, expanded=True):
             _render_interactive_aoi_section(
                 aoi_mode_key=aoi_mode_key,
                 center_lat=center_lat,
@@ -15761,10 +15816,11 @@ def main() -> None:
             from folium.plugins import Fullscreen as _GnssFullscreen
 
             _m_ver = int(st.session_state.get("gnss_map_ver", 0))
+            _g_zoom = max(3, min(19, int(st.session_state.get("gnss_map_zoom", 14))))
             _pin_lbl = f"{g_loc_cur} ({g_lat_cur:.5f}°, {g_lon_cur:.5f}°)" if g_loc_cur else f"GNSS ({g_lat_cur:.5f}°, {g_lon_cur:.5f}°)"
             m_gnss = folium.Map(
                 location=[g_lat_cur, g_lon_cur],
-                zoom_start=14,
+                zoom_start=_g_zoom,
                 tiles=None,
                 control_scale=True,
                 scrollWheelZoom=True,
@@ -15775,6 +15831,13 @@ def main() -> None:
                 attr="Esri World Imagery",
                 name="Satelit (Esri)" if lang == "sl" else "Satellite (Esri)",
                 max_zoom=19,
+            ).add_to(m_gnss)
+            folium.TileLayer(
+                tiles="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+                attr="OpenTopoMap",
+                name="Topografska (OpenTopoMap)" if lang == "sl" else "Topographic (OpenTopoMap)",
+                max_zoom=17,
+                show=False,
             ).add_to(m_gnss)
             folium.TileLayer(
                 tiles="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -15800,23 +15863,32 @@ def main() -> None:
             folium.LayerControl(position="topright").add_to(m_gnss)
             gnss_map_evt = st_folium(
                 m_gnss,
+                center=(g_lat_cur, g_lon_cur),
+                zoom=_g_zoom,
                 height=map_height,
                 width=None,
-                returned_objects=["last_clicked"],
+                returned_objects=["last_clicked", "zoom"],
                 key=f"ws5_gnss_station_picker_{key_suffix}_{_m_ver}",
             )
-            if isinstance(gnss_map_evt, dict) and gnss_map_evt.get("last_clicked"):
-                lc = gnss_map_evt["last_clicked"]
-                n_lat = round(float(lc["lat"]), 6)
-                n_lon = round(float(lc["lng"]), 6)
-                if abs(n_lat - g_lat_cur) > 1e-6 or abs(n_lon - g_lon_cur) > 1e-6:
-                    st.session_state["gnss_sta_lat"] = n_lat
-                    st.session_state["gnss_sta_lon"] = n_lon
-                    st.session_state["gnss_location_name"] = ""
-                    st.session_state["gnss_sta_h_override"] = None
-                    st.session_state["tab7_gnss_result"] = None
-                    st.session_state["gnss_map_ver"] = _m_ver + 1
-                    st.rerun()
+            if isinstance(gnss_map_evt, dict):
+                _ev_z = gnss_map_evt.get("zoom")
+                if _ev_z is not None:
+                    try:
+                        st.session_state["gnss_map_zoom"] = max(3, min(19, int(round(float(_ev_z)))))
+                    except (TypeError, ValueError):
+                        pass
+                if gnss_map_evt.get("last_clicked"):
+                    lc = gnss_map_evt["last_clicked"]
+                    n_lat = round(float(lc["lat"]), 6)
+                    n_lon = round(float(lc["lng"]), 6)
+                    if abs(n_lat - g_lat_cur) > 1e-6 or abs(n_lon - g_lon_cur) > 1e-6:
+                        st.session_state["gnss_sta_lat"] = n_lat
+                        st.session_state["gnss_sta_lon"] = n_lon
+                        st.session_state["gnss_location_name"] = ""
+                        st.session_state["gnss_sta_h_override"] = None
+                        st.session_state["tab7_gnss_result"] = None
+                        st.session_state["gnss_map_ver"] = _m_ver + 1
+                        st.rerun()
 
         # 2. Direct Map Picker & Multi-CRS Coordinate Input Panel
         with st.container(border=True):
@@ -15874,6 +15946,7 @@ def main() -> None:
                         st.session_state["gnss_location_name"] = place_short
                         st.session_state["gnss_sta_h_override"] = None
                         st.session_state["tab7_gnss_result"] = None
+                        st.session_state["gnss_map_zoom"] = 14
                         st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
                         st.session_state["_pending_toast_msg"] = (
                             f"📍 Stojišče premaknjeno: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"

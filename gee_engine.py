@@ -1654,14 +1654,17 @@ def _build_ws1_s2_fast_composite(
     max_cloud_pct: float = 20.0,
     area_km2: float = 1_000.0,
 ) -> tuple[Any, int, dict[str, Any]]:
-    """Build a timeout-proof Sentinel-2 SR Harmonized composite for live XYZ tiles.
+    """Build a gap-free multi-swath Sentinel-2 SR Harmonized composite for live XYZ tiles.
 
     - Scales reflectance cleanly via ``.divide(10000.0)`` (`0.0–1.0`).
     - Masks SCL clouds/shadows (3, 8, 9, 10) while keeping valid land/water unmasked.
-    - Caps collection at ``.limit(180)`` (sorted by ``CLOUDY_PIXEL_PERCENTAGE`` ascending)
-      so live XYZ tile rendering NEVER times out on multi-tile regions.
-    - For very large AOIs (``> 50,000 km²``), uses fast least-cloudy ``.mosaic()``
-      (clearest scenes on top) which renders live XYZ tiles in < 1 s.
+    - NEVER applies a global ``.limit(...)`` before compositing (which would starve
+      neighboring orbital swaths on wide regional AOIs and cause half-cutoffs).
+    - For local/hotspot AOIs (``<= 15,000 km²``), uses seamless ``.median()`` over the
+      full filtered collection.
+    - For regional/large AOIs (``> 15,000 km²``), uses cloud-prioritized ``.mosaic()``
+      (sorted descending by ``CLOUDY_PIXEL_PERCENTAGE`` so the clearest unmasked pixels
+      from EVERY overlapping orbital swath fill 100% of the AOI in < 1 s).
     """
     def _prep_s2_ws1(img: Any) -> Any:
         scl = img.select("SCL")
@@ -1701,15 +1704,14 @@ def _build_ws1_s2_fast_composite(
         use_col = relaxed_col
         n_matched = n_rel
 
-    capped = use_col.sort("CLOUDY_PIXEL_PERCENTAGE", True).limit(180)
-    date_meta = _extract_collection_date_meta(capped, start_iso, end_excl_iso)
-    prepped = capped.map(_prep_s2_ws1)
-    if float(area_km2) > 50_000.0:
-        # Sort descending so lowest-cloud scenes paint on top in .mosaic() (< 1s live XYZ tiles!)
+    date_meta = _extract_collection_date_meta(use_col.sort("system:time_start", False), start_iso, end_excl_iso)
+    prepped = use_col.map(_prep_s2_ws1)
+    if float(area_km2) > 15_000.0:
+        # Sort descending so lowest-cloud unmasked pixels paint on top across ALL orbital tracks (< 1s XYZ tiles)
         composite = prepped.sort("CLOUDY_PIXEL_PERCENTAGE", False).mosaic().clip(region)
     else:
         composite = prepped.median().clip(region)
-    return composite, min(n_matched, 180), date_meta
+    return composite, int(n_matched), date_meta
 
 
 def _build_ws1_sensor_composite_lazy(
