@@ -2503,7 +2503,7 @@ def _apply_snow_glacier_preset(preset_key: str) -> None:
     st.session_state["map_lat"] = float(spec["lat"])
     st.session_state["map_lon"] = float(spec["lon"])
     st.session_state["map_radius_m"] = int(spec["radius_m"])
-    st.session_state["ws1_map_radius_slider"] = int(spec["radius_m"])
+    st.session_state["_pending_aoi_radius_m"] = int(spec["radius_m"])
     st.session_state["active_location_label"] = t(spec["label_key"])
     st.session_state["pending_aoi_mode"] = "map"
     st.session_state["drawn_polygon_4326"] = None
@@ -2545,7 +2545,7 @@ def _apply_continental_preset(preset_key: str) -> None:
     st.session_state["map_lat"] = float(spec["lat"])
     st.session_state["map_lon"] = float(spec["lon"])
     st.session_state["map_radius_m"] = clamped_r
-    st.session_state["ws1_map_radius_slider"] = clamped_r
+    st.session_state["_pending_aoi_radius_m"] = clamped_r
     st.session_state["active_location_label"] = t(spec["label_key"])
     st.session_state["pending_aoi_mode"] = "map"
     st.session_state["drawn_polygon_4326"] = None
@@ -5047,15 +5047,23 @@ def _apply_slovenia_preset_ws1(preset_name: str) -> None:
     spec = SLOVENIA_PRESETS.get(preset_name)
     if spec is None:
         return
-    max_r = int(get_ram_limits()["max_radius_m"])
+    cur_sensor = str(st.session_state.get("selected_sensor", SENSOR_S2))
+    cur_res = float(
+        st.session_state.get(
+            "selected_resolution",
+            SENSOR_META.get(cur_sensor, {}).get("default_res", 10),
+        )
+    )
+    max_r = _get_effective_max_radius_m(cur_sensor, cur_res)
     clamped_r = max(500, min(int(spec["radius_m"]), max_r))
     st.session_state["map_lat"] = float(spec["lat"])
     st.session_state["map_lon"] = float(spec["lon"])
     st.session_state["map_radius_m"] = clamped_r
-    st.session_state["ws1_map_radius_slider"] = clamped_r
-    st.session_state["ws2_aoi_map_radius_slider"] = clamped_r
+    st.session_state["_pending_aoi_radius_m"] = clamped_r
     st.session_state["active_location_label"] = preset_name
     st.session_state["map_zoom"] = 12
+    st.session_state["ws1_map_zoom"] = 12
+    st.session_state["ws2_aoi_map_zoom"] = 12
     st.session_state["live_map_zoom"] = 12
     st.session_state["map_jump_version"] = int(st.session_state.get("map_jump_version", 0)) + 1
     st.session_state["last_processed_click"] = None
@@ -5249,6 +5257,9 @@ def _render_interactive_aoi_section(
             max_rad_m = _get_effective_max_radius_m(cur_sensor_ws1, cur_res_ws1)
             max_area_lim = 9_000_000.0 if (_is_gee_engine_active() or is_gee_ready()) else max(250_000.0, float(ram_lims_aoi["max_area_km2"]))
             if aoi_mode_key in ("map", "preset"):
+                pend_r_sec = st.session_state.pop("_pending_aoi_radius_m", None)
+                if pend_r_sec is not None:
+                    st.session_state["map_radius_m"] = int(pend_r_sec)
                 cur_rad = max(500, min(int(st.session_state.get("map_radius_m", 2000)), max_rad_m))
                 st.session_state["map_radius_m"] = cur_rad
                 st.session_state[rad_slider_key] = cur_rad
@@ -7178,6 +7189,10 @@ def _render_cartography_fragment(
     )
 
     # Apply any pending 1-click preset or AI layout overrides BEFORE instantiating widgets
+    _pend_carto_w = st.session_state.pop("_pending_carto_widget_state", None)
+    if isinstance(_pend_carto_w, dict):
+        for _cwk, _cwv in _pend_carto_w.items():
+            st.session_state[_cwk] = _cwv
     pending_preset = st.session_state.pop("tab4_pending_preset", None)
     if pending_preset in LAYOUT_PRESETS:
         cur_merged = dict(st.session_state.get("tab4_layout_config") or DEFAULT_LAYOUT_CONFIG)
@@ -7619,7 +7634,9 @@ def _render_cartography_fragment(
                     if st.button("🗑️ Odstrani znak" if lang == "sl" else "🗑️ Clear symbol", width="stretch", key="tab4_sym_clear_btn"):
                         st.session_state["tab4_custom_symbol_bytes"] = None
                         st.session_state["tab4_custom_symbol_name"] = ""
-                        st.session_state["tab4_sym_mode"] = "none"
+                        _pcw = dict(st.session_state.get("_pending_carto_widget_state") or {})
+                        _pcw["tab4_sym_mode"] = "none"
+                        st.session_state["_pending_carto_widget_state"] = _pcw
                         st.rerun(scope="fragment")
             st.divider()
 
@@ -7736,18 +7753,20 @@ def _render_cartography_fragment(
                     on_change=_on_free_el_select_change,
                     use_pills=True,
                 )
+                def _on_free_el_xy_change() -> None:
+                    if st.session_state.get("tab4_free_el_select") == "custom_symbol":
+                        st.session_state["tab4_sym_x"] = int(st.session_state.get("tab4_free_el_x", 90))
+                        st.session_state["tab4_sym_y"] = int(st.session_state.get("tab4_free_el_y", 90))
+
                 st.session_state.setdefault("tab4_free_el_x", int(round(fp_state[sel_free_el]["x"] * 100)))
                 st.session_state.setdefault("tab4_free_el_y", int(round(fp_state[sel_free_el]["y"] * 100)))
                 fc1, fc2 = st.columns(2)
                 with fc1:
-                    fx_pct = st.slider("X [%]", 4, 96, step=1, key="tab4_free_el_x")
+                    fx_pct = st.slider("X [%]", 4, 96, step=1, key="tab4_free_el_x", on_change=_on_free_el_xy_change)
                 with fc2:
-                    fy_pct = st.slider("Y [%]", 4, 96, step=1, key="tab4_free_el_y")
+                    fy_pct = st.slider("Y [%]", 4, 96, step=1, key="tab4_free_el_y", on_change=_on_free_el_xy_change)
                 fp_state[sel_free_el] = {"x": round(float(fx_pct) / 100.0, 3), "y": round(float(fy_pct) / 100.0, 3)}
                 st.session_state["tab4_free_positions"] = fp_state
-                if sel_free_el == "custom_symbol":
-                    st.session_state["tab4_sym_x"] = int(fx_pct)
-                    st.session_state["tab4_sym_y"] = int(fy_pct)
 
                 if st.button(
                     "🔄 Ponastavi postavitev" if lang == "sl" else "🔄 Reset layout",
@@ -7755,8 +7774,10 @@ def _render_cartography_fragment(
                     key="tab4_reset_free_pos_btn",
                 ):
                     st.session_state["tab4_free_positions"] = {k: dict(v) for k, v in _CARTO_DEFAULT_FREE_POS.items()}
-                    st.session_state["tab4_free_el_x"] = int(round(_CARTO_DEFAULT_FREE_POS[sel_free_el]["x"] * 100))
-                    st.session_state["tab4_free_el_y"] = int(round(_CARTO_DEFAULT_FREE_POS[sel_free_el]["y"] * 100))
+                    _pcw_r = dict(st.session_state.get("_pending_carto_widget_state") or {})
+                    _pcw_r["tab4_free_el_x"] = int(round(_CARTO_DEFAULT_FREE_POS[sel_free_el]["x"] * 100))
+                    _pcw_r["tab4_free_el_y"] = int(round(_CARTO_DEFAULT_FREE_POS[sel_free_el]["y"] * 100))
+                    st.session_state["_pending_carto_widget_state"] = _pcw_r
                     st.rerun(scope="fragment")
 
         # --- EXPANDER 4: Coordinate Grid & AOI Frame ---
@@ -7877,16 +7898,34 @@ def _render_cartography_fragment(
                 else "e.g. Classic topographic DTK style with double frame and bottom legend",
                 key="tab4_ai_style_prompt",
             )
+            def _set_carto_ai_style_prompt(prompt_txt: str) -> None:
+                st.session_state["tab4_ai_style_prompt"] = prompt_txt
+
             qp1, qp2, qp3 = st.columns(3)
             with qp1:
-                if st.button("DTK topografska" if lang == "sl" else "DTK Topographic", width="stretch", key="tab4_ai_qp_dtk"):
-                    st.session_state["tab4_ai_style_prompt"] = "Slog državne topografske karte DTK z dvojnim okvirjem in legendo spodaj"
+                st.button(
+                    "DTK topografska" if lang == "sl" else "DTK Topographic",
+                    width="stretch",
+                    key="tab4_ai_qp_dtk",
+                    on_click=_set_carto_ai_style_prompt,
+                    args=("Slog državne topografske karte DTK z dvojnim okvirjem in legendo spodaj",),
+                )
             with qp2:
-                if st.button("Magistrska" if lang == "sl" else "Thesis Clean", width="stretch", key="tab4_ai_qp_thesis"):
-                    st.session_state["tab4_ai_style_prompt"] = "Čist akademski slog za magistrsko nalogo s pregledno karto"
+                st.button(
+                    "Magistrska" if lang == "sl" else "Thesis Clean",
+                    width="stretch",
+                    key="tab4_ai_qp_thesis",
+                    on_click=_set_carto_ai_style_prompt,
+                    args=("Čist akademski slog za magistrsko nalogo s pregledno karto",),
+                )
             with qp3:
-                if st.button("Krizna temna" if lang == "sl" else "Dark Crisis", width="stretch", key="tab4_ai_qp_dark"):
-                    st.session_state["tab4_ai_style_prompt"] = "Temna tehnična krizna karta z dvojnim okvirjem in kompasno rožo"
+                st.button(
+                    "Krizna temna" if lang == "sl" else "Dark Crisis",
+                    width="stretch",
+                    key="tab4_ai_qp_dark",
+                    on_click=_set_carto_ai_style_prompt,
+                    args=("Temna tehnična krizna karta z dvojnim okvirjem in kompasno rožo",),
+                )
 
             if st.button(
                 "✨ Prilagodi slog karte z AI" if lang == "sl" else "✨ Adapt Map Style with AI",
@@ -13041,10 +13080,18 @@ def main() -> None:
     )
     _ram_lims_main = get_dynamic_aoi_limits(sensor, _cur_res_main)
     _max_rad_main = _get_effective_max_radius_m(sensor, _cur_res_main)
+    _pending_r_main = st.session_state.pop("_pending_aoi_radius_m", None)
+    if _pending_r_main is not None:
+        _clamped_pend_r = max(500, min(int(_pending_r_main), _max_rad_main))
+        st.session_state["map_radius_m"] = _clamped_pend_r
+        st.session_state["ws1_map_radius_slider"] = _clamped_pend_r
+        st.session_state["ws2_aoi_map_radius_slider"] = _clamped_pend_r
     if int(st.session_state.get("map_radius_m", 2000)) > _max_rad_main:
         st.session_state["map_radius_m"] = _max_rad_main
     if int(st.session_state.get("ws1_map_radius_slider", 2000)) > _max_rad_main:
         st.session_state["ws1_map_radius_slider"] = _max_rad_main
+    if int(st.session_state.get("ws2_aoi_map_radius_slider", 2000)) > _max_rad_main:
+        st.session_state["ws2_aoi_map_radius_slider"] = _max_rad_main
 
     (
         aoi_mode_key,
