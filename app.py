@@ -831,6 +831,61 @@ def _fmt_index_pill(code: str, lang: str) -> str:
     return code
 
 
+_INDEX_SELECTBOX_LABELS_SL: dict[str, str] = {
+    "RGB": "Naravne barve (RGB)",
+    "NIR": "NIR (lažne barve)",
+    "NDVI": "NDVI — Vegetacija",
+    "EVI": "EVI — Gosta vegetacija",
+    "SAVI": "SAVI — Redka vegetacija / tla",
+    "NDMI": "NDMI — Vlažnost vegetacije",
+    "NDRE": "NDRE — Klorofil (rdeči rob)",
+    "NDWI": "NDWI — Voda",
+    "MNDWI": "MNDWI — Voda v mestih",
+    "NDSI": "NDSI — Sneg in led",
+    "NDBI": "NDBI — Pozidanost",
+    "BSI": "BSI — Gola tla",
+    "NBR": "NBR — Požarišča",
+    "BAI": "BAI — Sveža požarišča",
+    "LST": "LST — Temperatura površja [°C]",
+    "VV": "VV — SAR odbojnost [dB]",
+    "VH": "VH — SAR križna pol. [dB]",
+    "VV_VH": "VV/VH — SAR razmerje [dB]",
+}
+_INDEX_SELECTBOX_LABELS_EN: dict[str, str] = {
+    "RGB": "True Color (RGB)",
+    "NIR": "NIR (False Color)",
+    "NDVI": "NDVI — Vegetation",
+    "EVI": "EVI — Enhanced Vegetation",
+    "SAVI": "SAVI — Soil-Adjusted Vegetation",
+    "NDMI": "NDMI — Canopy Moisture",
+    "NDRE": "NDRE — Red-Edge Chlorophyll",
+    "NDWI": "NDWI — Open Water",
+    "MNDWI": "MNDWI — Urban Water",
+    "NDSI": "NDSI — Snow & Ice",
+    "NDBI": "NDBI — Built-Up / Urban",
+    "BSI": "BSI — Bare Soil",
+    "NBR": "NBR — Burn Ratio",
+    "BAI": "BAI — Burned Area",
+    "LST": "LST — Land Surface Temp [°C]",
+    "VV": "VV — SAR Backscatter [dB]",
+    "VH": "VH — SAR Cross-Pol [dB]",
+    "VV_VH": "VV/VH — SAR Ratio [dB]",
+}
+
+
+def _fmt_index_selectbox_opt(code: str, lang: str) -> str:
+    """Clean human-readable label for spectral index / layer st.selectbox dropdowns."""
+    c_u = str(code or "").strip().upper()
+    tbl = _INDEX_SELECTBOX_LABELS_EN if lang == "en" else _INDEX_SELECTBOX_LABELS_SL
+    if c_u in tbl:
+        return tbl[c_u]
+    meta = SPECTRAL_INDICES_META.get(c_u)
+    if meta:
+        nm = meta.get("name_en" if lang == "en" else "name_sl", c_u)
+        return f"{c_u} — {nm}"
+    return _fmt_index_pill(str(code), lang)
+
+
 def _render_index_info_card(
     index_code: str,
     lang: str,
@@ -2721,6 +2776,16 @@ def _sync_yearly_season_state(source_key: str | None = None, explicit_season: st
         st.session_state["pending_reset_scene_widgets"] = True
 
 
+WS2_DATE_PRESET_KEYS: tuple[str, ...] = ("6m", "2y", "5y", "10y", "1984_landsat")
+WS2_DATE_PRESET_I18N: dict[str, str] = {
+    "6m": "t3_preset_6m",
+    "2y": "t3_preset_2y",
+    "5y": "t3_preset_5y",
+    "10y": "t3_preset_10y",
+    "1984_landsat": "t3_preset_1984",
+}
+
+
 def _apply_tab3_date_preset(preset_code: str) -> None:
     """Hitro nastavi časovno obdobje (in pri 1984/1990+ samodejno preklopi na Landsat + Letno) v Zavihku 3."""
     today = date.today()
@@ -2742,15 +2807,37 @@ def _apply_tab3_date_preset(preset_code: str) -> None:
     st.session_state["tab3_end_date"] = today
 
 
+def _detect_active_tab3_date_preset(start_d: date | None, end_d: date | None) -> str | None:
+    """Detect which quick time-range preset matches the current WS2 start/end dates."""
+    if not isinstance(start_d, date) or not isinstance(end_d, date):
+        return None
+    today = date.today()
+    if abs((today - end_d).days) > 3:
+        return None
+    if start_d <= date(1984, 1, 10):
+        return "1984_landsat"
+    for code, days in (("6m", 183), ("2y", 730), ("5y", 1826), ("10y", 3652)):
+        if abs((start_d - (today - timedelta(days=days))).days) <= 7:
+            return code
+    return None
+
+
+def _on_tab3_date_preset_pill_change() -> None:
+    picked = st.session_state.get("tab3_date_preset_pills")
+    if picked in WS2_DATE_PRESET_KEYS:
+        _apply_tab3_date_preset(str(picked))
+
+
 def _apply_snow_glacier_preset(preset_key: str) -> None:
     """1-klik preklop na ledeniški / snežni primer: nastavi AOI, Avto-UTM CRS in indeks NDSI."""
     spec = SNOW_GLACIER_PRESETS.get(preset_key)
     if spec is None:
         return
+    snapped_r = _snap_radius_to_step(int(spec["radius_m"]), max_rad_m=LARGE_AOI_MIN_RADIUS_CAP_M)
     st.session_state["map_lat"] = float(spec["lat"])
     st.session_state["map_lon"] = float(spec["lon"])
-    st.session_state["map_radius_m"] = int(spec["radius_m"])
-    st.session_state["_pending_aoi_radius_m"] = int(spec["radius_m"])
+    st.session_state["map_radius_m"] = snapped_r
+    st.session_state["_pending_aoi_radius_m"] = snapped_r
     st.session_state["active_location_label"] = t(spec["label_key"])
     st.session_state["pending_aoi_mode"] = "map"
     st.session_state["drawn_polygon_4326"] = None
@@ -2777,7 +2864,8 @@ def _apply_continental_preset(preset_key: str) -> None:
     target_sensor = str(spec["sensor"])
     target_res = int(spec["res_m"])
     dyn_lims = get_dynamic_aoi_limits(target_sensor, target_res)
-    clamped_r = min(int(spec["radius_m"]), int(dyn_lims["max_radius_m"]))
+    eff_max_r = _get_effective_max_radius_m(target_sensor, target_res)
+    clamped_r = _snap_radius_to_step(min(int(spec["radius_m"]), int(dyn_lims["max_radius_m"])), max_rad_m=eff_max_r)
     default_idx = "NDVI" if preset_key == "amazon_rondonia" else "NDSI"
 
     st.session_state["selected_sensor"] = target_sensor
@@ -2981,7 +3069,9 @@ def _scene_touch_picker(
     lang: str,
     page_size: int = 12,
 ) -> int:
-    """100 % dotiku prijazen izbirnik posnetka (◀ Prejšnji / Naslednji ▶ + st.pills), brez virtualne tipkovnice."""
+    """Čist 1-vrstični izbirnik satelitskega posnetka ([◀ Prejšnji | st.selectbox | Naslednji ▶]) brez virtualne tipkovnice."""
+    _ = pill_labels
+    _ = page_size
     if num_scenes <= 0:
         return 0
 
@@ -2993,32 +3083,28 @@ def _scene_touch_picker(
         cur_idx = clamped_default
     if cur_idx < 0 or cur_idx >= num_scenes:
         cur_idx = clamped_default
+
+    sb_key = f"__scene_sb_{key}"
     st.session_state[key] = cur_idx
-
-    page_key = f"__scene_page_{key}"
-    last_idx_key = f"__scene_last_idx_{key}"
-    pill_widget_key = f"__scene_pill_{key}"
-    num_pages = max(1, (num_scenes + page_size - 1) // page_size)
-    idx_page = cur_idx // page_size
-
-    if st.session_state.get(last_idx_key) != cur_idx or page_key not in st.session_state:
-        st.session_state[page_key] = idx_page
-        st.session_state[last_idx_key] = cur_idx
-        st.session_state[pill_widget_key] = cur_idx
-    else:
-        cur_pg = int(st.session_state.get(page_key, idx_page))
-        if cur_pg < 0 or cur_pg >= num_pages:
-            st.session_state[page_key] = idx_page
+    st.session_state[sb_key] = cur_idx
 
     def _step_scene(delta: int) -> None:
         nxt = max(0, min(num_scenes - 1, int(st.session_state.get(key, 0)) + delta))
         st.session_state[key] = nxt
-        st.session_state[page_key] = nxt // page_size
-        st.session_state[last_idx_key] = nxt
-        st.session_state[pill_widget_key] = nxt
+        st.session_state[sb_key] = nxt
+
+    def _on_sb_pick() -> None:
+        picked = st.session_state.get(sb_key)
+        if picked is not None:
+            try:
+                p_int = int(picked)
+            except (TypeError, ValueError):
+                p_int = cur_idx
+            p_int = max(0, min(num_scenes - 1, p_int))
+            st.session_state[key] = p_int
 
     st.markdown(f"**{label}**")
-    c_prev, c_badge, c_next = st.columns([0.95, 2.2, 0.95], vertical_alignment="center")
+    c_prev, c_sb, c_next = st.columns([0.85, 2.5, 0.85], vertical_alignment="center")
     with c_prev:
         st.button(
             t("btn_prev_scene", lang=lang),
@@ -3028,13 +3114,14 @@ def _scene_touch_picker(
             on_click=_step_scene,
             args=(-1,),
         )
-    with c_badge:
-        st.markdown(
-            f'<div style="background:#F0FDFA;border:1px solid #99F6E4;border-radius:8px;'
-            f'padding:6px 10px;text-align:center;color:#0F172A;font-size:0.86rem;">'
-            f'<span style="color:#0F766E;font-weight:700;">{cur_idx + 1}/{num_scenes}</span> · '
-            f'{scene_labels[cur_idx]}</div>',
-            unsafe_allow_html=True,
+    with c_sb:
+        st.selectbox(
+            label,
+            options=list(range(num_scenes)),
+            format_func=lambda idx: f"{idx + 1}/{num_scenes} · {scene_labels[idx]}",
+            key=sb_key,
+            label_visibility="collapsed",
+            on_change=_on_sb_pick,
         )
     with c_next:
         st.button(
@@ -3045,65 +3132,6 @@ def _scene_touch_picker(
             on_click=_step_scene,
             args=(1,),
         )
-
-    active_page = int(st.session_state.get(page_key, idx_page))
-    if num_pages > 1:
-        page_opts = list(range(num_pages))
-
-        def _fmt_pg(p: int) -> str:
-            s_i = p * page_size + 1
-            e_i = min(num_scenes, (p + 1) * page_size)
-            return f"{s_i}–{e_i}"
-
-        active_page = int(
-            _touch_selector(
-                t("scene_page_label", lang=lang),
-                options=page_opts,
-                default=active_page,
-                format_func=_fmt_pg,
-                key=f"__pg_sel_{key}",
-                label_visibility="collapsed",
-                use_pills=True,
-            )
-        )
-        st.session_state[page_key] = active_page
-
-    start_i = active_page * page_size
-    end_i = min(num_scenes, start_i + page_size)
-    page_indices = list(range(start_i, end_i))
-
-    if hasattr(st, "pills"):
-        def _on_pill_pick() -> None:
-            picked = st.session_state.get(pill_widget_key)
-            if picked in page_indices:
-                st.session_state[key] = int(picked)
-                st.session_state[last_idx_key] = int(picked)
-
-        if st.session_state.get(pill_widget_key) not in page_indices:
-            st.session_state[pill_widget_key] = cur_idx if cur_idx in page_indices else None
-
-        st.pills(
-            label,
-            options=page_indices,
-            selection_mode="single",
-            format_func=lambda idx: pill_labels[idx],
-            key=pill_widget_key,
-            label_visibility="collapsed",
-            on_change=_on_pill_pick,
-        )
-    else:
-        picked = st.radio(
-            label,
-            options=page_indices,
-            index=page_indices.index(cur_idx) if cur_idx in page_indices else 0,
-            format_func=lambda idx: pill_labels[idx],
-            horizontal=True,
-            key=f"__radio_{key}",
-            label_visibility="collapsed",
-        )
-        if picked in page_indices:
-            st.session_state[key] = int(picked)
-            st.session_state[last_idx_key] = int(picked)
 
     return int(st.session_state[key])
 
@@ -3609,6 +3637,8 @@ def _build_aoi_folium_map(
         basemap_key=basemap_key,
     )
 
+    _ = interactive_hint
+
     if polygon_geojson_4326 is not None:
         folium.GeoJson(
             data={"type": "Feature", "geometry": polygon_geojson_4326, "properties": {}},
@@ -3618,8 +3648,9 @@ def _build_aoi_folium_map(
                 "weight": 2.5,
                 "fillColor": "#0F766E",
                 "fillOpacity": 0.22,
+                "interactive": False,
             },
-            tooltip=t("map_tooltip_aoi_gj"),
+            interactive=False,
         ).add_to(fmap)
     elif bbox_3794 is not None:
         eff_map_crs, _ = get_best_metric_crs(float(center_lat), float(center_lon), mode="auto")
@@ -3631,7 +3662,7 @@ def _build_aoi_folium_map(
             fill=True,
             fill_color="#0F766E",
             fill_opacity=0.18,
-            tooltip=t("map_tooltip_aoi_d96"),
+            interactive=False,
         ).add_to(fmap)
     elif bbox_4326 is not None:
         min_lon, min_lat, max_lon, max_lat = bbox_4326
@@ -3642,10 +3673,9 @@ def _build_aoi_folium_map(
             fill=True,
             fill_color="#0F766E",
             fill_opacity=0.18,
-            tooltip=t("map_tooltip_aoi_gj"),
+            interactive=False,
         ).add_to(fmap)
 
-    tooltip_txt = t("map_tooltip_center_move") if interactive_hint else t("map_tooltip_center")
     folium.CircleMarker(
         location=[center_lat, center_lon],
         radius=6,
@@ -3654,7 +3684,7 @@ def _build_aoi_folium_map(
         fill=True,
         fill_color="#0F766E",
         fill_opacity=0.95,
-        tooltip=tooltip_txt,
+        interactive=False,
     ).add_to(fmap)
 
     MeasureControl(
@@ -3693,8 +3723,9 @@ def _build_draw_folium_map(
                 "weight": 2.5,
                 "fillColor": "#0F766E",
                 "fillOpacity": 0.22,
+                "interactive": False,
             },
-            tooltip=t("map_tooltip_aoi_gj"),
+            interactive=False,
         ).add_to(fmap)
 
     Draw(
@@ -4859,6 +4890,39 @@ def _resolve_active_aoi_state(
 
 STAC_MAX_OPTICAL_KM2: float = 250.0
 LARGE_AOI_MIN_RADIUS_CAP_M: int = 250_000
+RADIUS_STEPS_M: tuple[int, ...] = (
+    500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000,
+    10000, 15000, 25000, 40000, 60000, 100000, 150000, 200000, 250000,
+)
+_RADIUS_MODIS_EXTRA_STEPS_M: tuple[int, ...] = (
+    350000, 550000, 750000, 1000000, 1500000,
+)
+
+
+def _get_radius_steps_for_cap(max_rad_m: int) -> list[int]:
+    """Return non-linear logarithmic radius options up to ``max_rad_m``."""
+    cap = max(500, int(max_rad_m))
+    pool = list(RADIUS_STEPS_M)
+    if cap > RADIUS_STEPS_M[-1]:
+        pool.extend(_RADIUS_MODIS_EXTRA_STEPS_M)
+    opts = [r for r in pool if r <= cap]
+    return opts if opts else [500]
+
+
+def _snap_radius_to_step(val_m: int | float | None, *, max_rad_m: int | None = None) -> int:
+    """Snap any AOI radius in meters to the nearest step in ``RADIUS_STEPS_M``."""
+    steps = _get_radius_steps_for_cap(max_rad_m) if max_rad_m is not None else list(RADIUS_STEPS_M)
+    try:
+        v = float(val_m) if val_m is not None else 2000.0
+    except (TypeError, ValueError):
+        v = 2000.0
+    return int(min(steps, key=lambda s: abs(s - v)))
+
+
+def _format_radius_step(m: int) -> str:
+    """Format radius step cleanly in meters (< 1 km) or kilometers."""
+    m_i = int(m)
+    return f"{m_i} m" if m_i < 1000 else (f"{m_i / 1000:.1f} km" if m_i % 1000 else f"{m_i // 1000} km")
 
 
 def _is_gee_engine_active() -> bool:
@@ -5328,7 +5392,7 @@ def _sync_ws1_radius(source_key: str = "ws1_map_radius_slider") -> None:
         cur_sensor = str(st.session_state.get("selected_sensor", SENSOR_S2))
         cur_res = float(st.session_state.get("selected_resolution", SENSOR_META.get(cur_sensor, {}).get("default_res", 10)))
         max_r = _get_effective_max_radius_m(cur_sensor, cur_res)
-        clamped = max(500, min(int(val), max_r))
+        clamped = _snap_radius_to_step(val, max_rad_m=max_r)
         st.session_state["map_radius_m"] = clamped
         st.session_state["ws1_map_radius_slider"] = clamped
         st.session_state["ws2_aoi_map_radius_slider"] = clamped
@@ -5352,7 +5416,7 @@ def _apply_slovenia_preset_ws1(preset_name: str) -> None:
         )
     )
     max_r = _get_effective_max_radius_m(cur_sensor, cur_res)
-    clamped_r = max(500, min(int(spec["radius_m"]), max_r))
+    clamped_r = _snap_radius_to_step(int(spec["radius_m"]), max_rad_m=max_r)
     st.session_state["map_lat"] = float(spec["lat"])
     st.session_state["map_lon"] = float(spec["lon"])
     st.session_state["map_radius_m"] = clamped_r
@@ -5557,15 +5621,17 @@ def _render_interactive_aoi_section(
                 pend_r_sec = st.session_state.pop("_pending_aoi_radius_m", None)
                 if pend_r_sec is not None:
                     st.session_state["map_radius_m"] = int(pend_r_sec)
-                cur_rad = max(500, min(int(st.session_state.get("map_radius_m", 2000)), max_rad_m))
+                radius_opts = _get_radius_steps_for_cap(max_rad_m)
+                cur_rad = _snap_radius_to_step(
+                    st.session_state.get("map_radius_m", 2000),
+                    max_rad_m=max_rad_m,
+                )
                 st.session_state["map_radius_m"] = cur_rad
                 st.session_state[rad_slider_key] = cur_rad
-                rad_step = 5000 if max_rad_m >= 100_000 else (1000 if max_rad_m >= 25_000 else 250)
-                st.slider(
+                st.select_slider(
                     t("radius_label"),
-                    min_value=500,
-                    max_value=max_rad_m,
-                    step=rad_step,
+                    options=radius_opts,
+                    format_func=_format_radius_step,
                     key=rad_slider_key,
                     on_change=_sync_ws1_radius,
                     args=(rad_slider_key,),
@@ -13052,10 +13118,11 @@ def _apply_project_payload_to_session(payload: dict[str, Any]) -> None:
                 pass
         if aoi.get("radius_m") is not None:
             try:
-                _max_r = int(get_ram_limits()["max_radius_m"])
-                r_val = max(250, min(int(aoi["radius_m"]), _max_r))
+                _max_r = max(LARGE_AOI_MIN_RADIUS_CAP_M, int(get_ram_limits()["max_radius_m"]))
+                r_val = _snap_radius_to_step(int(aoi["radius_m"]), max_rad_m=_max_r)
                 st.session_state["map_radius_m"] = r_val
                 st.session_state["ws1_map_radius_slider"] = r_val
+                st.session_state["ws2_aoi_map_radius_slider"] = r_val
             except (TypeError, ValueError):
                 pass
         poly = aoi.get("custom_polygon_geojson")
@@ -13343,14 +13410,9 @@ def _render_sidebar_user_profile_card(lang: str) -> None:
                 )
             )
 
-        # Compact Gemini API & Model settings (accessible to both Guests and Logged-in users)
-        _render_sidebar_gemini_settings(lang)
-        # Compact Optional Google Earth Engine settings (100% optional, session-only secrets)
-        _render_sidebar_gee_settings(lang)
 
-
-def _render_sidebar_gee_settings(lang: str) -> None:
-    """Render compact collapsible '🌍 Google Earth Engine (Opcijsko)' expander in Sidebar."""
+def _render_sidebar_gee_settings(lang: str, *, use_expander: bool = True) -> None:
+    """Render compact collapsible '🌍 Google Earth Engine (Opcijsko)' panel in Sidebar."""
     if not st.session_state.get("_gee_secrets_checked"):
         st.session_state["_gee_secrets_checked"] = True
         try:
@@ -13367,7 +13429,10 @@ def _render_sidebar_gee_settings(lang: str) -> None:
     mode_cur = str(st_gee.get("mode") or "none")
     err_cur = str(st_gee.get("error") or "")
 
-    with st.expander(t("gee_sidebar_expander", lang=lang), expanded=False):
+    _gee_ctx = st.expander(t("gee_sidebar_expander", lang=lang), expanded=False) if use_expander else st.container()
+    with _gee_ctx:
+        if not use_expander:
+            st.markdown(f"**{t('gee_sidebar_expander', lang=lang)}**")
         if connected:
             proj_badge = (
                 f"Streamlit Secrets · {proj_cur or 'GEE'}"
@@ -13433,8 +13498,8 @@ def _render_sidebar_gee_settings(lang: str) -> None:
             )
 
 
-def _render_sidebar_gemini_settings(lang: str) -> tuple[str | None, str, str]:
-    """Render the compact collapsible '⚙️ Gemini API in model' panel inside the Sidebar Profile card."""
+def _render_sidebar_gemini_settings(lang: str, *, use_expander: bool = True) -> tuple[str | None, str, str]:
+    """Render the compact collapsible '⚙️ Gemini API in model' panel inside the Sidebar."""
     preset_ids: list[str] = [m["id"] for m in GEMINI_MODEL_OPTIONS]
     mod_lbl_key = "label_en" if lang == "en" else "label_sl"
     preset_lbl_map = {m["id"]: m[mod_lbl_key] for m in GEMINI_MODEL_OPTIONS}
@@ -13442,7 +13507,10 @@ def _render_sidebar_gemini_settings(lang: str) -> tuple[str | None, str, str]:
     if st.session_state.get("gemini_model") not in preset_ids:
         st.session_state["gemini_model"] = DEFAULT_GEMINI_MODEL
 
-    with st.expander(t("ai_sidebar_gemini_expander", lang=lang), expanded=False):
+    _gemini_ctx = st.expander(t("ai_sidebar_gemini_expander", lang=lang), expanded=False) if use_expander else st.container()
+    with _gemini_ctx:
+        if not use_expander:
+            st.markdown(f"**{t('ai_sidebar_gemini_expander', lang=lang)}**")
         selected_mod_choice = _touch_selector(
             t("ai_model_select_label", lang=lang),
             options=preset_ids,
@@ -13814,6 +13882,7 @@ def main() -> None:
             "__scene_page_",
             "__scene_last_idx_",
             "__scene_pill_",
+            "__scene_sb_",
             "__pg_sel_",
             "__multi_pg_",
             "__multi_pills_",
@@ -13827,7 +13896,7 @@ def main() -> None:
     _clamp_dates_for_sensor(sensor)
 
     cur_lang_pre = str(st.session_state.get("lang", "sl"))
-    # Enforce dynamic pixel-budget radius cap before resolving AOI so MODIS & coarse overviews unlock larger extents
+    # Enforce dynamic pixel-budget radius cap & snap to stepped logarithmic options before resolving AOI
     _cur_res_main = float(
         st.session_state.get("selected_resolution", sensor_cfg["default_res"])
     )
@@ -13835,16 +13904,21 @@ def main() -> None:
     _max_rad_main = _get_effective_max_radius_m(sensor, _cur_res_main)
     _pending_r_main = st.session_state.pop("_pending_aoi_radius_m", None)
     if _pending_r_main is not None:
-        _clamped_pend_r = max(500, min(int(_pending_r_main), _max_rad_main))
+        _clamped_pend_r = _snap_radius_to_step(_pending_r_main, max_rad_m=_max_rad_main)
         st.session_state["map_radius_m"] = _clamped_pend_r
         st.session_state["ws1_map_radius_slider"] = _clamped_pend_r
         st.session_state["ws2_aoi_map_radius_slider"] = _clamped_pend_r
-    if int(st.session_state.get("map_radius_m", 2000)) > _max_rad_main:
-        st.session_state["map_radius_m"] = _max_rad_main
-    if int(st.session_state.get("ws1_map_radius_slider", 2000)) > _max_rad_main:
-        st.session_state["ws1_map_radius_slider"] = _max_rad_main
-    if int(st.session_state.get("ws2_aoi_map_radius_slider", 2000)) > _max_rad_main:
-        st.session_state["ws2_aoi_map_radius_slider"] = _max_rad_main
+    st.session_state["map_radius_m"] = _snap_radius_to_step(
+        st.session_state.get("map_radius_m", 2000), max_rad_m=_max_rad_main
+    )
+    if "ws1_map_radius_slider" in st.session_state:
+        st.session_state["ws1_map_radius_slider"] = _snap_radius_to_step(
+            st.session_state.get("ws1_map_radius_slider"), max_rad_m=_max_rad_main
+        )
+    if "ws2_aoi_map_radius_slider" in st.session_state:
+        st.session_state["ws2_aoi_map_radius_slider"] = _snap_radius_to_step(
+            st.session_state.get("ws2_aoi_map_radius_slider"), max_rad_m=_max_rad_main
+        )
 
     (
         aoi_mode_key,
@@ -13906,6 +13980,38 @@ def main() -> None:
         target_crs_pre, _ = get_best_metric_crs(float(center_lat), float(center_lon), mode=crs_mode_cur)
         sel_res_pre = int(st.session_state.get("selected_resolution", sensor_cfg["default_res"]))
 
+        # Tiha enkratna inicializacija Google Earth Engine iz Streamlit Secrets
+        if not st.session_state.get("_gee_secrets_checked"):
+            st.session_state["_gee_secrets_checked"] = True
+            try:
+                ensure_gee_initialized()
+            except Exception:
+                pass
+        _sb_preset_ids: list[str] = [m["id"] for m in GEMINI_MODEL_OPTIONS]
+        if st.session_state.get("gemini_model") not in _sb_preset_ids:
+            st.session_state["gemini_model"] = DEFAULT_GEMINI_MODEL
+        _sb_api_key, _ = get_active_gemini_api_key(
+            st.session_state.get("gemini_api_key_free") or st.session_state.get("tab6_gemini_key")
+        )
+        _sb_has_gemini = bool(_sb_api_key)
+        _sb_has_gee = bool(is_gee_ready())
+        _sb_eff_model = resolve_gemini_model_id(
+            str(st.session_state.get("gemini_model") or DEFAULT_GEMINI_MODEL),
+            custom_id=str(st.session_state.get("gemini_custom_model") or ""),
+        )
+        _sb_model_names = {
+            "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+            "gemini-3.8-flash": "Gemini 3.8 Flash",
+            "gemini-3.6-flash": "Gemini 3.6 Flash",
+        }
+        _sb_model_lbl = _sb_model_names.get(_sb_eff_model, _sb_eff_model)
+        if lang == "sl":
+            _conn_lbl = "Povezava"
+            _conn_val = f"{_sb_model_lbl if _sb_has_gemini else 'Lokalni AI'} · {'GEE aktiven' if _sb_has_gee else 'STAC'}"
+        else:
+            _conn_lbl = "Connection"
+            _conn_val = f"{_sb_model_lbl if _sb_has_gemini else 'Local AI'} · {'GEE active' if _sb_has_gee else 'STAC'}"
+
         # --- 1. Kompakten Aktivni kontekst (Status Card) ---
         runtime_env = get_runtime_environment()
         env_mode = str(runtime_env["mode"])
@@ -13925,6 +14031,7 @@ def main() -> None:
         area_ha = area_km2 * 100.0
         area_ctx_str = f"{area_km2:,.1f} km² ({area_ha:,.0f} ha)" if bbox_4326 is not None else "—"
         safe_loc = str(loc_label).replace("<", "&lt;").replace(">", "&gt;")
+        safe_conn_val = str(_conn_val).replace("<", "&lt;").replace(">", "&gt;")
         st.markdown(
             f'<div class="sb-status-card">'
             f'<div class="sb-status-title">{t("sb_context_title")}</div>'
@@ -13939,11 +14046,24 @@ def main() -> None:
             f'<span class="sb-status-val">{format_crs_label(target_crs_pre, short=True)}</span>'
             f'<span class="sb-status-key">{t("sb_ctx_res")}</span>'
             f'<span class="sb-status-val">{sel_res_pre} m</span>'
+            f'<span class="sb-status-key">{_conn_lbl}</span>'
+            f'<span class="sb-status-val" title="{safe_conn_val}">{safe_conn_val}</span>'
             f'</div>'
             f'<div class="{env_badge_cls}">{env_badge_text}</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
+
+        # Rezervni nastavitvi API/GEE prikažemo v enem skrčenem razdelku SAMO, če secrets manjkajo
+        if not _sb_has_gemini or not _sb_has_gee:
+            _fb_exp_lbl = "⚙️ Ročna nastavitev API / GEE" if lang == "sl" else "⚙️ Manual API / GEE Setup"
+            with st.expander(_fb_exp_lbl, expanded=False):
+                if not _sb_has_gemini:
+                    _render_sidebar_gemini_settings(lang, use_expander=False)
+                if not _sb_has_gemini and not _sb_has_gee:
+                    st.divider()
+                if not _sb_has_gee:
+                    _render_sidebar_gee_settings(lang, use_expander=False)
 
     # Automatic processing defaults resolved cleanly from session_state (no duplicate sidebar Global Settings)
     res_options: list[int] = list(sensor_cfg["res_options"])
@@ -15715,48 +15835,18 @@ def main() -> None:
                         args=("tab3_max_cloud",),
                     )
 
-            # Hitri prednastavljeni časovni gumbi (6m, 2y, 5y, 10y, 1984–danes Landsat)
-            p1, p2, p3, p4, p5 = st.columns([0.9, 0.9, 0.9, 0.85, 1.45])
-            with p1:
-                st.button(
-                    t("t3_preset_6m"),
-                    width="stretch",
-                    key="t3_btn_preset_6m",
-                    on_click=_apply_tab3_date_preset,
-                    args=("6m",),
-                )
-            with p2:
-                st.button(
-                    t("t3_preset_2y"),
-                    width="stretch",
-                    key="t3_btn_preset_2y",
-                    on_click=_apply_tab3_date_preset,
-                    args=("2y",),
-                )
-            with p3:
-                st.button(
-                    t("t3_preset_5y"),
-                    width="stretch",
-                    key="t3_btn_preset_5y",
-                    on_click=_apply_tab3_date_preset,
-                    args=("5y",),
-                )
-            with p4:
-                st.button(
-                    t("t3_preset_10y"),
-                    width="stretch",
-                    key="t3_btn_preset_10y",
-                    on_click=_apply_tab3_date_preset,
-                    args=("10y",),
-                )
-            with p5:
-                st.button(
-                    t("t3_preset_1984"),
-                    width="stretch",
-                    key="t3_btn_preset_1984",
-                    on_click=_apply_tab3_date_preset,
-                    args=("1984_landsat",),
-                )
+            # Hitri prednastavljeni časovni gumbi (6m, 2y, 5y, 10y, 1984–danes Landsat) z jasnim aktivnim stanjem
+            active_t3_preset = _detect_active_tab3_date_preset(t3_start, t3_end)
+            st.session_state["tab3_date_preset_pills"] = active_t3_preset
+            st.pills(
+                "Časovno obdobje" if lang == "sl" else "Time range",
+                options=list(WS2_DATE_PRESET_KEYS),
+                selection_mode="single",
+                format_func=lambda code, _l=lang: t(WS2_DATE_PRESET_I18N[code], lang=_l),
+                key="tab3_date_preset_pills",
+                on_change=_on_tab3_date_preset_pill_change,
+                label_visibility="collapsed",
+            )
 
             with st.expander(t("snow_presets_header"), expanded=False):
                 st.caption(t("snow_presets_hint"))
@@ -15932,13 +16022,18 @@ def main() -> None:
                     with st.container(border=True):
                         g_c1, g_c2, g_c3 = st.columns([1.4, 0.8, 0.9], vertical_alignment="bottom")
                         with g_c1:
-                            gee_ws3_idx = _touch_selector(
-                                t("index_select_label"),
-                                options=list(GEE_SUPPORTED_INDICES),
-                                default="NDVI",
-                                format_func=_fmt_metric_pill,
+                            _gee_idx_opts = list(GEE_SUPPORTED_INDICES)
+                            if (
+                                "ws3_gee_index_select" in st.session_state
+                                and st.session_state["ws3_gee_index_select"] not in _gee_idx_opts
+                            ):
+                                del st.session_state["ws3_gee_index_select"]
+                            gee_ws3_idx = st.selectbox(
+                                "Izberite spektralni indeks" if lang == "sl" else "Select spectral index",
+                                options=_gee_idx_opts,
+                                index=0,
+                                format_func=lambda c, _l=lang: _fmt_index_selectbox_opt(c, _l),
                                 key="ws3_gee_index_select",
-                                use_pills=True,
                             )
                         with g_c2:
                             gee_ws3_frames = st.slider(
@@ -16022,13 +16117,19 @@ def main() -> None:
                             [1.35, 0.95, 0.8], vertical_alignment="bottom"
                         )
                         with col_ts_idx:
-                            ts_metric_key = _touch_selector(
+                            ts_metric_widget_key = f"tab3_ts_metric_{active_sensor}"
+                            _ts_metric_opts = list(metric_options)
+                            if (
+                                ts_metric_widget_key in st.session_state
+                                and st.session_state[ts_metric_widget_key] not in _ts_metric_opts
+                            ):
+                                del st.session_state[ts_metric_widget_key]
+                            ts_metric_key = st.selectbox(
                                 metric_label_title,
-                                options=metric_options,
-                                default=metric_options[0],
-                                format_func=_fmt_metric_pill,
-                                key=f"tab3_ts_metric_{active_sensor}",
-                                use_pills=True,
+                                options=_ts_metric_opts,
+                                index=0,
+                                format_func=lambda c, _l=lang: _fmt_index_selectbox_opt(c, _l),
+                                key=ts_metric_widget_key,
                             )
                         with col_ts_ep:
                             total_available = len(items)
@@ -16315,11 +16416,7 @@ def main() -> None:
                         return f"{d_s} · {_s_short_ws2} ({cc_lbl}: {cc_v:.0f} %)"
 
                     def _fmt_ws2_layer_opt(code: str, _lang: str = lang) -> str:
-                        if code == "RGB":
-                            return "Naravne barve (RGB)" if _lang == "sl" else "True Color (RGB)"
-                        if code == "NIR":
-                            return "NIR (lažne barve)" if _lang == "sl" else "NIR (False Color)"
-                        return _fmt_index_pill(code, _lang)
+                        return _fmt_index_selectbox_opt(code, _lang)
 
                     # Sanitize stale date indices when AOI/search results change
                     t1_key = f"ws2_comp_t1_{active_sensor}"
@@ -16637,21 +16734,24 @@ def main() -> None:
                     else:
                         tl_layer_options = ["RGB", "NIR", *t3_opt_indices]
 
-                    def _fmt_tl_layer_pill(code: str, _lang: str = lang) -> str:
-                        return _fmt_index_pill(code, _lang)
+                    tl_layer_widget_key = f"tab3_tl_layer_{active_sensor}"
+                    if (
+                        tl_layer_widget_key in st.session_state
+                        and st.session_state[tl_layer_widget_key] not in tl_layer_options
+                    ):
+                        del st.session_state[tl_layer_widget_key]
 
                     with st.container(border=True):
                         col_tl_layer, col_tl_n, col_tl_spd = st.columns(
                             [1.65, 0.9, 0.9], vertical_alignment="bottom"
                         )
                         with col_tl_layer:
-                            tl_layer_code = _touch_selector(
-                                t("tl_layer_label"),
+                            tl_layer_code = st.selectbox(
+                                "Vizualni sloj za Timelapse" if lang == "sl" else "Visual layer for Timelapse",
                                 options=tl_layer_options,
-                                default=tl_layer_options[0],
-                                format_func=_fmt_tl_layer_pill,
-                                key=f"tab3_tl_layer_{active_sensor}",
-                                use_pills=True,
+                                index=0,
+                                format_func=lambda c, _l=lang: _fmt_index_selectbox_opt(c, _l),
+                                key=tl_layer_widget_key,
                             )
                         with col_tl_n:
                             avail_tl = len(items)
@@ -17251,7 +17351,7 @@ def main() -> None:
                     display_threads = [
                         th
                         for th in all_threads
-                        if th.get("messages") or str(th.get("id")) == active_tid
+                        if th.get("messages")
                     ]
                     search_q_hist = ""
                     if len(display_threads) >= 3:
@@ -17879,9 +17979,13 @@ def main() -> None:
 
                         # Sinhroniziraj geokodiran AOI & lokalni auto-UTM CRS (preskoči pri prenosu GNSS efemerid)
                         if (not is_ephem_exec) and ai_out.get("lat") is not None and ai_out.get("lon") is not None:
+                            _snapped_ai_r = _snap_radius_to_step(
+                                parsed_plan.get("radius_m", 2500),
+                                max_rad_m=LARGE_AOI_MIN_RADIUS_CAP_M,
+                            )
                             st.session_state["map_lat"] = round(float(ai_out["lat"]), 6)
                             st.session_state["map_lon"] = round(float(ai_out["lon"]), 6)
-                            st.session_state["map_radius_m"] = int(parsed_plan.get("radius_m", 2500))
+                            st.session_state["map_radius_m"] = _snapped_ai_r
                             st.session_state["active_location_label"] = str(
                                 ai_out.get("resolved_place") or parsed_plan.get("place_name") or ""
                             )
@@ -17890,7 +17994,8 @@ def main() -> None:
                                 str(ai_out.get("crs") or CRS_D96TM), short=True
                             )
                             pending_w = dict(st.session_state.get("_pending_widget_state") or {})
-                            pending_w["ws1_map_radius_slider"] = int(parsed_plan.get("radius_m", 2500))
+                            pending_w["ws1_map_radius_slider"] = _snapped_ai_r
+                            pending_w["ws2_aoi_map_radius_slider"] = _snapped_ai_r
                             if (
                                 not is_in_slovenia(float(ai_out["lat"]), float(ai_out["lon"]))
                                 and str(st.session_state.get("sidebar_crs_mode", "auto")) != "auto"
@@ -18173,9 +18278,8 @@ def main() -> None:
             _add_standard_basemaps(m_gnss, active_key="satellite", lang=lang)
             folium.Marker(
                 location=[g_lat_cur, g_lon_cur],
-                tooltip=_pin_lbl,
-                popup=_pin_lbl,
                 icon=folium.Icon(color="red", icon="crosshairs", prefix="fa"),
+                interactive=False,
             ).add_to(m_gnss)
             folium.Circle(
                 location=[g_lat_cur, g_lon_cur],
@@ -18184,6 +18288,7 @@ def main() -> None:
                 weight=2,
                 fill=True,
                 fill_opacity=0.10,
+                interactive=False,
             ).add_to(m_gnss)
             folium.LayerControl(position="topright").add_to(m_gnss)
             gnss_map_evt = st_folium(
