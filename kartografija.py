@@ -1990,6 +1990,7 @@ def render_geodetic_map(
     dpi: int | None = None,
     preview_dpi: int = 150,
     export_dpi: int = 300,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
     """Render a publication-grade geodetic map in strict metric projection (PNG + PDF).
 
@@ -2874,31 +2875,35 @@ def render_geodetic_map(
         png_preview_bytes = buf_prev.getvalue()
         buf_prev.close()
 
-        buf_hi = io.BytesIO()
-        fig.savefig(buf_hi, format="png", dpi=int(cfg["dpi_export"]), facecolor=sty["paper_bg"])
-        png_hires_bytes = buf_hi.getvalue()
-        buf_hi.close()
+        png_hires_bytes: bytes | None = None
+        pdf_bytes: bytes | None = None
+        if not preview_only:
+            buf_hi = io.BytesIO()
+            fig.savefig(buf_hi, format="png", dpi=int(cfg["dpi_export"]), facecolor=sty["paper_bg"])
+            png_hires_bytes = buf_hi.getvalue()
+            buf_hi.close()
 
-        buf_pdf = io.BytesIO()
-        fig.savefig(
-            buf_pdf,
-            format="pdf",
-            dpi=int(cfg["dpi_export"]),
-            facecolor=sty["paper_bg"],
-            metadata={
-                "Title": eff_title,
-                "Author": eff_author,
-                "Subject": f"{sensor_label} | {crs_title}",
-                "Creator": "Daljinsko zaznavanje — QGIS-Style Geodetic Composer",
-            },
-        )
-        pdf_bytes = buf_pdf.getvalue()
-        buf_pdf.close()
+            buf_pdf = io.BytesIO()
+            fig.savefig(
+                buf_pdf,
+                format="pdf",
+                dpi=int(cfg["dpi_export"]),
+                facecolor=sty["paper_bg"],
+                metadata={
+                    "Title": eff_title,
+                    "Author": eff_author,
+                    "Subject": f"{sensor_label} | {crs_title}",
+                    "Creator": "Daljinsko zaznavanje — QGIS-Style Geodetic Composer",
+                },
+            )
+            pdf_bytes = buf_pdf.getvalue()
+            buf_pdf.close()
 
         return {
             "png_preview_bytes": png_preview_bytes,
             "png_hires_bytes": png_hires_bytes,
             "pdf_bytes": pdf_bytes,
+            "is_hires_ready": bool(not preview_only),
             "scale_denom": int(scale_denom),
             "grid_spacing_m": int(eff_grid_m),
             "scalebar_length_m": int(scalebar_m),
