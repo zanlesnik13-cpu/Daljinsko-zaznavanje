@@ -423,6 +423,20 @@ _VALID_FRAME_STYLES = ("double_geodetic", "simple_thin", "none")
 _VALID_FONT_FAMILIES = ("IBM Plex Sans", "DejaVu Serif", "DejaVu Sans")
 _VALID_CUSTOM_SYMBOL_MODES = ("none", "logo", "replace_north")
 _FREE_POS_ELEMENTS = ("title", "north", "scale", "legend", "inset", "custom_symbol")
+_FREE_POS_ALIASES: dict[str, str] = {
+    "title": "title",
+    "north": "north",
+    "north_arrow": "north",
+    "scale": "scale",
+    "scale_bar": "scale",
+    "scalebar": "scale",
+    "legend": "legend",
+    "inset": "inset",
+    "inset_map": "inset",
+    "custom_symbol": "custom_symbol",
+    "custom_logo": "custom_symbol",
+    "logo": "custom_symbol",
+}
 _DEFAULT_FREE_POSITIONS: dict[str, dict[str, float]] = {
     "title": {"x": 0.05, "y": 0.93},
     "north": {"x": 0.88, "y": 0.84},
@@ -431,6 +445,45 @@ _DEFAULT_FREE_POSITIONS: dict[str, dict[str, float]] = {
     "inset": {"x": 0.87, "y": 0.22},
     "custom_symbol": {"x": 0.90, "y": 0.88},
 }
+
+
+def _normalize_free_positions_dict(raw_fp: Any) -> dict[str, dict[str, float]]:
+    """Normalize element X/Y position dicts or percentage/fraction tuples into {el: {x, y}}."""
+    clean_fp: dict[str, dict[str, float]] = {}
+    if not isinstance(raw_fp, dict):
+        return clean_fp
+    ordered_items = sorted(
+        raw_fp.items(),
+        key=lambda kv: 1 if str(kv[0]).strip() in _FREE_POS_ELEMENTS else 0,
+    )
+    for raw_k, pt in ordered_items:
+        el_id = _FREE_POS_ALIASES.get(str(raw_k).strip(), str(raw_k).strip())
+        if el_id not in _FREE_POS_ELEMENTS:
+            continue
+        def_pt = _DEFAULT_FREE_POSITIONS[el_id]
+        rx: Any = None
+        ry: Any = None
+        if isinstance(pt, dict) and ("x" in pt or "y" in pt):
+            rx = pt.get("x", def_pt["x"])
+            ry = pt.get("y", def_pt["y"])
+        elif isinstance(pt, (tuple, list)) and len(pt) >= 2:
+            rx = pt[0]
+            ry = pt[1]
+        else:
+            continue
+        try:
+            fx = float(rx)
+            fy = float(ry)
+        except Exception:
+            continue
+        if fx > 1.0:
+            fx = fx / 100.0
+        if fy > 1.0:
+            fy = fy / 100.0
+        fx = max(0.02, min(0.98, fx))
+        fy = max(0.02, min(0.98, fy))
+        clean_fp[el_id] = {"x": round(fx, 4), "y": round(fy, 4)}
+    return clean_fp
 _VALID_LEGEND_POS = (
     "right_panel",
     "bottom_panel",
@@ -519,20 +572,7 @@ def merge_layout_config(overrides: dict[str, Any] | None = None) -> dict[str, An
 
     # Free X/Y element placement dictionary
     cfg["use_free_positions"] = bool(cfg.get("use_free_positions", False))
-    raw_fp = cfg.get("free_positions")
-    clean_fp: dict[str, dict[str, float]] = {}
-    if isinstance(raw_fp, dict):
-        for el_id in _FREE_POS_ELEMENTS:
-            pt = raw_fp.get(el_id)
-            if isinstance(pt, dict) and ("x" in pt or "y" in pt):
-                def_pt = _DEFAULT_FREE_POSITIONS[el_id]
-                try:
-                    fx = max(0.02, min(0.98, float(pt.get("x", def_pt["x"]))))
-                    fy = max(0.02, min(0.98, float(pt.get("y", def_pt["y"]))))
-                    clean_fp[el_id] = {"x": round(fx, 4), "y": round(fy, 4)}
-                except Exception:
-                    pass
-    cfg["free_positions"] = clean_fp
+    cfg["free_positions"] = _normalize_free_positions_dict(cfg.get("free_positions"))
 
     # Custom symbol / logo config
     if cfg.get("custom_symbol_mode") not in _VALID_CUSTOM_SYMBOL_MODES:
@@ -1603,10 +1643,10 @@ def _draw_legend_block(
         edgecolor=theme_sty["overlay_edge"] if compact_inside else theme_sty["divider"],
         linewidth=0.85,
         alpha=theme_sty["overlay_alpha"] if compact_inside else 1.0,
-        zorder=12 if compact_inside else 2,
+        zorder=14 if compact_inside else 2,
     )
     fig.patches.append(leg_frame)
-    z_base = 13 if compact_inside else 4
+    z_base = 15 if compact_inside else 4
 
     t_pri = theme_sty["text_primary"]
     t_mut = theme_sty["text_muted"]
@@ -1991,6 +2031,7 @@ def render_geodetic_map(
     preview_dpi: int = 150,
     export_dpi: int = 300,
     preview_only: bool = False,
+    manual_positions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Render a publication-grade geodetic map in strict metric projection (PNG + PDF).
 
@@ -2056,6 +2097,13 @@ def render_geodetic_map(
     }
     if isinstance(layout_config, dict):
         base_overrides.update(layout_config)
+    if isinstance(manual_positions, dict) and manual_positions:
+        _norm_manual = _normalize_free_positions_dict(manual_positions)
+        if _norm_manual:
+            _existing_fp = _normalize_free_positions_dict(base_overrides.get("free_positions"))
+            _existing_fp.update(_norm_manual)
+            base_overrides["free_positions"] = _existing_fp
+            base_overrides["use_free_positions"] = True
     cfg = merge_layout_config(base_overrides)
 
     # Clean printable strings (prevent Matplotlib tofu boxes if any non-Latin place name slips in)
@@ -2331,8 +2379,8 @@ def render_geodetic_map(
         # Free-floating X/Y title card
         if cfg["show_title"] and free_title_pt is not None:
             tx_f = max(0.04, min(0.96, free_title_pt[0]))
-            ty_f = max(0.06, min(0.97, free_title_pt[1]))
-            t_ha = "left" if tx_f < 0.35 else ("right" if tx_f > 0.65 else "center")
+            ty_f = max(0.06, min(0.96, free_title_pt[1]))
+            t_ha = "left" if tx_f < 0.25 else ("right" if tx_f > 0.75 else "center")
             t_block = f"{eff_title}\n{eff_subtitle}" if eff_subtitle else eff_title
             fig.text(
                 tx_f,
@@ -2350,7 +2398,7 @@ def render_geodetic_map(
                     linewidth=1.0,
                     alpha=sty["overlay_alpha"],
                 ),
-                zorder=16,
+                zorder=18,
             )
 
         # Footer band
@@ -2640,7 +2688,6 @@ def render_geodetic_map(
         # North arrow (with optional free X/Y + optional custom uploaded north symbol)
         if cfg["show_north_arrow"]:
             _free_n_pt = _get_fpos("north")
-            _north_ax_xy = _fig_xy_to_ax_xy(*_free_n_pt) if _free_n_pt is not None else None
             _draw_north_arrow(
                 ax,
                 lang=lang,
@@ -2649,14 +2696,13 @@ def render_geodetic_map(
                 size=cfg["north_size"],
                 theme_sty=sty,
                 corner_offsets=corner_offsets,
-                free_xy=_north_ax_xy,
+                free_xy=_free_n_pt,
                 custom_symbol_rgba=(custom_sym_rgba if custom_sym_mode == "replace_north" else None),
             )
 
         # Scale bar (with optional free X/Y)
         if cfg["show_scale_bar"]:
             _free_s_pt = _get_fpos("scale")
-            _scale_ax_xy = _fig_xy_to_ax_xy(*_free_s_pt) if _free_s_pt is not None else None
             _draw_scale_bar(
                 ax,
                 extent=extent,
@@ -2667,7 +2713,7 @@ def render_geodetic_map(
                 show_numeric_scale=bool(cfg["show_numeric_scale"]),
                 theme_sty=sty,
                 corner_offsets=corner_offsets,
-                free_xy=_scale_ax_xy,
+                free_xy=_free_s_pt,
             )
 
         # Legend (free X/Y, right_panel, bottom_panel, OR inside-map card)
@@ -2913,3 +2959,7 @@ def render_geodetic_map(
     finally:
         plt.close(fig)
         gc.collect()
+
+
+render_cartographic_map = render_geodetic_map
+

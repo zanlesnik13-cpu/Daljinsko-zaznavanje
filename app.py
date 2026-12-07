@@ -8048,6 +8048,24 @@ _CARTO_DEFAULT_FREE_POS: dict[str, dict[str, float]] = {
     "custom_symbol": {"x": 0.90, "y": 0.88},
 }
 
+_KARTO_MANUAL_POS_DEFAULTS: dict[str, tuple[int, int]] = {
+    "title": (5, 93),
+    "north_arrow": (88, 84),
+    "scale_bar": (18, 14),
+    "legend": (87, 52),
+    "inset_map": (87, 22),
+    "custom_logo": (90, 88),
+}
+_KARTO_MANUAL_TO_CARTO_KEY: dict[str, str] = {
+    "title": "title",
+    "north_arrow": "north",
+    "scale_bar": "scale",
+    "legend": "legend",
+    "inset_map": "inset",
+    "custom_logo": "custom_symbol",
+}
+_CARTO_TO_KARTO_MANUAL_KEY: dict[str, str] = {v: k for k, v in _KARTO_MANUAL_TO_CARTO_KEY.items()}
+
 
 def _apply_carto_layout_to_widgets(overrides: dict[str, Any]) -> None:
     """Apply a ``MapLayoutConfig`` partial override dict onto Workspace 3/4 widget session keys before widget creation."""
@@ -8094,13 +8112,20 @@ def _apply_carto_layout_to_widgets(overrides: dict[str, Any]) -> None:
         st.session_state[f"__touch_last_{wk}"] = wv
 
     if isinstance(cfg.get("free_positions"), dict) and cfg["free_positions"]:
-        fp_merged = dict(_CARTO_DEFAULT_FREE_POS)
+        fp_merged = {k: dict(v) for k, v in _CARTO_DEFAULT_FREE_POS.items()}
         fp_merged.update(cfg["free_positions"])
         st.session_state["tab4_free_positions"] = fp_merged
-        sel_el = str(st.session_state.get("karto_free_el_select") or "north")
-        if sel_el in fp_merged:
-            st.session_state["karto_free_el_x"] = int(round(float(fp_merged[sel_el]["x"]) * 100))
-            st.session_state["karto_free_el_y"] = int(round(float(fp_merged[sel_el]["y"]) * 100))
+        manual_sync = dict(_KARTO_MANUAL_POS_DEFAULTS)
+        for c_k, c_pt in fp_merged.items():
+            m_k = _CARTO_TO_KARTO_MANUAL_KEY.get(c_k, c_k)
+            if m_k in manual_sync and isinstance(c_pt, dict):
+                px_i = max(0, min(100, int(round(float(c_pt.get("x", 0.5)) * 100))))
+                py_i = max(0, min(100, int(round(float(c_pt.get("y", 0.5)) * 100))))
+                manual_sync[m_k] = (px_i, py_i)
+        st.session_state["karto_manual_pos"] = manual_sync
+        for _mk, (_mx, _my) in manual_sync.items():
+            st.session_state[f"karto_pos_x_{_mk}"] = int(_mx)
+            st.session_state[f"karto_pos_y_{_mk}"] = int(_my)
 
     if overrides.get("title"):
         st.session_state["tab4_title_input"] = str(overrides["title"])
@@ -8426,17 +8451,44 @@ def _render_cartography_fragment(
         ("karto_sym_size", 12),
         ("karto_sym_x", 90),
         ("karto_sym_y", 88),
-        ("karto_free_el_select", "north"),
+        ("karto_free_el_select", "north_arrow"),
     ):
         st.session_state.setdefault(_wk, _wdef)
 
     if not isinstance(st.session_state.get("tab4_free_positions"), dict):
         st.session_state["tab4_free_positions"] = {k: dict(v) for k, v in _CARTO_DEFAULT_FREE_POS.items()}
-    _cur_fpos_init = st.session_state["tab4_free_positions"]
-    _sel_el_init = str(st.session_state.get("karto_free_el_select") or "north")
-    _pt_init = _cur_fpos_init.get(_sel_el_init, _CARTO_DEFAULT_FREE_POS["north"])
-    st.session_state.setdefault("karto_free_el_x", int(round(float(_pt_init["x"]) * 100)))
-    st.session_state.setdefault("karto_free_el_y", int(round(float(_pt_init["y"]) * 100)))
+
+    if not isinstance(st.session_state.get("karto_manual_pos"), dict):
+        _init_mp: dict[str, tuple[int, int]] = {}
+        _leg_fp = st.session_state.get("tab4_free_positions") or {}
+        for _mk, _mdef in _KARTO_MANUAL_POS_DEFAULTS.items():
+            _ck = _KARTO_MANUAL_TO_CARTO_KEY[_mk]
+            _lpt = _leg_fp.get(_ck)
+            if isinstance(_lpt, dict) and ("x" in _lpt or "y" in _lpt):
+                try:
+                    _lx = max(2, min(98, int(round(float(_lpt.get("x", _mdef[0] / 100.0)) * 100))))
+                    _ly = max(2, min(98, int(round(float(_lpt.get("y", _mdef[1] / 100.0)) * 100))))
+                    _init_mp[_mk] = (_lx, _ly)
+                    continue
+                except Exception:
+                    pass
+            _init_mp[_mk] = (int(_mdef[0]), int(_mdef[1]))
+        st.session_state["karto_manual_pos"] = _init_mp
+    else:
+        _norm_mp = dict(st.session_state["karto_manual_pos"])
+        for _mk, _mdef in _KARTO_MANUAL_POS_DEFAULTS.items():
+            _val = _norm_mp.get(_mk)
+            if not (isinstance(_val, (tuple, list)) and len(_val) >= 2):
+                _norm_mp[_mk] = (int(_mdef[0]), int(_mdef[1]))
+            else:
+                _norm_mp[_mk] = (max(0, min(100, int(_val[0]))), max(0, min(100, int(_val[1]))))
+        st.session_state["karto_manual_pos"] = _norm_mp
+
+    _cur_el_sel_raw = str(st.session_state.get("karto_free_el_select") or "north_arrow")
+    if _cur_el_sel_raw in _CARTO_TO_KARTO_MANUAL_KEY:
+        st.session_state["karto_free_el_select"] = _CARTO_TO_KARTO_MANUAL_KEY[_cur_el_sel_raw]
+    elif _cur_el_sel_raw not in _KARTO_MANUAL_POS_DEFAULTS:
+        st.session_state["karto_free_el_select"] = "north_arrow"
 
     # Normalize legacy lowercase paper_format value if persisted in session state
     if st.session_state.get("tab4_page_format") not in CARTO_FORMAT_KEYS:
@@ -8447,6 +8499,26 @@ def _render_cartography_fragment(
             "a3_landscape": "A3_LANDSCAPE",
             "square": "SQUARE_1_1",
         }.get(legacy_f, "A4_LANDSCAPE")
+
+    st.markdown(
+        """
+<style>
+@media (min-width: 900px) {
+  [data-testid="stHorizontalBlock"]:has(.karto-sticky-preview-marker) {
+    align-items: flex-start !important;
+  }
+  [data-testid="stColumn"]:has(.karto-sticky-preview-marker),
+  [data-testid="column"]:has(.karto-sticky-preview-marker) {
+    position: sticky !important;
+    top: 3.75rem !important;
+    align-self: flex-start !important;
+    z-index: 2;
+  }
+}
+</style>
+        """,
+        unsafe_allow_html=True,
+    )
 
     col_cfg, col_prev = st.columns([0.42, 0.58], gap="large")
 
@@ -8460,15 +8532,22 @@ def _render_cartography_fragment(
         if st.session_state.get("tab4_source_select") not in src_ids:
             st.session_state["tab4_source_select"] = src_ids[0]
 
-        # --- EXPANDER 1: Layer, CRS, Paper, Frame, Font & Presets ---
-        with st.expander(t("carto_exp_1_layer"), expanded=True):
-            selected_src_id = _touch_selector(
+        k_tab_layer, k_tab_text, k_tab_elem, k_tab_ai = st.tabs(
+            [
+                "1. Sloj & Papir" if lang == "sl" else "1. Layer & Paper",
+                "2. Besedilo & Mreža" if lang == "sl" else "2. Text & Grid",
+                "3. Elementi & Premik" if lang == "sl" else "3. Elements & Move",
+                "4. AI slog" if lang == "sl" else "4. AI Style",
+            ]
+        )
+
+        # --- TAB 1: Sloj & Papir (Layer, CRS, Paper, Frame, Font & Presets) ---
+        with k_tab_layer:
+            selected_src_id = st.selectbox(
                 t("carto_layer_label"),
                 options=src_ids,
-                default=src_ids[0],
                 format_func=lambda sid: src_map[sid]["label"],
                 key="tab4_source_select",
-                use_pills=True,
             )
             src = dict(src_map[selected_src_id])
 
@@ -8617,64 +8696,63 @@ def _render_cartography_fragment(
             _auth_u_ws4 = st.session_state.get("auth_user")
             if isinstance(_auth_u_ws4, dict) and _auth_u_ws4.get("username"):
                 _uname_ws4 = str(_auth_u_ws4["username"])
-                st.divider()
-                st.caption(t("carto_saved_tpl_header", lang=lang))
-                sv_c1, sv_c2 = st.columns([1.45, 0.95], gap="small")
-                with sv_c1:
-                    tpl_name_in = st.text_input(
-                        t("carto_saved_tpl_header", lang=lang),
-                        placeholder=t("carto_saved_tpl_name_ph", lang=lang),
-                        label_visibility="collapsed",
-                        key="tab4_saved_tpl_name_in",
-                    )
-                with sv_c2:
-                    if st.button(
-                        t("carto_saved_tpl_save_btn", lang=lang),
-                        width="stretch",
-                        key="tab4_saved_tpl_save_btn",
-                    ):
-                        clean_tn = str(tpl_name_in or "").strip()
-                        if clean_tn:
-                            cur_cfg_save = dict(
-                                st.session_state.get("tab4_layout_config") or DEFAULT_LAYOUT_CONFIG
-                            )
-                            save_map_layout(_uname_ws4, clean_tn, cur_cfg_save, sync=True)
-                            _maybe_auto_save_session()
-                            st.success(t("carto_saved_tpl_saved_ok", lang=lang, name=clean_tn))
-                            st.rerun(scope="fragment")
-
-                _user_layouts = list_map_layouts(_uname_ws4)
-                if _user_layouts:
-                    _lnames = list(_user_layouts.keys())
-                    sel_tpl = st.selectbox(
-                        t("carto_saved_tpl_select_label", lang=lang),
-                        options=_lnames,
-                        key="tab4_saved_tpl_select",
-                    )
-                    tl_c1, tl_c2 = st.columns(2, gap="small")
-                    with tl_c1:
+                with st.expander(f"💾 {t('carto_saved_tpl_header', lang=lang)}", expanded=False):
+                    sv_c1, sv_c2 = st.columns([1.45, 0.95], gap="small")
+                    with sv_c1:
+                        tpl_name_in = st.text_input(
+                            t("carto_saved_tpl_header", lang=lang),
+                            placeholder=t("carto_saved_tpl_name_ph", lang=lang),
+                            label_visibility="collapsed",
+                            key="tab4_saved_tpl_name_in",
+                        )
+                    with sv_c2:
                         if st.button(
-                            t("carto_saved_tpl_load_btn", lang=lang),
+                            t("carto_saved_tpl_save_btn", lang=lang),
                             width="stretch",
-                            key="tab4_saved_tpl_load_btn",
+                            key="tab4_saved_tpl_save_btn",
                         ):
-                            _cfg_load = (_user_layouts.get(sel_tpl) or {}).get("config")
-                            if isinstance(_cfg_load, dict):
-                                st.session_state["tab4_pending_layout_overrides"] = dict(_cfg_load)
-                                st.toast(t("carto_saved_tpl_loaded_ok", lang=lang, name=sel_tpl))
+                            clean_tn = str(tpl_name_in or "").strip()
+                            if clean_tn:
+                                cur_cfg_save = dict(
+                                    st.session_state.get("tab4_layout_config") or DEFAULT_LAYOUT_CONFIG
+                                )
+                                save_map_layout(_uname_ws4, clean_tn, cur_cfg_save, sync=True)
+                                _maybe_auto_save_session()
+                                st.success(t("carto_saved_tpl_saved_ok", lang=lang, name=clean_tn))
                                 st.rerun(scope="fragment")
-                    with tl_c2:
-                        if st.button(
-                            t("carto_saved_tpl_del_btn", lang=lang),
-                            width="stretch",
-                            key="tab4_saved_tpl_del_btn",
-                        ):
-                            delete_map_layout(_uname_ws4, sel_tpl, sync=True)
-                            st.success(t("carto_saved_tpl_deleted_ok", lang=lang, name=sel_tpl))
-                            st.rerun(scope="fragment")
 
-        # --- EXPANDER 2: Title, Notes & Footer ---
-        with st.expander(t("carto_exp_2_text"), expanded=False):
+                    _user_layouts = list_map_layouts(_uname_ws4)
+                    if _user_layouts:
+                        _lnames = list(_user_layouts.keys())
+                        sel_tpl = st.selectbox(
+                            t("carto_saved_tpl_select_label", lang=lang),
+                            options=_lnames,
+                            key="tab4_saved_tpl_select",
+                        )
+                        tl_c1, tl_c2 = st.columns(2, gap="small")
+                        with tl_c1:
+                            if st.button(
+                                t("carto_saved_tpl_load_btn", lang=lang),
+                                width="stretch",
+                                key="tab4_saved_tpl_load_btn",
+                            ):
+                                _cfg_load = (_user_layouts.get(sel_tpl) or {}).get("config")
+                                if isinstance(_cfg_load, dict):
+                                    st.session_state["tab4_pending_layout_overrides"] = dict(_cfg_load)
+                                    st.toast(t("carto_saved_tpl_loaded_ok", lang=lang, name=sel_tpl))
+                                    st.rerun(scope="fragment")
+                        with tl_c2:
+                            if st.button(
+                                t("carto_saved_tpl_del_btn", lang=lang),
+                                width="stretch",
+                                key="tab4_saved_tpl_del_btn",
+                            ):
+                                delete_map_layout(_uname_ws4, sel_tpl, sync=True)
+                                st.success(t("carto_saved_tpl_deleted_ok", lang=lang, name=sel_tpl))
+                                st.rerun(scope="fragment")
+
+        # --- TAB 2: Besedilo & Mreža (Title, Notes, Footer, Grid & AOI) ---
+        with k_tab_text:
             chk_title = st.toggle(t("carto_chk_title"), key="tab4_chk_title")
             title_pos = _touch_selector(
                 t("carto_title_pos_label"),
@@ -8702,15 +8780,65 @@ def _render_cartography_fragment(
                 use_pills=True,
             )
             chk_footer = st.toggle(t("carto_chk_footer"), key="tab4_chk_footer")
+            st.divider()
 
-        # --- EXPANDER 3: Cartographic Elements & Touch-Friendly X/Y Layout ---
-        with st.expander(t("carto_exp_3_elements"), expanded=False):
+            chk_grid = st.toggle(t("carto_chk_grid"), key="tab4_chk_grid")
+            grid_type = _touch_selector(
+                t("carto_grid_type_label"),
+                options=CARTO_GRID_TYPE_KEYS,
+                default="lines",
+                format_func=lambda k, _lang=lang: t(CARTO_GRID_TYPE_I18N[k], lang=_lang),
+                key="tab4_grid_type",
+                use_pills=True,
+            )
+
+            def _fmt_grid_opt(val: int, _lang: str = lang) -> str:
+                if val == 0:
+                    return t("carto_grid_auto", lang=_lang)
+                return f"{val // 1000} km" if val >= 1000 else f"{val} m"
+
+            carto_grid_val = _touch_selector(
+                t("carto_grid_spacing_label"),
+                options=CARTO_GRID_OPTIONS,
+                default=0,
+                format_func=_fmt_grid_opt,
+                key="tab4_grid_spacing",
+                use_pills=True,
+            )
+            carto_grid_color = _touch_selector(
+                t("carto_grid_style_label"),
+                options=CARTO_GRID_STYLE_KEYS,
+                default="light",
+                format_func=lambda k, _lang=lang: t(CARTO_GRID_STYLE_I18N[k], lang=_lang),
+                key="tab4_grid_style",
+                use_pills=True,
+            )
+            carto_grid_alpha = st.slider(
+                t("carto_grid_alpha_label"),
+                0.10,
+                1.00,
+                step=0.05,
+                key="tab4_grid_alpha",
+            )
+            st.divider()
+            chk_aoi = st.toggle(t("carto_chk_aoi"), key="tab4_chk_aoi")
+            aoi_col = _touch_selector(
+                t("carto_aoi_color_label"),
+                options=CARTO_AOI_COLOR_KEYS,
+                default="#0F766E",
+                format_func=lambda k, _lang=lang: t(CARTO_AOI_COLOR_I18N[k], lang=_lang),
+                key="tab4_aoi_color",
+                use_pills=True,
+            )
+
+        # --- TAB 3: Elementi & Premik (Corners vs Manual X/Y + Cartographic Elements) ---
+        with k_tab_elem:
             pos_mode = _touch_selector(
-                "Način postavitve elementov:" if lang == "sl" else "Element placement mode:",
+                "Postavitev elementov:" if lang == "sl" else "Element placement:",
                 options=["preset", "manual"],
                 default="manual" if st.session_state.get("tab4_use_free_pos", False) else "preset",
                 format_func=lambda m: (
-                    ("📐 Prednastavljeni vogali" if lang == "sl" else "📐 Preset Corners")
+                    ("📐 Vogali (hitro)" if lang == "sl" else "📐 Corners (fast)")
                     if m == "preset"
                     else ("✋ Ročna postavitev (X / Y)" if lang == "sl" else "✋ Manual Placement (X / Y)")
                 ),
@@ -8720,104 +8848,134 @@ def _render_cartography_fragment(
             use_free_pos = pos_mode == "manual"
             st.session_state["tab4_use_free_pos"] = use_free_pos
 
-            fp_state: dict[str, dict[str, float]] = {
-                k: {
-                    "x": float(st.session_state["tab4_free_positions"].get(k, v)["x"]),
-                    "y": float(st.session_state["tab4_free_positions"].get(k, v)["y"]),
-                }
-                for k, v in _CARTO_DEFAULT_FREE_POS.items()
-            }
-
             if use_free_pos:
                 _el_labels = {
+                    "north_arrow": "Severnica" if lang == "sl" else "North Arrow",
+                    "scale_bar": "Grafično merilo" if lang == "sl" else "Scale Bar",
                     "title": "Naslov" if lang == "sl" else "Title",
-                    "north": "Severnica" if lang == "sl" else "North Arrow",
-                    "scale": "Grafično merilo" if lang == "sl" else "Scale Bar",
                     "legend": "Legenda" if lang == "sl" else "Legend",
-                    "inset": "Pregledna karta" if lang == "sl" else "Overview Map",
-                    "custom_symbol": "Lastni logotip" if lang == "sl" else "Custom Logo",
+                    "inset_map": "Pregledna karta" if lang == "sl" else "Overview Map",
+                    "custom_logo": "Lastni logotip" if lang == "sl" else "Custom Logo",
                 }
                 _el_colors = {
                     "title": "#0F766E",
-                    "north": "#0284C7",
-                    "scale": "#D97706",
+                    "north_arrow": "#0284C7",
+                    "scale_bar": "#D97706",
                     "legend": "#475569",
-                    "inset": "#DC2626",
-                    "custom_symbol": "#059669",
+                    "inset_map": "#DC2626",
+                    "custom_logo": "#059669",
                 }
-                _manual_el_opts = ["title", "north", "scale", "legend", "inset", "custom_symbol"]
+                _manual_el_opts = ["north_arrow", "scale_bar", "title", "legend", "inset_map", "custom_logo"]
 
-                def _on_karto_free_el_change() -> None:
-                    _sel = str(st.session_state.get("karto_free_el_select") or "north")
-                    _cur_fp = (st.session_state.get("tab4_free_positions") or _CARTO_DEFAULT_FREE_POS).get(
-                        _sel, _CARTO_DEFAULT_FREE_POS["north"]
-                    )
-                    st.session_state["karto_free_el_x"] = int(round(float(_cur_fp["x"]) * 100))
-                    st.session_state["karto_free_el_y"] = int(round(float(_cur_fp["y"]) * 100))
+                def _nudge_karto_el(el_k: str, dx: int, dy: int) -> None:
+                    _mp = dict(st.session_state.get("karto_manual_pos") or _KARTO_MANUAL_POS_DEFAULTS)
+                    _cx, _cy = _mp.get(el_k, _KARTO_MANUAL_POS_DEFAULTS.get(el_k, (50, 50)))
+                    _nx = max(2, min(98, int(_cx) + int(dx)))
+                    _ny = max(2, min(98, int(_cy) + int(dy)))
+                    _mp[el_k] = (_nx, _ny)
+                    st.session_state["karto_manual_pos"] = _mp
+                    st.session_state[f"karto_pos_x_{el_k}"] = _nx
+                    st.session_state[f"karto_pos_y_{el_k}"] = _ny
+                    if el_k == "custom_logo":
+                        st.session_state["karto_sym_x"] = max(4, min(96, _nx))
+                        st.session_state["karto_sym_y"] = max(4, min(96, _ny))
 
-                def _on_karto_free_xy_change() -> None:
-                    _sel = str(st.session_state.get("karto_free_el_select") or "north")
-                    _nx = max(0.0, min(1.0, float(st.session_state.get("karto_free_el_x", 50)) / 100.0))
-                    _ny = max(0.0, min(1.0, float(st.session_state.get("karto_free_el_y", 50)) / 100.0))
-                    _cur_all = dict(st.session_state.get("tab4_free_positions") or _CARTO_DEFAULT_FREE_POS)
-                    _cur_all[_sel] = {"x": round(_nx, 3), "y": round(_ny, 3)}
-                    st.session_state["tab4_free_positions"] = _cur_all
-                    if _sel == "custom_symbol":
-                        st.session_state["karto_sym_x"] = max(4, min(96, int(round(_nx * 100))))
-                        st.session_state["karto_sym_y"] = max(4, min(96, int(round(_ny * 100))))
+                def _reset_all_karto_manual_pos() -> None:
+                    _fresh_mp = {k: (int(v[0]), int(v[1])) for k, v in _KARTO_MANUAL_POS_DEFAULTS.items()}
+                    st.session_state["karto_manual_pos"] = _fresh_mp
+                    for _mk, (_mx, _my) in _fresh_mp.items():
+                        st.session_state[f"karto_pos_x_{_mk}"] = _mx
+                        st.session_state[f"karto_pos_y_{_mk}"] = _my
+                    st.session_state["karto_sym_x"] = max(4, min(96, _fresh_mp["custom_logo"][0]))
+                    st.session_state["karto_sym_y"] = max(4, min(96, _fresh_mp["custom_logo"][1]))
 
-                def _on_karto_reset_free_pos() -> None:
-                    _fresh_fp = {k: dict(v) for k, v in _CARTO_DEFAULT_FREE_POS.items()}
-                    st.session_state["tab4_free_positions"] = _fresh_fp
-                    _sel = str(st.session_state.get("karto_free_el_select") or "north")
-                    _pt = _fresh_fp.get(_sel, _CARTO_DEFAULT_FREE_POS["north"])
-                    st.session_state["karto_free_el_x"] = int(round(float(_pt["x"]) * 100))
-                    st.session_state["karto_free_el_y"] = int(round(float(_pt["y"]) * 100))
-                    st.session_state["karto_sym_x"] = int(round(float(_fresh_fp["custom_symbol"]["x"]) * 100))
-                    st.session_state["karto_sym_y"] = int(round(float(_fresh_fp["custom_symbol"]["y"]) * 100))
+                _raw_sel_el = str(st.session_state.get("karto_free_el_select") or "north_arrow")
+                if _raw_sel_el in _CARTO_TO_KARTO_MANUAL_KEY:
+                    st.session_state["karto_free_el_select"] = _CARTO_TO_KARTO_MANUAL_KEY[_raw_sel_el]
+                elif _raw_sel_el not in _manual_el_opts:
+                    st.session_state["karto_free_el_select"] = "north_arrow"
 
-                if st.session_state.get("karto_free_el_select") not in _manual_el_opts:
-                    st.session_state["karto_free_el_select"] = "north"
-                    _on_karto_free_el_change()
-
-                sel_free_el = st.selectbox(
+                selected_elem = st.selectbox(
                     "Izberi element za premik" if lang == "sl" else "Select element to move",
                     options=_manual_el_opts,
                     format_func=lambda k: _el_labels.get(k, k),
                     key="karto_free_el_select",
-                    on_change=_on_karto_free_el_change,
                 )
-                st.session_state.setdefault(
-                    "karto_free_el_x", int(round(fp_state[sel_free_el]["x"] * 100))
-                )
-                st.session_state.setdefault(
-                    "karto_free_el_y", int(round(fp_state[sel_free_el]["y"] * 100))
-                )
+
+                _cur_mp = dict(st.session_state.get("karto_manual_pos") or _KARTO_MANUAL_POS_DEFAULTS)
+                _cur_ex, _cur_ey = _cur_mp.get(selected_elem, _KARTO_MANUAL_POS_DEFAULTS[selected_elem])
+                _kx = f"karto_pos_x_{selected_elem}"
+                _ky = f"karto_pos_y_{selected_elem}"
+                st.session_state.setdefault(_kx, int(_cur_ex))
+                st.session_state.setdefault(_ky, int(_cur_ey))
 
                 fc1, fc2 = st.columns(2)
                 with fc1:
-                    fx_pct = st.slider(
-                        "Vodoravni položaj X [%]" if lang == "sl" else "Horizontal position X [%]",
-                        min_value=0,
-                        max_value=100,
-                        step=1,
-                        key="karto_free_el_x",
-                        on_change=_on_karto_free_xy_change,
+                    el_x = int(
+                        st.slider(
+                            "Vodoravni položaj X [%]" if lang == "sl" else "Horizontal position X [%]",
+                            min_value=0,
+                            max_value=100,
+                            step=1,
+                            key=_kx,
+                        )
                     )
                 with fc2:
-                    fy_pct = st.slider(
-                        "Navpični položaj Y [%]" if lang == "sl" else "Vertical position Y [%]",
-                        min_value=0,
-                        max_value=100,
-                        step=1,
-                        key="karto_free_el_y",
-                        on_change=_on_karto_free_xy_change,
+                    el_y = int(
+                        st.slider(
+                            "Navpični položaj Y [%]" if lang == "sl" else "Vertical position Y [%]",
+                            min_value=0,
+                            max_value=100,
+                            step=1,
+                            key=_ky,
+                        )
                     )
-                fp_state[sel_free_el] = {
-                    "x": round(float(fx_pct) / 100.0, 3),
-                    "y": round(float(fy_pct) / 100.0, 3),
-                }
-                st.session_state["tab4_free_positions"] = fp_state
+                _cur_mp[selected_elem] = (el_x, el_y)
+                st.session_state["karto_manual_pos"] = _cur_mp
+                if selected_elem == "custom_logo":
+                    st.session_state["karto_sym_x"] = max(4, min(96, el_x))
+                    st.session_state["karto_sym_y"] = max(4, min(96, el_y))
+
+                nb1, nb2, nb3, nb4, nb5 = st.columns([1.0, 1.0, 1.0, 1.0, 1.35], gap="small")
+                with nb1:
+                    st.button(
+                        "◀ -5%",
+                        width="stretch",
+                        key=f"karto_nudge_l_{selected_elem}",
+                        on_click=_nudge_karto_el,
+                        args=(selected_elem, -5, 0),
+                    )
+                with nb2:
+                    st.button(
+                        "▶ +5%",
+                        width="stretch",
+                        key=f"karto_nudge_r_{selected_elem}",
+                        on_click=_nudge_karto_el,
+                        args=(selected_elem, 5, 0),
+                    )
+                with nb3:
+                    st.button(
+                        "▲ +5%",
+                        width="stretch",
+                        key=f"karto_nudge_u_{selected_elem}",
+                        on_click=_nudge_karto_el,
+                        args=(selected_elem, 0, 5),
+                    )
+                with nb4:
+                    st.button(
+                        "▼ -5%",
+                        width="stretch",
+                        key=f"karto_nudge_d_{selected_elem}",
+                        on_click=_nudge_karto_el,
+                        args=(selected_elem, 0, -5),
+                    )
+                with nb5:
+                    st.button(
+                        "↺ Ponastavi" if lang == "sl" else "↺ Reset",
+                        width="stretch",
+                        key="karto_reset_free_pos_btn",
+                        on_click=_reset_all_karto_manual_pos,
+                    )
 
                 _sheet_aspect = {
                     "A4_LANDSCAPE": 297.0 / 210.0,
@@ -8828,15 +8986,17 @@ def _render_cartography_fragment(
 
                 _mini_chips: list[str] = []
                 for eid in _manual_el_opts:
-                    _ex = float(fp_state[eid]["x"]) * 100.0
-                    _ey_top = (1.0 - float(fp_state[eid]["y"])) * 100.0
-                    _is_sel = eid == sel_free_el
+                    _px_i, _py_i = _cur_mp.get(eid, _KARTO_MANUAL_POS_DEFAULTS[eid])
+                    _ex = float(_px_i)
+                    _ey_top = 100.0 - float(_py_i)
+                    _is_sel = eid == selected_elem
                     _bdr = "2px solid #2563EB" if _is_sel else f"1.2px solid {_el_colors[eid]}"
                     _bg_c = "#EFF6FF" if _is_sel else "rgba(255,255,255,0.92)"
                     _z_i = 12 if _is_sel else 6
-                    _coord_s = f" ({int(round(_ex))}%, {int(round(fp_state[eid]['y'] * 100))}%)" if _is_sel else ""
+                    _coord_s = f" ({int(round(_ex))}%, {int(round(_py_i))}%)" if _is_sel else ""
                     _mini_chips.append(
-                        f'<div style="position:absolute;left:{_ex:.1f}%;top:{_ey_top:.1f}%;'
+                        f'<div data-karto-el="{html.escape(eid)}" data-karto-x="{int(round(_ex))}" data-karto-y="{int(round(_py_i))}" '
+                        f'style="position:absolute;left:{_ex:.1f}%;top:{_ey_top:.1f}%;'
                         f'transform:translate(-50%,-50%);padding:2px 6px;border-radius:5px;'
                         f'font-size:10px;font-weight:700;white-space:nowrap;z-index:{_z_i};'
                         f'background:{_bg_c};color:#0F172A;border:{_bdr};'
@@ -8844,7 +9004,8 @@ def _render_cartography_fragment(
                         f'{html.escape(_el_labels[eid])}{html.escape(_coord_s)}</div>'
                     )
                 _mini_sheet_html = (
-                    f'<div style="position:relative;width:100%;aspect-ratio:{_sheet_aspect:.3f};'
+                    f'<div data-karto-schematic="1" class="karto-layout-schematic" '
+                    f'style="position:relative;width:100%;aspect-ratio:{_sheet_aspect:.3f};'
                     f'min-height:135px;max-height:210px;background:#FFFFFF;border:1.5px solid #334155;'
                     f'border-radius:6px;margin:4px 0 8px 0;overflow:hidden;'
                     f'background-image:linear-gradient(to right,rgba(148,163,184,0.16) 1px,transparent 1px),'
@@ -8856,14 +9017,19 @@ def _render_cartography_fragment(
                     + "</div>"
                 )
                 st.markdown(_mini_sheet_html, unsafe_allow_html=True)
-
-                st.button(
-                    "↺ Ponastavi položaje" if lang == "sl" else "↺ Reset positions",
-                    width="stretch",
-                    key="karto_reset_free_pos_btn",
-                    on_click=_on_karto_reset_free_pos,
-                )
                 st.divider()
+
+            manual_pos_now: dict[str, tuple[int, int]] = dict(
+                st.session_state.get("karto_manual_pos") or _KARTO_MANUAL_POS_DEFAULTS
+            )
+            fp_state: dict[str, dict[str, float]] = {
+                _KARTO_MANUAL_TO_CARTO_KEY[m_k]: {
+                    "x": round(float(manual_pos_now.get(m_k, def_xy)[0]) / 100.0, 3),
+                    "y": round(float(manual_pos_now.get(m_k, def_xy)[1]) / 100.0, 3),
+                }
+                for m_k, def_xy in _KARTO_MANUAL_POS_DEFAULTS.items()
+            }
+            st.session_state["tab4_free_positions"] = fp_state
 
             # North Arrow (6 styles)
             chk_north = st.toggle(t("carto_chk_north"), key="karto_chk_north")
@@ -8967,38 +9133,65 @@ def _render_cartography_fragment(
                         st.session_state["karto_sym_mode"] = "logo"
 
             has_sym_bytes = bool(st.session_state.get("tab4_custom_symbol_bytes"))
-            sym_mode = _touch_selector(
-                "Uporabi kot:" if lang == "sl" else "Use symbol as:",
-                options=["none", "logo", "replace_north"],
-                default="none",
-                format_func=lambda m: {
-                    "none": "Brez" if lang == "sl" else "None",
-                    "logo": "Logotip / kartografski znak" if lang == "sl" else "Logo / Emblem",
-                    "replace_north": "Zamenjaj severnico" if lang == "sl" else "Replace North Arrow",
-                }.get(m, m),
-                key="karto_sym_mode",
-                use_pills=True,
-            )
-            sym_rm_bg = st.toggle(
-                "Samodejno odstrani belo ozadje (prosojnost)" if lang == "sl" else "Auto-remove white background (transparent)",
-                key="karto_sym_rm_bg",
-            )
-            sym_size_pct = int(
-                st.slider(
-                    "Velikost znaka [%]" if lang == "sl" else "Symbol size [%]",
-                    min_value=5,
-                    max_value=25,
-                    step=1,
-                    key="karto_sym_size",
-                )
-            )
-            sc_x, sc_y = st.columns(2)
-            with sc_x:
-                sym_x_pct = int(st.slider("X znak [%]" if lang == "sl" else "Logo X [%]", 4, 96, step=1, key="karto_sym_x"))
-            with sc_y:
-                sym_y_pct = int(st.slider("Y znak [%]" if lang == "sl" else "Logo Y [%]", 4, 96, step=1, key="karto_sym_y"))
-
             if has_sym_bytes:
+                def _on_karto_sym_xy_change() -> None:
+                    _sx = max(4, min(96, int(st.session_state.get("karto_sym_x", 90))))
+                    _sy = max(4, min(96, int(st.session_state.get("karto_sym_y", 88))))
+                    _mp = dict(st.session_state.get("karto_manual_pos") or _KARTO_MANUAL_POS_DEFAULTS)
+                    _mp["custom_logo"] = (_sx, _sy)
+                    st.session_state["karto_manual_pos"] = _mp
+                    st.session_state["karto_pos_x_custom_logo"] = _sx
+                    st.session_state["karto_pos_y_custom_logo"] = _sy
+
+                sym_mode = _touch_selector(
+                    "Uporabi kot:" if lang == "sl" else "Use symbol as:",
+                    options=["none", "logo", "replace_north"],
+                    default="none",
+                    format_func=lambda m: {
+                        "none": "Brez" if lang == "sl" else "None",
+                        "logo": "Logotip / kartografski znak" if lang == "sl" else "Logo / Emblem",
+                        "replace_north": "Zamenjaj severnico" if lang == "sl" else "Replace North Arrow",
+                    }.get(m, m),
+                    key="karto_sym_mode",
+                    use_pills=True,
+                )
+                sym_rm_bg = st.toggle(
+                    "Samodejno odstrani belo ozadje (prosojnost)" if lang == "sl" else "Auto-remove white background (transparent)",
+                    key="karto_sym_rm_bg",
+                )
+                sym_size_pct = int(
+                    st.slider(
+                        "Velikost znaka [%]" if lang == "sl" else "Symbol size [%]",
+                        min_value=5,
+                        max_value=25,
+                        step=1,
+                        key="karto_sym_size",
+                    )
+                )
+                sc_x, sc_y = st.columns(2)
+                with sc_x:
+                    sym_x_pct = int(
+                        st.slider(
+                            "X znak [%]" if lang == "sl" else "Logo X [%]",
+                            4,
+                            96,
+                            step=1,
+                            key="karto_sym_x",
+                            on_change=_on_karto_sym_xy_change,
+                        )
+                    )
+                with sc_y:
+                    sym_y_pct = int(
+                        st.slider(
+                            "Y znak [%]" if lang == "sl" else "Logo Y [%]",
+                            4,
+                            96,
+                            step=1,
+                            key="karto_sym_y",
+                            on_change=_on_karto_sym_xy_change,
+                        )
+                    )
+
                 _prev_c1, _prev_c2 = st.columns([0.45, 0.55], vertical_alignment="center")
                 with _prev_c1:
                     _sym_rgba_prev = process_custom_symbol_image(
@@ -9016,57 +9209,12 @@ def _render_cartography_fragment(
                         _pcw["karto_sym_mode"] = "none"
                         st.session_state["_pending_carto_widget_state"] = _pcw
                         st.rerun(scope="fragment")
-
-        # --- EXPANDER 4: Coordinate Grid & AOI Frame ---
-        with st.expander(t("carto_exp_4_grid"), expanded=False):
-            chk_grid = st.toggle(t("carto_chk_grid"), key="tab4_chk_grid")
-            grid_type = _touch_selector(
-                t("carto_grid_type_label"),
-                options=CARTO_GRID_TYPE_KEYS,
-                default="lines",
-                format_func=lambda k, _lang=lang: t(CARTO_GRID_TYPE_I18N[k], lang=_lang),
-                key="tab4_grid_type",
-                use_pills=True,
-            )
-
-            def _fmt_grid_opt(val: int, _lang: str = lang) -> str:
-                if val == 0:
-                    return t("carto_grid_auto", lang=_lang)
-                return f"{val // 1000} km" if val >= 1000 else f"{val} m"
-
-            carto_grid_val = _touch_selector(
-                t("carto_grid_spacing_label"),
-                options=CARTO_GRID_OPTIONS,
-                default=0,
-                format_func=_fmt_grid_opt,
-                key="tab4_grid_spacing",
-                use_pills=True,
-            )
-            carto_grid_color = _touch_selector(
-                t("carto_grid_style_label"),
-                options=CARTO_GRID_STYLE_KEYS,
-                default="light",
-                format_func=lambda k, _lang=lang: t(CARTO_GRID_STYLE_I18N[k], lang=_lang),
-                key="tab4_grid_style",
-                use_pills=True,
-            )
-            carto_grid_alpha = st.slider(
-                t("carto_grid_alpha_label"),
-                0.10,
-                1.00,
-                step=0.05,
-                key="tab4_grid_alpha",
-            )
-            st.divider()
-            chk_aoi = st.toggle(t("carto_chk_aoi"), key="tab4_chk_aoi")
-            aoi_col = _touch_selector(
-                t("carto_aoi_color_label"),
-                options=CARTO_AOI_COLOR_KEYS,
-                default="#0F766E",
-                format_func=lambda k, _lang=lang: t(CARTO_AOI_COLOR_I18N[k], lang=_lang),
-                key="tab4_aoi_color",
-                use_pills=True,
-            )
+            else:
+                sym_mode = str(st.session_state.get("karto_sym_mode", "none"))
+                sym_rm_bg = bool(st.session_state.get("karto_sym_rm_bg", True))
+                sym_size_pct = int(st.session_state.get("karto_sym_size", 12))
+                sym_x_pct = int(st.session_state.get("karto_sym_x", 90))
+                sym_y_pct = int(st.session_state.get("karto_sym_y", 88))
 
         # Build unified MapLayoutConfig from current composer controls (strictly JSON-serializable!)
         active_layout_cfg = merge_layout_config(
@@ -9116,8 +9264,8 @@ def _render_cartography_fragment(
         )
         st.session_state["tab4_layout_config"] = active_layout_cfg
 
-        # --- EXPANDER 5: ✨ AI Cartographic Stylist (Gemini) ---
-        with st.expander("✨ AI oblikovalec karte (Gemini)" if lang == "sl" else "✨ AI Map Stylist (Gemini)", expanded=False):
+        # --- TAB 4: AI slog (AI Cartographic Stylist - Gemini) ---
+        with k_tab_ai:
             st.caption(
                 "Opišite želeni slog ali priložite vzorčno karto/logotip — Gemini prilagodi okvir, pisavo, severnico, merilo in postavitev."
                 if lang == "sl"
@@ -9218,6 +9366,8 @@ def _render_cartography_fragment(
             str(src["label"]),
             tuple(round(float(v), 4) for v in eff_bbox[:4]),
             str(src["crs"]),
+            "manual" if use_free_pos else "preset",
+            tuple(sorted((k, (int(v[0]), int(v[1]))) for k, v in manual_pos_now.items())) if use_free_pos else (),
             json.dumps(active_layout_cfg, sort_keys=True, default=str),
             _sym_digest,
             lang,
@@ -9255,6 +9405,7 @@ def _render_cartography_fragment(
                         aoi_legend_label=t("slippy_aoi_outline"),
                         lang=lang,
                         preview_only=(not need_hires_now),
+                        manual_positions=(manual_pos_now if use_free_pos else None),
                     )
 
                     tif_out = src_mat.get("tif_bytes")
@@ -9288,6 +9439,7 @@ def _render_cartography_fragment(
                     st.error(t("carto_error", err=exc))
 
     with col_prev:
+        st.markdown('<span class="karto-sticky-preview-marker" style="display:none;"></span>', unsafe_allow_html=True)
         st.markdown(f"#### {t('carto_preview_header')}")
         carto_res: dict[str, Any] | None = st.session_state.get("tab4_carto_result")
         carto_meta: dict[str, Any] | None = st.session_state.get("tab4_carto_meta")
@@ -9296,14 +9448,22 @@ def _render_cartography_fragment(
 
         def _render_aoi_leaflet_preview() -> None:
             w_c, s_c, e_c, n_c = [float(v) for v in eff_bbox[:4]]
+            c_lat_prev = 0.5 * (s_c + n_c)
+            c_lon_prev = 0.5 * (w_c + e_c)
+            _prev_rad_m = _bbox_4326_to_equiv_radius_m(
+                eff_bbox,
+                float(st.session_state.get("map_radius_m", 2000)),
+            )
+            _prev_zoom = _radius_to_zoom(_prev_rad_m)
             m_prev = folium.Map(
-                location=[eff_lat, eff_lon],
-                zoom_start=12,
+                location=[c_lat_prev, c_lon_prev],
+                zoom_start=_prev_zoom,
                 tiles=None,
                 control_scale=True,
                 prefer_canvas=True,
             )
             _add_standard_basemaps(m_prev, active_key="satellite", lang=lang)
+            Fullscreen(position="topleft").add_to(m_prev)
             if active_polygon is not None:
                 folium.GeoJson(
                     data={"type": "Feature", "geometry": active_polygon, "properties": {}},
@@ -9313,6 +9473,7 @@ def _render_cartography_fragment(
                         "weight": 2.4,
                         "dashArray": "6 4",
                         "fillOpacity": 0.08,
+                        "interactive": False,
                     },
                 ).add_to(m_prev)
             else:
@@ -9323,19 +9484,17 @@ def _render_cartography_fragment(
                     dash_array="6 4",
                     fill=True,
                     fill_opacity=0.08,
-                    tooltip=eff_loc_lbl,
+                    interactive=False,
                 ).add_to(m_prev)
-            try:
-                m_prev.fit_bounds([[s_c, w_c], [n_c, e_c]])
-            except Exception:
-                pass
-            folium.LayerControl(collapsed=True).add_to(m_prev)
+            folium.LayerControl(position="topright", collapsed=True).add_to(m_prev)
             st_folium(
                 m_prev,
+                center=[c_lat_prev, c_lon_prev],
+                zoom=_prev_zoom,
                 height=470,
                 use_container_width=True,
                 returned_objects=[],
-                key=f"tab4_initial_aoi_preview_{round(w_c,3)}_{round(s_c,3)}_{round(e_c,3)}_{round(n_c,3)}",
+                key=f"tab4_initial_aoi_preview_{round(w_c,3)}_{round(s_c,3)}_{round(e_c,3)}_{round(n_c,3)}_{_prev_zoom}",
             )
 
         prev_tab_print, prev_tab_aoi = st.tabs(
