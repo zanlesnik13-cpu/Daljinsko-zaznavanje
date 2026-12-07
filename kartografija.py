@@ -53,6 +53,7 @@ from geodezija_crs import (
     is_in_slovenia,
     normalize_crs,
 )
+from stac_loader import is_natural_rgb_bands, stretch_natural_rgb_01
 
 # ---------------------------------------------------------------------------
 # Constants: Page Formats, Themes, Grid Steps, Optical Wavelengths
@@ -855,20 +856,32 @@ def _build_rgb_rgba_array(
 
     h, w = ch_arrays[0].shape
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    for idx in range(3):
-        f_rng = (
-            fixed_ranges[idx]
-            if (fixed_ranges is not None and idx < len(fixed_ranges))
-            else (0.0, 0.35)
+    if not is_sar_fc and use_percentile_stretch and is_natural_rgb_bands(legend_bands):
+        eff_g = 1.18 if abs(float(gamma) - 1.0) < 1e-6 else float(gamma)
+        r01, g01, b01, _ = stretch_natural_rgb_01(
+            ch_arrays[0],
+            ch_arrays[1],
+            ch_arrays[2],
+            valid_mask=valid,
+            gamma=eff_g,
         )
-        ch_valid = np.where(valid, ch_arrays[idx], np.nan)
-        ch01 = _stretch_channel_01(
-            ch_valid,
-            use_percentile_stretch=use_percentile_stretch,
-            fixed_range=f_rng,
-            gamma=gamma,
-        )
-        rgba[..., idx] = np.where(valid, np.clip(np.round(ch01 * 255.0), 0, 255), 238).astype(np.uint8)
+        for idx, ch01 in enumerate((r01, g01, b01)):
+            rgba[..., idx] = np.where(valid, np.clip(np.round(ch01 * 255.0), 0, 255), 238).astype(np.uint8)
+    else:
+        for idx in range(3):
+            f_rng = (
+                fixed_ranges[idx]
+                if (fixed_ranges is not None and idx < len(fixed_ranges))
+                else (0.0, 0.35)
+            )
+            ch_valid = np.where(valid, ch_arrays[idx], np.nan)
+            ch01 = _stretch_channel_01(
+                ch_valid,
+                use_percentile_stretch=use_percentile_stretch,
+                fixed_range=f_rng,
+                gamma=gamma,
+            )
+            rgba[..., idx] = np.where(valid, np.clip(np.round(ch01 * 255.0), 0, 255), 238).astype(np.uint8)
     rgba[..., 3] = np.where(valid, 255, 0).astype(np.uint8)
 
     if y_ascending:

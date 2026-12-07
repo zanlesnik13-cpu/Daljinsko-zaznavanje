@@ -46,6 +46,7 @@ from stac_loader import (
     STAC_API_URL,
     load_scene,
     search_scenes,
+    stretch_natural_rgb_uint8,
 )
 
 # ---------------------------------------------------------------------------
@@ -958,8 +959,9 @@ def _build_dem_relief_overlay_png(
     *,
     crop_radius_m: float = 1400.0,
 ) -> tuple[str | None, list[list[float]] | None, float | None, float | None]:
-    """Build a crisp hypsometric terrain + hillshade PNG data URI from an already-loaded DEM array."""
+    """Build a crisp 400 px bicubic hypsometric terrain + hillshade PNG data URI."""
     try:
+        from PIL import Image
         from matplotlib import colormaps as _mpl_cmaps
 
         vals = np.asarray(dem_arr, dtype=np.float32)
@@ -980,28 +982,54 @@ def _build_dem_relief_overlay_png(
             vals = vals[::-1, :]
             yv = yv[::-1]
 
-        vals_ds = _downsample_grid_max(vals, max_dim=260)
-        valid = np.isfinite(vals_ds)
-        if not np.any(valid):
+        valid_orig = np.isfinite(vals)
+        if not np.any(valid_orig):
             return None, None, None, None
 
-        fin = vals_ds[valid]
+        fin = vals[valid_orig]
         dem_min = float(np.nanmin(fin))
         dem_max = float(np.nanmax(fin))
         p2 = float(np.nanpercentile(fin, 2))
         p98 = float(np.nanpercentile(fin, 98))
         span = max(p98 - p2, 10.0)
-        norm = np.clip((vals_ds - p2) / span, 0.0, 1.0)
+        med_elev = float(np.nanmedian(fin))
+        filled_orig = np.where(valid_orig, vals, med_elev).astype(np.float32)
+
+        h_o, w_o = filled_orig.shape
+        target_dim = 400
+        scale = float(target_dim) / float(max(h_o, w_o))
+        out_w = max(4, int(round(w_o * scale)))
+        out_h = max(4, int(round(h_o * scale)))
+        if (out_h, out_w) != (h_o, w_o):
+            vals_hr = np.asarray(
+                Image.fromarray(filled_orig, mode="F").resize((out_w, out_h), resample=Image.Resampling.BICUBIC),
+                dtype=np.float32,
+            )
+            valid = (
+                np.asarray(
+                    Image.fromarray(valid_orig.astype(np.uint8) * 255, mode="L").resize(
+                        (out_w, out_h),
+                        resample=Image.Resampling.NEAREST,
+                    ),
+                    dtype=np.uint8,
+                )
+                > 127
+            )
+        else:
+            vals_hr = filled_orig
+            valid = valid_orig
+
+        norm = np.clip((vals_hr - p2) / span, 0.0, 1.0)
         norm_clean = np.where(valid, norm, 0.0)
 
         # Hypsometric terrain ramp blended with NW (315 deg, 45 deg alt) hillshade
         cmap = _mpl_cmaps.get_cmap("terrain")
         rgb = (cmap(norm_clean)[..., :3]).astype(np.float32)
 
-        dx = abs(float(xv[-1] - xv[0])) / max(1, vals_ds.shape[1] - 1)
-        dy = abs(float(yv[-1] - yv[0])) / max(1, vals_ds.shape[0] - 1)
-        filled = np.where(valid, vals_ds, float(np.nanmedian(fin)))
-        gz_y, gz_x = np.gradient(filled, max(dy, 1.0), max(dx, 1.0))
+        dx = abs(float(xv[-1] - xv[0])) / max(1, out_w - 1)
+        dy = abs(float(yv[-1] - yv[0])) / max(1, out_h - 1)
+        filled_hr = np.where(valid, vals_hr, med_elev)
+        gz_y, gz_x = np.gradient(filled_hr, max(dy, 1.0), max(dx, 1.0))
         slope = np.arctan(np.hypot(gz_x, gz_y) * 1.4)
         aspect = np.arctan2(-gz_x, gz_y)
         az_rad = math.radians(315.0)
@@ -1014,7 +1042,7 @@ def _build_dem_relief_overlay_png(
         shade_factor = (0.58 + 0.55 * hs)[..., None]
         rgb_shaded = np.clip(rgb * shade_factor, 0.0, 1.0)
 
-        rgba = np.zeros((*vals_ds.shape, 4), dtype=np.uint8)
+        rgba = np.zeros((*vals_hr.shape, 4), dtype=np.uint8)
         rgba[..., :3] = (rgb_shaded * 255.0).astype(np.uint8)
         rgba[..., 3] = np.where(valid, 235, 0).astype(np.uint8)
 
@@ -1030,10 +1058,12 @@ def _build_worldcover_overlay_png(
     worldcover_arr: np.ndarray | None,
     y_coords: np.ndarray | None = None,
 ) -> str | None:
-    """Build a crisp official ESA WorldCover 10 m RGBA PNG data URI (compact <= 260 px)."""
+    """Build a crisp official ESA WorldCover 10 m RGBA PNG data URI preserving discrete class edges."""
     if worldcover_arr is None:
         return None
     try:
+        from PIL import Image
+
         wc = np.asarray(worldcover_arr)
         if wc.ndim != 2 or wc.size < 4 or not np.any(wc > 0):
             return None
@@ -1041,8 +1071,7 @@ def _build_worldcover_overlay_png(
             yv = np.asarray(y_coords, dtype=np.float64)
             if yv.size > 1 and yv[0] < yv[-1]:
                 wc = wc[::-1, :]
-        wc_ds = _downsample_grid_max(wc, max_dim=260)
-        rgba = np.zeros((*wc_ds.shape, 4), dtype=np.uint8)
+        rgba = np.zeros((*wc.shape, 4), dtype=np.uint8)
         # Official ESA WorldCover 10 m color palette
         wc_palette = {
             10: (0, 100, 0, 225),       # Tree cover (#006400)
@@ -1058,10 +1087,16 @@ def _build_worldcover_overlay_png(
             100: (250, 230, 160, 210),  # Moss & lichen (#FAE6A0)
         }
         for code, color in wc_palette.items():
-            rgba[wc_ds == code] = color
+            rgba[wc == code] = color
         if not np.any(rgba[..., 3] > 0):
             return None
-        return _rgba_to_png_data_uri(rgba)
+        rgba_out = _resize_rgba_to_bounds(
+            rgba,
+            min_dim=280,
+            max_dim=560,
+            resample=Image.Resampling.NEAREST,
+        )
+        return _rgba_to_png_data_uri(rgba_out)
     except Exception:
         return None
 
@@ -1070,10 +1105,11 @@ def _build_ndvi_overlay_png(
     ndvi_arr: np.ndarray | None,
     y_coords: np.ndarray | None = None,
 ) -> str | None:
-    """Build a crisp Sentinel-2 NDVI (RdYlGn, -0.2 .. 0.9) RGBA PNG data URI (compact <= 260 px)."""
+    """Build a crisp Sentinel-2 NDVI (RdYlGn, -0.2 .. 0.9) RGBA PNG data URI at 280–360 px."""
     if ndvi_arr is None:
         return None
     try:
+        from PIL import Image
         from matplotlib import colormaps as _mpl_cmaps
 
         ndvi = np.asarray(ndvi_arr, dtype=np.float32)
@@ -1083,15 +1119,43 @@ def _build_ndvi_overlay_png(
             yv = np.asarray(y_coords, dtype=np.float64)
             if yv.size > 1 and yv[0] < yv[-1]:
                 ndvi = ndvi[::-1, :]
-        ndvi_ds = _downsample_grid_max(ndvi, max_dim=260)
-        valid = np.isfinite(ndvi_ds)
-        if not np.any(valid):
+        valid_orig = np.isfinite(ndvi)
+        if not np.any(valid_orig):
             return None
-        norm = np.clip((ndvi_ds - (-0.2)) / (0.9 - (-0.2)), 0.0, 1.0)
+
+        h_n, w_n = ndvi.shape
+        max_side = max(h_n, w_n)
+        if max_side < 280 or max_side > 360:
+            target_side = 320 if max_side < 280 else 360
+            scale = float(target_side) / float(max_side)
+            out_w = max(4, int(round(w_n * scale)))
+            out_h = max(4, int(round(h_n * scale)))
+            med_ndvi = float(np.nanmedian(ndvi[valid_orig]))
+            ndvi_filled = np.where(valid_orig, ndvi, med_ndvi).astype(np.float32)
+            res_mode = Image.Resampling.BICUBIC if max_side < 280 else Image.Resampling.BILINEAR
+            ndvi_hr = np.asarray(
+                Image.fromarray(ndvi_filled, mode="F").resize((out_w, out_h), resample=res_mode),
+                dtype=np.float32,
+            )
+            valid = (
+                np.asarray(
+                    Image.fromarray(valid_orig.astype(np.uint8) * 255, mode="L").resize(
+                        (out_w, out_h),
+                        resample=Image.Resampling.NEAREST,
+                    ),
+                    dtype=np.uint8,
+                )
+                > 127
+            )
+        else:
+            ndvi_hr = ndvi
+            valid = valid_orig
+
+        norm = np.clip((ndvi_hr - (-0.2)) / (0.9 - (-0.2)), 0.0, 1.0)
         norm_clean = np.where(valid, norm, 0.0)
         cmap = _mpl_cmaps.get_cmap("RdYlGn")
         rgb = (cmap(norm_clean)[..., :3] * 255.0).astype(np.uint8)
-        rgba = np.zeros((*ndvi_ds.shape, 4), dtype=np.uint8)
+        rgba = np.zeros((*ndvi_hr.shape, 4), dtype=np.uint8)
         rgba[..., :3] = rgb
         rgba[..., 3] = np.where(valid, 225, 0).astype(np.uint8)
         return _rgba_to_png_data_uri(rgba)
@@ -1300,26 +1364,41 @@ def fetch_sentinel2_obstacle_mask(
         swir1_band_name = "swir16" if is_landsat else "B11"
         load_res = 30 if is_landsat else 10
 
-        def _render_rgb_uri(ds_rgb: Any, x_r: np.ndarray, y_r: np.ndarray) -> tuple[np.ndarray, str, list[list[float]]]:
-            ch_list: list[np.ndarray] = []
-            first_shape = np.asarray(ds_rgb[rgb_band_names[0]].values).shape
-            valid_rgb = np.ones(first_shape, dtype=bool)
-            for b_name in rgb_band_names:
-                arr = np.asarray(ds_rgb[b_name].values, dtype=np.float32)
-                fin_m = np.isfinite(arr) & (arr > 0.0)
-                valid_rgb &= fin_m
-                fin = arr[fin_m]
-                lo = float(np.percentile(fin, 2.0)) if fin.size else 0.0
-                hi = float(np.percentile(fin, 98.0)) if fin.size else 0.3
-                if hi <= lo + 1e-6:
-                    hi = lo + 0.3
-                norm = np.clip((np.nan_to_num(arr, nan=lo) - lo) / (hi - lo), 0.0, 1.0)
-                ch_list.append(np.clip(np.round(norm * 255.0), 0, 255).astype(np.uint8))
-            rgb_u8_out = np.stack(ch_list, axis=-1)
+        def _render_rgb_uri(
+            ds_rgb: Any,
+            x_r: np.ndarray,
+            y_r: np.ndarray,
+            *,
+            target_dim: int = 560,
+        ) -> tuple[np.ndarray, str, list[list[float]]]:
+            from PIL import Image
+
+            r_arr = np.asarray(ds_rgb[rgb_band_names[0]].values, dtype=np.float32)
+            g_arr = np.asarray(ds_rgb[rgb_band_names[1]].values, dtype=np.float32)
+            b_arr = np.asarray(ds_rgb[rgb_band_names[2]].values, dtype=np.float32)
+            valid_rgb = (
+                np.isfinite(r_arr)
+                & np.isfinite(g_arr)
+                & np.isfinite(b_arr)
+                & ~((r_arr <= 0.0) & (g_arr <= 0.0) & (b_arr <= 0.0))
+            )
+            rgb_u8_out = stretch_natural_rgb_uint8(
+                r_arr,
+                g_arr,
+                b_arr,
+                valid_mask=valid_rgb,
+                gamma=1.18,
+                bg_rgb=(226, 232, 240),
+            )
             rgba_rgb = np.dstack([rgb_u8_out, np.where(valid_rgb, 255, 0).astype(np.uint8)])
             rgba_north = rgba_rgb[::-1, :, :] if (y_r.size > 1 and y_r[0] < y_r[-1]) else rgba_rgb
-            rgba_compact = _downsample_grid_max(rgba_north, max_dim=260)
-            uri_out = _rgba_to_png_data_uri(rgba_compact)
+            rgba_sharp = _resize_rgba_to_bounds(
+                rgba_north,
+                min_dim=int(target_dim),
+                max_dim=max(int(target_dim), 600),
+                resample=Image.Resampling.LANCZOS,
+            )
+            uri_out = _rgba_to_jpeg_or_png_data_uri(rgba_sharp, jpeg_quality=88)
             min_x, max_x = float(np.min(x_r)), float(np.max(x_r))
             min_y, max_y = float(np.min(y_r)), float(np.max(y_r))
             sw_lon, sw_lat = transform_coords(min_x, min_y, target_epsg, EPSG_WGS84)
@@ -1355,7 +1434,12 @@ def fetch_sentinel2_obstacle_mask(
                 swir1_np = np.asarray(ds_m[swir1_band_name].values, dtype=np.float32) if swir1_band_name in ds_m else None
 
                 # Inner ±350 m bounds + preview RGB
-                rgb_u8, rgb_overlay_uri, inner_bounds_4326 = _render_rgb_uri(ds, x_vals, y_vals)
+                rgb_u8, rgb_overlay_uri, inner_bounds_4326 = _render_rgb_uri(
+                    ds,
+                    x_vals,
+                    y_vals,
+                    target_dim=360,
+                )
                 s2_rgb_bounds_4326 = inner_bounds_4326
                 wide_wc_uri: str | None = None
                 wide_wc_bounds_4326: list[list[float]] | None = None
@@ -1375,7 +1459,12 @@ def fetch_sentinel2_obstacle_mask(
                     )
                     wx = np.asarray(ds_wide[rgb_band_names[0]].coords["x"].values, dtype=np.float64)
                     wy = np.asarray(ds_wide[rgb_band_names[0]].coords["y"].values, dtype=np.float64)
-                    _, wide_uri, wide_bnds = _render_rgb_uri(ds_wide, wx, wy)
+                    _, wide_uri, wide_bnds = _render_rgb_uri(
+                        ds_wide,
+                        wx,
+                        wy,
+                        target_dim=560,
+                    )
                     if wide_uri and wide_bnds:
                         rgb_overlay_uri = wide_uri
                         s2_rgb_bounds_4326 = wide_bnds
@@ -2230,6 +2319,68 @@ def _rgba_to_png_data_uri(rgba_u8: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _rgba_to_jpeg_or_png_data_uri(rgba_u8: np.ndarray, *, jpeg_quality: int = 88) -> str:
+    """Encode an opaque array as high-quality JPEG (or transparent PNG when alpha < 255 exists)."""
+    import base64
+    import io
+    from PIL import Image
+
+    arr = np.asarray(rgba_u8, dtype=np.uint8)
+    is_opaque_rgb = arr.ndim == 3 and (
+        arr.shape[2] == 3 or (arr.shape[2] == 4 and bool(np.all(arr[..., 3] == 255)))
+    )
+    if is_opaque_rgb:
+        rgb = arr[..., :3]
+        img = Image.fromarray(rgb, mode="RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=int(jpeg_quality), subsampling=0, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return _rgba_to_png_data_uri(arr)
+
+
+def _resize_rgba_to_bounds(
+    rgba_u8: np.ndarray,
+    *,
+    min_dim: int,
+    max_dim: int,
+    resample: Any,
+) -> np.ndarray:
+    """Resize an RGB/RGBA uint8 image preserving aspect ratio so max(H, W) stays inside [min_dim, max_dim]."""
+    from PIL import Image
+
+    arr = np.asarray(rgba_u8, dtype=np.uint8)
+    if arr.ndim < 2 or arr.shape[0] < 1 or arr.shape[1] < 1:
+        return arr
+    h, w = arr.shape[:2]
+    cur_max = max(h, w)
+    if cur_max < int(min_dim):
+        target_side = int(min_dim)
+    elif cur_max > int(max_dim):
+        target_side = int(max_dim)
+    else:
+        return arr
+    scale = float(target_side) / float(cur_max)
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    mode = "RGBA" if (arr.ndim == 3 and arr.shape[2] == 4) else "RGB"
+    img = Image.fromarray(arr, mode=mode).resize((new_w, new_h), resample=resample)
+    return np.asarray(img, dtype=np.uint8)
+
+
+def _dilate_binary_1px(mask: np.ndarray) -> np.ndarray:
+    """Compute a pure-NumPy 8-connected 1-pixel binary dilation of a 2D boolean mask."""
+    m = np.asarray(mask, dtype=bool)
+    if m.ndim != 2 or m.size == 0 or not np.any(m):
+        return m.copy()
+    padded = np.pad(m, ((1, 1), (1, 1)), mode="constant", constant_values=False)
+    h, w = m.shape
+    out = np.zeros_like(m, dtype=bool)
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            out |= padded[dy : dy + h, dx : dx + w]
+    return out
+
+
 def compute_svf_and_obstruction(horizon_mask_deg: np.ndarray | Sequence[float]) -> tuple[float, float]:
     """Compute canonical Lambertian Sky View Factor (SVF %) and complementary Obstruction % (sum == 100.0%)."""
     arr = np.clip(np.asarray(horizon_mask_deg, dtype=np.float64), 0.0, 90.0)
@@ -2291,6 +2442,22 @@ def compute_open_sky_suitability_grid(
         canopy_h_m=canopy_h_m,
         building_h_m=building_h_m,
     )
+    if (
+        worldcover_arr is not None
+        and np.asarray(worldcover_arr).shape == ndvi.shape
+        and np.any(np.asarray(worldcover_arr) > 0)
+    ):
+        built_core = np.asarray(worldcover_arr) == 50
+    else:
+        built_core = obs_cls == 2
+    built_dilated_1px = _dilate_binary_1px(built_core)
+    built_facade_buf = built_dilated_1px & (~built_core)
+    if np.any(built_facade_buf):
+        obs_h = obs_h.copy()
+        obs_h[built_facade_buf] = np.maximum(
+            obs_h[built_facade_buf],
+            np.float32(float(building_h_m) * 0.85),
+        )
     if worldcover_arr is not None and np.asarray(worldcover_arr).shape == ndvi.shape:
         valid = (np.isfinite(ndvi) & np.isfinite(ndbi)) | (np.asarray(worldcover_arr) > 0)
     else:
@@ -2351,6 +2518,8 @@ def compute_open_sky_suitability_grid(
     urban_street = (obs_cls == 2) & (~is_bldg_footprint)
     if np.any(urban_street):
         svf_grid[urban_street] = np.clip(svf_grid[urban_street], np.float32(46.0), np.float32(72.0))
+    if np.any(built_facade_buf):
+        svf_grid[built_facade_buf] = np.minimum(svf_grid[built_facade_buf], np.float32(70.0))
 
     # Station pixel suitability — 100% consistent with canonical station SVF when provided
     ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
@@ -2409,8 +2578,23 @@ def compute_open_sky_suitability_grid(
         rgba_out = rgba
         rgb_out = rgb_u8
 
-    open_sky_uri = _rgba_to_png_data_uri(rgba_out)
-    final_s2_rgb_uri = s2_rgb_overlay_uri or (_rgba_to_png_data_uri(rgb_out) if rgb_out is not None else None)
+    from PIL import Image
+
+    rgba_sharp = _resize_rgba_to_bounds(
+        rgba_out,
+        min_dim=284,
+        max_dim=350,
+        resample=Image.Resampling.NEAREST,
+    )
+    open_sky_uri = _rgba_to_png_data_uri(rgba_sharp)
+    final_s2_rgb_uri = s2_rgb_overlay_uri or (
+        _rgba_to_jpeg_or_png_data_uri(
+            _resize_rgba_to_bounds(rgb_out, min_dim=284, max_dim=360, resample=Image.Resampling.LANCZOS),
+            jpeg_quality=88,
+        )
+        if rgb_out is not None
+        else None
+    )
     final_worldcover_uri = worldcover_overlay_uri or _build_worldcover_overlay_png(worldcover_arr, y_coords=yv)
     final_ndvi_uri = ndvi_overlay_uri or _build_ndvi_overlay_png(ndvi, y_coords=yv)
 
@@ -2474,7 +2658,11 @@ def _build_fallback_open_sky_info(
     else:
         rgba[:, :] = [225, 29, 72, 210]      # Crimson #E11D48 — Obstructed
 
-    open_sky_uri = _rgba_to_png_data_uri(rgba)
+    from PIL import Image
+
+    open_sky_uri = _rgba_to_png_data_uri(
+        _resize_rgba_to_bounds(rgba, min_dim=280, max_dim=280, resample=Image.Resampling.NEAREST)
+    )
     sw_lon, sw_lat = transform_coords(station_e - r_m, station_n - r_m, target_epsg, EPSG_WGS84)
     ne_lon, ne_lat = transform_coords(station_e + r_m, station_n + r_m, target_epsg, EPSG_WGS84)
     open_sky_bounds_4326 = [[float(sw_lat), float(sw_lon)], [float(ne_lat), float(ne_lon)]]

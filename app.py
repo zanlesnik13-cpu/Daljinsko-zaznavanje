@@ -296,9 +296,11 @@ from stac_loader import (
     YEARLY_SEASON_KEYS,
     YEARLY_SEASON_SPECS,
     filter_by_temporal_interval,
+    is_natural_rgb_bands,
     load_copernicus_dem,
     load_scene,
     search_scenes,
+    stretch_natural_rgb_uint8,
 )
 from relief import (
     TERRAIN_LAYER_SPECS,
@@ -1186,10 +1188,8 @@ def _init_session_state() -> None:
         "search_end_date": today,
         "sidebar_start_date": default_start,
         "sidebar_end_date": today,
-        "ws1_start_date": default_start,
-        "ws1_end_date": today,
-        "tab3_start_date": default_ts_start,
-        "tab3_end_date": today,
+        "_ws2_saved_start_date": default_ts_start,
+        "_ws2_saved_end_date": today,
         "search_max_cloud": 20,
         "sidebar_max_cloud": 20,
         "tab3_max_cloud": 20,
@@ -2588,16 +2588,18 @@ def _clamp_dates_for_sensor(sensor_key: str) -> None:
     _ = sensor_key
     today = date.today()
     min_d: date = HISTORICAL_MIN_DATE
-    cur_start: date = st.session_state.get("search_start_date", today - timedelta(days=60))
-    cur_end: date = st.session_state.get("search_end_date", today)
-    if cur_start < min_d:
-        cur_start = min_d
-    if cur_start > today:
-        cur_start = today
-    if cur_end < min_d:
-        cur_end = today
-    if cur_end > today:
-        cur_end = today
+    cur_start: date = _clamp_date(
+        st.session_state.get("search_start_date"),
+        min_d,
+        today,
+        fallback=today - timedelta(days=60),
+    )
+    cur_end: date = _clamp_date(
+        st.session_state.get("search_end_date"),
+        min_d,
+        today,
+        fallback=today,
+    )
     if cur_start > cur_end:
         cur_start = min_d
 
@@ -2607,8 +2609,12 @@ def _clamp_dates_for_sensor(sensor_key: str) -> None:
     st.session_state["sidebar_end_date"] = cur_end
     st.session_state["ws1_start_date"] = cur_start
     st.session_state["ws1_end_date"] = cur_end
+    if "_ws2_saved_start_date" not in st.session_state:
+        st.session_state["_ws2_saved_start_date"] = today - timedelta(days=180)
+    if "_ws2_saved_end_date" not in st.session_state:
+        st.session_state["_ws2_saved_end_date"] = cur_end
     if "tab3_start_date" not in st.session_state:
-        st.session_state["tab3_start_date"] = today - timedelta(days=180)
+        st.session_state["tab3_start_date"] = st.session_state["_ws2_saved_start_date"]
     if "tab3_end_date" not in st.session_state:
         st.session_state["tab3_end_date"] = cur_end
 
@@ -2661,7 +2667,12 @@ def _sync_resolution_state(source_key: str) -> None:
         st.session_state[f"sidebar_res_select_{cur_sensor}"] = val
 
 
-def _clamp_date(val: Any, min_d: date, max_d: date) -> date:
+def _clamp_date(
+    val: Any,
+    min_d: date,
+    max_d: date,
+    fallback: date | None = None,
+) -> date:
     """Safely coerce and clamp any date-like value into ``[min_d, max_d]``."""
     lo, hi = (min_d, max_d) if min_d <= max_d else (max_d, min_d)
     d_val: date | None = None
@@ -2675,7 +2686,7 @@ def _clamp_date(val: Any, min_d: date, max_d: date) -> date:
         except ValueError:
             d_val = None
     if d_val is None:
-        d_val = date.today()
+        d_val = fallback if isinstance(fallback, date) else date.today()
     if d_val < lo:
         return lo
     if d_val > hi:
@@ -2687,7 +2698,7 @@ def _clamp_session_date(key: str, default_val: Any, min_d: date, max_d: date) ->
     """Clamp ``st.session_state[key]`` (if present) and ``default_val`` into ``[min_d, max_d]`` before ``st.date_input``."""
     clamped_def = _clamp_date(default_val, min_d, max_d)
     if key in st.session_state:
-        clamped_cur = _clamp_date(st.session_state[key], min_d, max_d)
+        clamped_cur = _clamp_date(st.session_state[key], min_d, max_d, fallback=clamped_def)
         if st.session_state[key] != clamped_cur:
             st.session_state[key] = clamped_cur
         return clamped_cur
@@ -2699,8 +2710,19 @@ def _sync_start_date_state(source_key: str) -> None:
     if isinstance(new_d, date):
         st.session_state["search_start_date"] = new_d
         st.session_state["sidebar_start_date"] = new_d
-        st.session_state["ws1_start_date"] = new_d
-        st.session_state["tab3_start_date"] = new_d
+        st.session_state["_ws2_saved_start_date"] = new_d
+        if source_key != "ws1_start_date":
+            st.session_state["ws1_start_date"] = new_d
+        if source_key != "tab3_start_date":
+            st.session_state["tab3_start_date"] = new_d
+    else:
+        _fb = _clamp_date(
+            st.session_state.get("search_start_date"),
+            HISTORICAL_MIN_DATE,
+            date.today(),
+            fallback=date.today() - timedelta(days=60),
+        )
+        st.session_state[source_key] = _fb
 
 
 def _sync_end_date_state(source_key: str) -> None:
@@ -2708,8 +2730,19 @@ def _sync_end_date_state(source_key: str) -> None:
     if isinstance(new_d, date):
         st.session_state["search_end_date"] = new_d
         st.session_state["sidebar_end_date"] = new_d
-        st.session_state["ws1_end_date"] = new_d
-        st.session_state["tab3_end_date"] = new_d
+        st.session_state["_ws2_saved_end_date"] = new_d
+        if source_key != "ws1_end_date":
+            st.session_state["ws1_end_date"] = new_d
+        if source_key != "tab3_end_date":
+            st.session_state["tab3_end_date"] = new_d
+    else:
+        _fb = _clamp_date(
+            st.session_state.get("search_end_date"),
+            HISTORICAL_MIN_DATE,
+            date.today(),
+            fallback=date.today(),
+        )
+        st.session_state[source_key] = _fb
 
 
 def _sync_max_cloud_state(source_key: str) -> None:
@@ -2832,8 +2865,12 @@ def _apply_tab3_date_preset(preset_code: str) -> None:
     st.session_state["search_end_date"] = today
     st.session_state["sidebar_start_date"] = target_start
     st.session_state["sidebar_end_date"] = today
+    st.session_state["ws1_start_date"] = target_start
+    st.session_state["ws1_end_date"] = today
     st.session_state["tab3_start_date"] = target_start
     st.session_state["tab3_end_date"] = today
+    st.session_state["_ws2_saved_start_date"] = target_start
+    st.session_state["_ws2_saved_end_date"] = today
 
 
 def _detect_active_tab3_date_preset(start_d: date | None, end_d: date | None) -> str | None:
@@ -4249,6 +4286,17 @@ def _compose_rgb_uint8(
         channels.append(arr)
 
     bg_rgb = (241, 245, 249)
+    if len(channels) == 3 and use_percentile_stretch and is_natural_rgb_bands(bands):
+        eff_g = 1.18 if abs(float(gamma) - 1.0) < 1e-6 else float(gamma)
+        return stretch_natural_rgb_uint8(
+            channels[0],
+            channels[1],
+            channels[2],
+            valid_mask=valid_union,
+            gamma=eff_g,
+            bg_rgb=bg_rgb,
+        )
+
     uint8_channels: list[np.ndarray] = []
     for idx, arr in enumerate(channels):
         f_range = fixed_ranges[idx] if (fixed_ranges and idx < len(fixed_ranges)) else (0.0, 0.35)
@@ -9819,7 +9867,7 @@ def _build_gnss_open_sky_folium_map(
             opacity=0.85,
             fill=False,
             dash_array="6 4",
-            tooltip="Območje analize odprtega neba (±350 m)" if lang == "sl" else "Open-Sky analysis zone (±350 m)",
+            interactive=False,
         ).add_to(m_sky)
 
     # Distance rings around station (100 m, 200 m, 280 m)
@@ -9832,6 +9880,7 @@ def _build_gnss_open_sky_folium_map(
             opacity=0.7,
             fill=False,
             dash_array=dash_a,
+            interactive=False,
         ).add_to(m_sky)
 
     # Station marker
@@ -10157,105 +10206,15 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
 
     os_inf = gnss_res.get("open_sky_info")
     s2_inf = gnss_res.get("s2_info") or {}
-
-    s2_rgb_uri = (
-        (os_inf.get("s2_rgb_overlay_uri") if isinstance(os_inf, dict) else None)
-        or s2_inf.get("s2_rgb_overlay_uri")
-    )
-    open_sky_bnds = (
-        (os_inf.get("open_sky_bounds_4326") if isinstance(os_inf, dict) else None)
-        or (os_inf.get("overlay_bounds_4326") if isinstance(os_inf, dict) else None)
-        or s2_inf.get("open_sky_bounds_4326")
-        or s2_inf.get("overlay_bounds_4326")
-    )
-    s2_rgb_bnds = (
-        (os_inf.get("s2_rgb_bounds_4326") if isinstance(os_inf, dict) else None)
-        or s2_inf.get("s2_rgb_bounds_4326")
-        or open_sky_bnds
-    )
-    dem_uri = (
-        (os_inf.get("dem_relief_overlay_uri") if isinstance(os_inf, dict) else None)
-        or gnss_res.get("dem_relief_overlay_uri")
-    )
-    dem_bnds = (
-        (os_inf.get("dem_bounds_4326") if isinstance(os_inf, dict) else None)
-        or gnss_res.get("dem_bounds_4326")
-        or s2_rgb_bnds
-        or open_sky_bnds
-    )
-    wc_uri = (
-        (os_inf.get("worldcover_overlay_uri") if isinstance(os_inf, dict) else None)
-        or gnss_res.get("worldcover_overlay_uri")
-        or s2_inf.get("worldcover_overlay_uri")
-    )
-    wc_bnds = (
-        (os_inf.get("worldcover_bounds_4326") if isinstance(os_inf, dict) else None)
-        or gnss_res.get("worldcover_bounds_4326")
-        or s2_inf.get("worldcover_bounds_4326")
-        or s2_rgb_bnds
-        or open_sky_bnds
-    )
-    ndvi_uri = (
-        (os_inf.get("ndvi_overlay_uri") if isinstance(os_inf, dict) else None)
-        or gnss_res.get("ndvi_overlay_uri")
-        or s2_inf.get("ndvi_overlay_uri")
-    )
-    ndvi_bnds = (
-        (os_inf.get("ndvi_bounds_4326") if isinstance(os_inf, dict) else None)
-        or gnss_res.get("ndvi_bounds_4326")
-        or s2_inf.get("ndvi_bounds_4326")
-        or s2_rgb_bnds
-        or open_sky_bnds
-    )
-
-    has_s2_rgb = bool(s2_rgb_uri and s2_rgb_bnds)
-    has_dem = bool(dem_uri and dem_bnds)
-    has_wc = bool(wc_uri and wc_bnds)
-    has_ndvi = bool(ndvi_uri and ndvi_bnds)
-
-    sensor_lbl = str(s2_inf.get("sensor_used") or "Sentinel-2")
-    scene_dt_lbl = str(s2_inf.get("scene_date") or "").strip()
     lc_src_lbl = str(
         (os_inf.get("landcover_source") if isinstance(os_inf, dict) else None)
         or s2_inf.get("landcover_source")
         or ""
     ).strip()
 
-    extra_opts: list[str] = ["none"]
-    extra_lbls: dict[str, str] = {
-        "none": "Brez (Esri satelit)" if lang == "sl" else "None (Esri Satellite)",
-    }
-    if has_s2_rgb:
-        extra_opts.append("s2_rgb")
-        extra_lbls["s2_rgb"] = f"{sensor_lbl} RGB ({scene_dt_lbl})" if scene_dt_lbl else f"{sensor_lbl} RGB"
-    if has_dem:
-        extra_opts.append("dem")
-        extra_lbls["dem"] = "Copernicus DEM (Relief)"
-    if has_wc:
-        extra_opts.append("worldcover")
-        extra_lbls["worldcover"] = "ESA WorldCover 10 m (Pokrovnost)" if lang == "sl" else "ESA WorldCover 10 m (Land Cover)"
-    if has_ndvi:
-        extra_opts.append("ndvi")
-        extra_lbls["ndvi"] = "Vegetacija (Sentinel-2 NDVI)" if lang == "sl" else "Vegetation (Sentinel-2 NDVI)"
-
-    # Compact 1-row layer control bar (time animation & scrubbing live natively inside Leaflet with zero reruns)
-    r1_c1, r1_c2, r1_c3 = st.columns([0.95, 1.55, 1.15], vertical_alignment="center")
-    with r1_c1:
-        show_open_sky = st.checkbox(
-            "🩵 Odprto nebo (SVF)" if lang == "sl" else "🩵 Open-Sky (SVF)",
-            value=True,
-            key=f"{key_prefix}_map_show_open_sky",
-        )
-    with r1_c2:
-        sel_extra_layer = st.selectbox(
-            "Dodatni sloj" if lang == "sl" else "Thematic layer",
-            options=extra_opts,
-            index=0,
-            format_func=lambda k: extra_lbls.get(k, k),
-            label_visibility="collapsed",
-            key=f"{key_prefix}_map_extra_thematic_layer",
-        )
-    with r1_c3:
+    # Compact opacity slider above Leaflet map (all 5 overlays + 3 basemaps toggle natively in LayerControl)
+    c_op, c_hint = st.columns([1.15, 1.85], vertical_alignment="center")
+    with c_op:
         open_sky_opacity_pct = st.slider(
             "Prosojnost slojev [%]" if lang == "sl" else "Layer opacity [%]",
             min_value=15,
@@ -10264,52 +10223,24 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             step=5,
             key=f"{key_prefix}_map_open_sky_opacity",
         )
+    with c_hint:
+        st.caption(
+            "🗺️ Vse sloje (Sentinel-2 RGB, DEM, WorldCover, NDVI, Odprto nebo) in podlage vklapljate v meniju slojev zgoraj desno."
+            if lang == "sl"
+            else "🗺️ Toggle all thematic layers (Sentinel-2 RGB, DEM, WorldCover, NDVI, Open-Sky) and basemaps in the top-right layer menu."
+        )
 
     m_sky = _build_gnss_open_sky_folium_map(
         gnss_res,
         chosen_ep_idx=int(default_ep_idx),
-        show_open_sky=bool(show_open_sky),
-        extra_layer=str(sel_extra_layer),
+        show_open_sky=True,
+        extra_layer="none",
         open_sky_opacity_pct=int(open_sky_opacity_pct),
         lang=lang,
     )
     components.html(m_sky.get_root().render(), height=500, scrolling=False)
 
-    # Compact matching mini-legend for active thematic layer (DEM / WorldCover / NDVI)
     dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
-    if sel_extra_layer == "dem":
-        _dmin = (os_inf.get("dem_min_m") if isinstance(os_inf, dict) else None) or gnss_res.get("dem_min_m")
-        _dmax = (os_inf.get("dem_max_m") if isinstance(os_inf, dict) else None) or gnss_res.get("dem_max_m")
-        _drng = f"{float(_dmin):.0f} – {float(_dmax):.0f} m n. m." if (_dmin is not None and _dmax is not None) else "Copernicus DEM 30 m"
-        st.markdown(
-            f'<div style="font-size:12px;color:#334155;margin:4px 0 4px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
-            f'<b>🏔️ {"Relief (DEM)" if lang == "sl" else "Relief (DEM)"}:</b> '
-            f'<span style="display:inline-block;width:90px;height:9px;border-radius:4px;background:linear-gradient(90deg,#333399,#00A65A,#F4E04D,#A6611A,#FFFFFF);border:1px solid #CBD5E1;"></span> '
-            f'<span>{_drng}</span></div>',
-            unsafe_allow_html=True,
-        )
-    elif sel_extra_layer == "worldcover":
-        st.markdown(
-            f'<div style="font-size:12px;color:#334155;margin:4px 0 4px 0;line-height:1.5;">'
-            f'<b>🌲 ESA WorldCover 10 m:</b> '
-            f'<span style="{dot_style}background:#006400;"></span>{"Gozd" if lang == "sl" else "Trees"} · '
-            f'<span style="{dot_style}background:#FA0000;"></span>{"Stavbe" if lang == "sl" else "Built-up"} · '
-            f'<span style="{dot_style}background:#FFFF4C;"></span>{"Travnik" if lang == "sl" else "Grassland"} · '
-            f'<span style="{dot_style}background:#F096FF;"></span>{"Njive" if lang == "sl" else "Cropland"} · '
-            f'<span style="{dot_style}background:#FFBB22;"></span>{"Grmičevje" if lang == "sl" else "Shrubland"} · '
-            f'<span style="{dot_style}background:#0064C8;"></span>{"Voda" if lang == "sl" else "Water"} · '
-            f'<span style="{dot_style}background:#B4B4B4;"></span>{"Golo" if lang == "sl" else "Bare"}</div>',
-            unsafe_allow_html=True,
-        )
-    elif sel_extra_layer == "ndvi":
-        st.markdown(
-            f'<div style="font-size:12px;color:#334155;margin:4px 0 4px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
-            f'<b>🌿 Sentinel-2 NDVI:</b> '
-            f'<span>-0.2</span>'
-            f'<span style="display:inline-block;width:100px;height:9px;border-radius:4px;background:linear-gradient(90deg,#A50026,#F46D43,#FEE08B,#A6D96A,#006837);border:1px solid #CBD5E1;"></span>'
-            f'<span>+0.9 ({"gost gozd" if lang == "sl" else "dense canopy"})</span></div>',
-            unsafe_allow_html=True,
-        )
 
     # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + land-cover source badge
     near_pt = os_inf.get("nearest_open_point") if isinstance(os_inf, dict) else None
@@ -13859,8 +13790,8 @@ def _apply_project_payload_to_session(payload: dict[str, Any]) -> None:
             st.session_state["tab3_sensor_select"] = sens
 
         for s_key, targets in (
-            ("start_date", ("search_start_date", "sidebar_start_date", "tab3_start_date")),
-            ("end_date", ("search_end_date", "sidebar_end_date", "tab3_end_date")),
+            ("start_date", ("search_start_date", "sidebar_start_date", "ws1_start_date", "tab3_start_date", "_ws2_saved_start_date")),
+            ("end_date", ("search_end_date", "sidebar_end_date", "ws1_end_date", "tab3_end_date", "_ws2_saved_end_date")),
         ):
             raw_d = settings.get(s_key)
             if raw_d:
@@ -14808,11 +14739,13 @@ def main() -> None:
         st.session_state.get("search_start_date", today - timedelta(days=60)),
         HISTORICAL_MIN_DATE,
         today,
+        fallback=today - timedelta(days=60),
     )
     end_date = _clamp_date(
         st.session_state.get("search_end_date", today),
         HISTORICAL_MIN_DATE,
         today,
+        fallback=today,
     )
     dates_valid = start_date <= end_date
     active_interval = str(st.session_state.get("temporal_interval", INTERVAL_ALL))
@@ -15028,22 +14961,29 @@ def main() -> None:
 
             # Kompaktna vrstica datumov in oblačnosti neposredno v zgornjem iskalnem oknu
             _ws1_today = date.today()
-            if "ws1_start_date" not in st.session_state:
-                st.session_state["ws1_start_date"] = _clamp_date(
-                    st.session_state.get("search_start_date", _ws1_today - timedelta(days=60)),
-                    HISTORICAL_MIN_DATE,
-                    _ws1_today,
-                )
+            _ws1_def_start = _ws1_today - timedelta(days=60)
+            _canon_ws1_start = _clamp_date(
+                st.session_state.get("search_start_date"),
+                HISTORICAL_MIN_DATE,
+                _ws1_today,
+                fallback=_ws1_def_start,
+            )
+            _canon_ws1_end = _clamp_date(
+                st.session_state.get("search_end_date"),
+                HISTORICAL_MIN_DATE,
+                _ws1_today,
+                fallback=_ws1_today,
+            )
+            st.session_state["search_start_date"] = _canon_ws1_start
+            st.session_state["search_end_date"] = _canon_ws1_end
+            if not isinstance(st.session_state.get("ws1_start_date"), date):
+                st.session_state["ws1_start_date"] = _canon_ws1_start
             else:
-                _clamp_session_date("ws1_start_date", _ws1_today - timedelta(days=60), HISTORICAL_MIN_DATE, _ws1_today)
-            if "ws1_end_date" not in st.session_state:
-                st.session_state["ws1_end_date"] = _clamp_date(
-                    st.session_state.get("search_end_date", _ws1_today),
-                    HISTORICAL_MIN_DATE,
-                    _ws1_today,
-                )
+                _clamp_session_date("ws1_start_date", _canon_ws1_start, HISTORICAL_MIN_DATE, _ws1_today)
+            if not isinstance(st.session_state.get("ws1_end_date"), date):
+                st.session_state["ws1_end_date"] = _canon_ws1_end
             else:
-                _clamp_session_date("ws1_end_date", _ws1_today, HISTORICAL_MIN_DATE, _ws1_today)
+                _clamp_session_date("ws1_end_date", _canon_ws1_end, HISTORICAL_MIN_DATE, _ws1_today)
             if "ws1_max_cloud" not in st.session_state:
                 st.session_state["ws1_max_cloud"] = int(st.session_state.get("search_max_cloud", max_cloud_cover))
             else:
@@ -15054,7 +14994,7 @@ def main() -> None:
             else:
                 _wc1, _wc2, _wc3 = st.columns([1.0, 1.0, 1.35])
             with _wc1:
-                st.date_input(
+                _ws1_s_ret = st.date_input(
                     t("start_date_label"),
                     min_value=HISTORICAL_MIN_DATE,
                     max_value=_ws1_today,
@@ -15062,8 +15002,11 @@ def main() -> None:
                     on_change=_sync_start_date_state,
                     args=("ws1_start_date",),
                 )
+                if isinstance(_ws1_s_ret, date):
+                    st.session_state["search_start_date"] = _ws1_s_ret
+                    st.session_state["sidebar_start_date"] = _ws1_s_ret
             with _wc2:
-                st.date_input(
+                _ws1_e_ret = st.date_input(
                     t("end_date_label"),
                     min_value=HISTORICAL_MIN_DATE,
                     max_value=_ws1_today,
@@ -15071,6 +15014,9 @@ def main() -> None:
                     on_change=_sync_end_date_state,
                     args=("ws1_end_date",),
                 )
+                if isinstance(_ws1_e_ret, date):
+                    st.session_state["search_end_date"] = _ws1_e_ret
+                    st.session_state["sidebar_end_date"] = _ws1_e_ret
             if sensor != SENSOR_S1:
                 with _wc3:
                     st.slider(
@@ -16499,8 +16445,26 @@ def main() -> None:
                 args=("tab3_sensor_select",),
             )
 
-            _clamp_session_date("tab3_start_date", t3_today - timedelta(days=90), HISTORICAL_MIN_DATE, t3_today)
-            _clamp_session_date("tab3_end_date", t3_today, HISTORICAL_MIN_DATE, t3_today)
+            _t3_def_start = _clamp_date(
+                st.session_state.get("_ws2_saved_start_date"),
+                HISTORICAL_MIN_DATE,
+                t3_today,
+                fallback=t3_today - timedelta(days=180),
+            )
+            _t3_def_end = _clamp_date(
+                st.session_state.get("_ws2_saved_end_date"),
+                HISTORICAL_MIN_DATE,
+                t3_today,
+                fallback=t3_today,
+            )
+            if not isinstance(st.session_state.get("tab3_start_date"), date):
+                st.session_state["tab3_start_date"] = _t3_def_start
+            else:
+                _clamp_session_date("tab3_start_date", _t3_def_start, HISTORICAL_MIN_DATE, t3_today)
+            if not isinstance(st.session_state.get("tab3_end_date"), date):
+                st.session_state["tab3_end_date"] = _t3_def_end
+            else:
+                _clamp_session_date("tab3_end_date", _t3_def_end, HISTORICAL_MIN_DATE, t3_today)
             c_t3_d1, c_t3_d2, c_t3_cld = st.columns(
                 [1.0, 1.0, 1.25], vertical_alignment="bottom"
             )
@@ -16513,6 +16477,8 @@ def main() -> None:
                     on_change=_sync_start_date_state,
                     args=("tab3_start_date",),
                 )
+                if isinstance(t3_start, date):
+                    st.session_state["_ws2_saved_start_date"] = t3_start
             with c_t3_d2:
                 t3_end = st.date_input(
                     t("end_date_label"),
@@ -16522,6 +16488,8 @@ def main() -> None:
                     on_change=_sync_end_date_state,
                     args=("tab3_end_date",),
                 )
+                if isinstance(t3_end, date):
+                    st.session_state["_ws2_saved_end_date"] = t3_end
             with c_t3_cld:
                 if t3_sensor_cur == SENSOR_S1:
                     t3_max_cloud = 100

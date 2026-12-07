@@ -43,6 +43,7 @@ from stac_loader import (
     SENSOR_S2,
     load_scene,
     search_scenes,
+    stretch_natural_rgb_uint8,
 )
 
 # ---------------------------------------------------------------------------
@@ -566,10 +567,14 @@ def render_disaster_swipe_pair(
             g = _north_up(np.asarray(ds["B03"].values, dtype=np.float32), y_coords)
             b = _north_up(np.asarray(ds["B02"].values, dtype=np.float32), y_coords)
             finite = np.isfinite(r) & np.isfinite(g) & np.isfinite(b)
-            rgb_u8 = np.stack(
-                [_stretch_band_u8(r), _stretch_band_u8(g), _stretch_band_u8(b)], axis=-1
+            rgb_u8 = stretch_natural_rgb_uint8(
+                r,
+                g,
+                b,
+                valid_mask=finite,
+                gamma=1.18,
+                bg_rgb=(226, 232, 240),
             )
-            rgb_u8[~finite] = np.array([226, 232, 240], dtype=np.uint8)
 
         im = Image.fromarray(rgb_u8, mode="RGB")
         if target_size is None:

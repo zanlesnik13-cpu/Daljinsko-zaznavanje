@@ -50,7 +50,9 @@ from stac_loader import (
     assess_scene_analysis_reliability,
     compute_optical_saturation_pct,
     get_default_reliable_t1_index,
+    is_natural_rgb_bands,
     load_scene,
+    stretch_natural_rgb_uint8,
 )
 
 logger = logging.getLogger(__name__)
@@ -1038,6 +1040,18 @@ def _stretch_rgb_for_pil(
             pass
 
     bg_rgb = (226, 232, 240)  # Neutral cartographic slate #E2E8F0
+    if len(channels) == 3 and is_natural_rgb_bands(bands):
+        rgb = stretch_natural_rgb_uint8(
+            channels[0],
+            channels[1],
+            channels[2],
+            valid_mask=valid,
+            non_cloud_mask=non_cloud,
+            gamma=1.18,
+            bg_rgb=bg_rgb,
+        )
+        return _ensure_north_up(rgb, y_coords)
+
     out_ch: list[np.ndarray] = []
     for idx, arr in enumerate(channels):
         arr_c = np.where(np.isfinite(arr), np.clip(arr, np.float32(0.0), np.float32(1.0)), np.nan)

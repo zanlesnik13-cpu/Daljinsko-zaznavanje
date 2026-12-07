@@ -2307,3 +2307,165 @@ def get_default_reliable_t1_index(frames: Sequence[dict[str, Any]]) -> int:
     return 0
 
 
+NATURAL_RGB_BAND_TRIPLETS: tuple[tuple[str, str, str], ...] = (
+    ("b04", "b03", "b02"),
+    ("red", "green", "blue"),
+    ("r", "g", "b"),
+)
+
+
+def is_natural_rgb_bands(bands: Sequence[str] | None) -> bool:
+    """Return True when ``bands`` matches a standard true-color (R, G, B) band triplet."""
+    if not bands or len(bands) < 3:
+        return False
+    norm = tuple(str(b).strip().lower() for b in bands[:3])
+    return norm in NATURAL_RGB_BAND_TRIPLETS
+
+
+def _prep_rgb_reflectance_masks(
+    r: Any,
+    g: Any,
+    b: Any,
+    *,
+    valid_mask: np.ndarray | None = None,
+    non_cloud_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Clip optical RGB arrays into [0, 1] reflectance and derive valid & non-cloud masks."""
+    r_arr = np.asarray(r, dtype=np.float32)
+    g_arr = np.asarray(g, dtype=np.float32)
+    b_arr = np.asarray(b, dtype=np.float32)
+
+    r_c = np.where(np.isfinite(r_arr), np.clip(r_arr, np.float32(0.0), np.float32(1.0)), np.nan)
+    g_c = np.where(np.isfinite(g_arr), np.clip(g_arr, np.float32(0.0), np.float32(1.0)), np.nan)
+    b_c = np.where(np.isfinite(b_arr), np.clip(b_arr, np.float32(0.0), np.float32(1.0)), np.nan)
+
+    valid = (
+        np.isfinite(r_c)
+        & np.isfinite(g_c)
+        & np.isfinite(b_c)
+        & ~((r_c <= 0.0) & (g_c <= 0.0) & (b_c <= 0.0))
+    )
+    if valid_mask is not None:
+        vm = np.asarray(valid_mask, dtype=bool)
+        if vm.shape == valid.shape:
+            valid &= vm
+
+    bright_cloud = (r_c > 0.45) & (g_c > 0.45) & (b_c > 0.45)
+    non_cloud = valid & (~bright_cloud)
+    if non_cloud_mask is not None:
+        ncm = np.asarray(non_cloud_mask, dtype=bool)
+        if ncm.shape == valid.shape:
+            non_cloud &= ncm
+
+    return r_c, g_c, b_c, valid, non_cloud
+
+
+def compute_joint_rgb_stretch_bounds(
+    r: Any,
+    g: Any,
+    b: Any,
+    *,
+    valid_mask: np.ndarray | None = None,
+    non_cloud_mask: np.ndarray | None = None,
+) -> tuple[float, float]:
+    """Compute one shared (lo, hi) reflectance stretch from combined RGB luminance.
+
+    Preserves neutral white balance on shadowed winter snow and valley scenes by avoiding
+    independent per-channel p2/p98 normalization.
+    """
+    r_c, g_c, b_c, valid, non_cloud = _prep_rgb_reflectance_masks(
+        r,
+        g,
+        b,
+        valid_mask=valid_mask,
+        non_cloud_mask=non_cloud_mask,
+    )
+    n_valid = int(np.count_nonzero(valid))
+    n_non_cloud = int(np.count_nonzero(non_cloud))
+    sample_mask = non_cloud if n_non_cloud >= max(32, int(0.10 * max(1, n_valid))) else valid
+
+    lum = (
+        np.float32(0.299) * r_c + np.float32(0.587) * g_c + np.float32(0.114) * b_c
+    )[sample_mask]
+    lum = lum[np.isfinite(lum) & (lum > 0.0)]
+    if lum.size == 0:
+        return 0.02, 0.30
+
+    p2, p96 = np.percentile(lum, [2.0, 96.0])
+    lo = max(0.01, min(float(p2), 0.05))
+    hi = min(0.45, max(float(p96), 0.25))
+    if hi <= lo + 0.05:
+        hi = min(0.45, lo + 0.25)
+    return float(lo), float(hi)
+
+
+def stretch_natural_rgb_01(
+    r: Any,
+    g: Any,
+    b: Any,
+    *,
+    valid_mask: np.ndarray | None = None,
+    non_cloud_mask: np.ndarray | None = None,
+    gamma: float = 1.18,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Apply linked (lo, hi) surface-reflectance scaling + shared gamma across natural RGB bands."""
+    r_c, g_c, b_c, valid, non_cloud = _prep_rgb_reflectance_masks(
+        r,
+        g,
+        b,
+        valid_mask=valid_mask,
+        non_cloud_mask=non_cloud_mask,
+    )
+    lo, hi = compute_joint_rgb_stretch_bounds(
+        r_c,
+        g_c,
+        b_c,
+        valid_mask=valid,
+        non_cloud_mask=non_cloud,
+    )
+    denom = np.float32(max(hi - lo, 1e-6))
+    lo_f = np.float32(lo)
+    eff_gamma = max(float(gamma), 0.05)
+    inv_g = np.float32(1.0 / eff_gamma)
+
+    out_01: list[np.ndarray] = []
+    for ch_c in (r_c, g_c, b_c):
+        ch01 = np.clip((np.nan_to_num(ch_c, nan=lo_f) - lo_f) / denom, np.float32(0.0), np.float32(1.0))
+        if abs(eff_gamma - 1.0) > 1e-3:
+            ch01 = np.power(ch01, inv_g)
+        ch01 = np.where(valid, ch01, np.float32(0.0)).astype(np.float32, copy=False)
+        out_01.append(ch01)
+    return out_01[0], out_01[1], out_01[2], valid
+
+
+def stretch_natural_rgb_uint8(
+    r: Any,
+    g: Any,
+    b: Any,
+    *,
+    valid_mask: np.ndarray | None = None,
+    non_cloud_mask: np.ndarray | None = None,
+    gamma: float = 1.18,
+    bg_rgb: tuple[int, int, int] = (226, 232, 240),
+) -> np.ndarray:
+    """Compose a linked-stretch uint8 (H, W, 3) RGB array preserving neutral white balance."""
+    r01, g01, b01, valid = stretch_natural_rgb_01(
+        r,
+        g,
+        b,
+        valid_mask=valid_mask,
+        non_cloud_mask=non_cloud_mask,
+        gamma=gamma,
+    )
+    ch_u8 = [
+        np.where(
+            valid,
+            np.clip(np.round(ch01 * 255.0), 0, 255),
+            int(bg_rgb[idx]),
+        ).astype(np.uint8)
+        for idx, ch01 in enumerate((r01, g01, b01))
+    ]
+    return np.stack(ch_u8, axis=-1)
+
+
+

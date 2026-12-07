@@ -31,6 +31,7 @@ import rioxarray  # noqa: F401 - registers .rio accessor on xarray objects
 import xarray as xr
 
 from geodezija_crs import EPSG_D96TM, EPSG_WGS84, get_best_metric_crs, get_ram_limits, transform_coords, validate_aoi_size
+from stac_loader import is_natural_rgb_bands, stretch_natural_rgb_01
 
 # Persistent cartographic basemap definitions (mirrors app.py)
 SLIPPY_BASEMAP_SPECS: dict[str, dict[str, Any]] = {
@@ -312,10 +313,12 @@ def raster_to_map_overlay_png(
     """
     if is_rgb:
         is_sar_fc = False
+        req_bands_eff: list[str] = list(bands[:3]) if bands else []
         # Build a 3-band float32 DataArray (band, y, x) in source CRS before a single clean reprojection
         if isinstance(data_array_or_rgb, xr.Dataset):
             ds = data_array_or_rgb
             req_bands = list(bands) if bands else list(ds.data_vars)[:3]
+            req_bands_eff = list(req_bands[:3])
 
             # Special case: Sentinel-1 2-pol false color composite (VV, VH -> R=VV, G=VH, B=VV-VH)
             if len(req_bands) == 2 and set(req_bands) == {"VV", "VH"}:
@@ -371,25 +374,41 @@ def raster_to_map_overlay_png(
 
         h, w = arr3.shape[1], arr3.shape[2]
         rgba = np.zeros((h, w, 4), dtype=np.uint8)
-        for idx in range(3):
-            f_range = (
-                fixed_ranges[idx]
-                if (fixed_ranges is not None and idx < len(fixed_ranges))
-                else (0.0, 0.35)
+        if not is_sar_fc and use_percentile_stretch and is_natural_rgb_bands(req_bands_eff):
+            eff_g = 1.18 if abs(float(gamma) - 1.0) < 1e-6 else float(gamma)
+            r01, g01, b01, _ = stretch_natural_rgb_01(
+                arr3[0],
+                arr3[1],
+                arr3[2],
+                valid_mask=valid_mask,
+                gamma=eff_g,
             )
-            ch_valid_only = np.where(valid_mask, arr3[idx], np.nan)
-            stretched = _stretch_channel_01(
-                ch_valid_only,
-                use_percentile_stretch=use_percentile_stretch,
-                fixed_range=f_range,
-                gamma=gamma,
-                optical_reflectance=(not is_sar_fc),
-            )
-            rgba[..., idx] = np.where(
-                valid_mask,
-                np.clip(np.round(stretched * 255.0), 0, 255),
-                0,
-            ).astype(np.uint8)
+            for idx, ch01 in enumerate((r01, g01, b01)):
+                rgba[..., idx] = np.where(
+                    valid_mask,
+                    np.clip(np.round(ch01 * 255.0), 0, 255),
+                    0,
+                ).astype(np.uint8)
+        else:
+            for idx in range(3):
+                f_range = (
+                    fixed_ranges[idx]
+                    if (fixed_ranges is not None and idx < len(fixed_ranges))
+                    else (0.0, 0.35)
+                )
+                ch_valid_only = np.where(valid_mask, arr3[idx], np.nan)
+                stretched = _stretch_channel_01(
+                    ch_valid_only,
+                    use_percentile_stretch=use_percentile_stretch,
+                    fixed_range=f_range,
+                    gamma=gamma,
+                    optical_reflectance=(not is_sar_fc),
+                )
+                rgba[..., idx] = np.where(
+                    valid_mask,
+                    np.clip(np.round(stretched * 255.0), 0, 255),
+                    0,
+                ).astype(np.uint8)
         rgba[..., 3] = np.where(valid_mask, 255, 0).astype(np.uint8)
         rgba = _orient_north_up(rgba, y_coords)
         data_uri = _encode_rgba_to_data_uri(rgba, max_width=max_width, discrete=False)
