@@ -11854,12 +11854,20 @@ def _render_ai_chat_analysis_fragment(
     }
     fusion_badge_txt = fusion_badge_map.get(f_mode_show, "")
     if ai_kind_show == "gnss_plan":
-        _g_consts_pill = list(((ai_res_show.get("gnss_result") or {}).get("constellations")) or GNSS_CONSTELLATIONS)
+        _g_res_card = ai_res_show.get("gnss_result") or {}
+        _g_consts_pill = list(_g_res_card.get("constellations") or GNSS_CONSTELLATIONS)
         ai_sensor_short = " + ".join(_g_consts_pill) if _g_consts_pill else "GPS + GLONASS + Galileo + BeiDou"
+        _g_os_c = _g_res_card.get("open_sky_info") if isinstance(_g_res_card.get("open_sky_info"), dict) else {}
+        _g_s2_c = _g_res_card.get("s2_info") if isinstance(_g_res_card.get("s2_info"), dict) else {}
+        _g_lc_badge = str(
+            _g_os_c.get("landcover_source")
+            or _g_s2_c.get("landcover_source")
+            or "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+        ).strip()
         fusion_badge_txt = (
-            "🛰️ Ovire: ESA WorldCover 10 m + Copernicus DEM"
+            f"🛰️ Ovire: {_g_lc_badge}"
             if lang == "sl"
-            else "🛰️ Obstructions: ESA WorldCover 10 m + Copernicus DEM"
+            else f"🛰️ Obstructions: {_g_lc_badge}"
         )
     elif _actual_s_pills:
         ai_sensor_short = " + ".join(_actual_s_pills)
@@ -19307,9 +19315,9 @@ def main() -> None:
                         )
                     elif step_no == 2:
                         _gnss_status.write(
-                            "2/3 Pridobivanje reliefa (Copernicus DEM) in pokrovnosti tal (ESA WorldCover 10 m)..."
+                            "2/3 Pridobivanje reliefa (Copernicus DEM), 3D stavb (OSM 5 m) in gozda (ESA WorldCover 10 m)..."
                             if lang == "sl"
-                            else "2/3 Loading terrain (Copernicus DEM) and land cover (ESA WorldCover 10 m)..."
+                            else "2/3 Loading terrain (Copernicus DEM), OSM buildings (5 m), and forest cover (ESA WorldCover 10 m)..."
                         )
                     elif step_no == 3:
                         _gnss_status.write(

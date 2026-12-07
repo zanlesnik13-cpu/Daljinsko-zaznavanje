@@ -16,6 +16,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -664,6 +665,580 @@ def compute_horizon_mask_from_dem_array(
     return np.clip(mask_deg, 0.0, 89.0), h0
 
 
+OSM_LC_SOURCE_LABEL: str = "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+
+_OSM_OVERPASS_ENDPOINTS: tuple[str, ...] = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+
+_OSM_TYPE_HEIGHT_MAP: dict[str, float] = {
+    # Small low outbuildings
+    "garage": 3.5,
+    "garages": 3.5,
+    "shed": 3.5,
+    "hut": 3.5,
+    "carport": 3.5,
+    "roof": 3.5,
+    "cabin": 3.5,
+    "kiosk": 3.5,
+    "greenhouse": 3.5,
+    "allotment_house": 3.5,
+    # Low-rise residential houses
+    "house": 8.5,
+    "detached": 8.5,
+    "semidetached_house": 8.5,
+    "terrace": 8.5,
+    "residential": 8.5,
+    "bungalow": 8.5,
+    "farm": 8.5,
+    "static_caravan": 8.5,
+    # Mid/larger multi-story, commercial, public buildings
+    "apartments": 12.5,
+    "commercial": 12.5,
+    "industrial": 12.5,
+    "school": 12.5,
+    "university": 12.5,
+    "college": 12.5,
+    "hospital": 12.5,
+    "office": 12.5,
+    "retail": 12.5,
+    "warehouse": 12.5,
+    "public": 12.5,
+    "civic": 12.5,
+    "hotel": 12.5,
+    "dormitory": 12.5,
+    "train_station": 12.5,
+    "supermarket": 12.5,
+    "manufacture": 12.5,
+    # Sports / stadium stands
+    "grandstand": 10.0,
+    "stadium": 10.0,
+    "sports_hall": 10.0,
+    "sports_centre": 10.0,
+    "pavilion": 10.0,
+}
+
+
+def _parse_osm_building_height(tags: dict[str, Any] | None) -> float:
+    """Estimate realistic building height (m) from OSM `height`, `building:levels`, or `building` type tags."""
+    if not isinstance(tags, dict):
+        return 9.0
+
+    raw_h = tags.get("height")
+    if raw_h is not None:
+        m_h = re.search(r"[-+]?\d+(?:\.\d+)?", str(raw_h).replace(",", "."))
+        if m_h:
+            try:
+                val_h = float(m_h.group(0))
+                if math.isfinite(val_h) and val_h > 0.0:
+                    return round(max(3.0, min(60.0, val_h)), 2)
+            except (TypeError, ValueError):
+                pass
+
+    raw_lvl = tags.get("building:levels")
+    if raw_lvl is not None:
+        m_lvl = re.search(r"\d+(?:\.\d+)?", str(raw_lvl).replace(",", "."))
+        if m_lvl:
+            try:
+                val_lvl = float(m_lvl.group(0))
+                if math.isfinite(val_lvl) and val_lvl > 0.0:
+                    return round(max(3.5, min(50.0, val_lvl * 3.2 + 1.5)), 2)
+            except (TypeError, ValueError):
+                pass
+
+    btype = str(tags.get("building") or "").strip().lower()
+    return float(_OSM_TYPE_HEIGHT_MAP.get(btype, 9.0))
+
+
+def _stitch_osm_segments(segments: list[list[tuple[float, float]]]) -> list[list[tuple[float, float]]]:
+    """Assemble closed WGS84 rings from one or more OpenStreetMap way polylines."""
+    if not segments:
+        return []
+
+    rings: list[list[tuple[float, float]]] = []
+    open_paths: list[list[tuple[float, float]]] = []
+
+    def _pt_key(pt: tuple[float, float]) -> tuple[int, int]:
+        return (int(round(pt[0] * 1e7)), int(round(pt[1] * 1e7)))
+
+    for seg in segments:
+        if len(seg) < 2:
+            continue
+        if len(seg) >= 3 and _pt_key(seg[0]) == _pt_key(seg[-1]):
+            rings.append(seg)
+        else:
+            open_paths.append(list(seg))
+
+    while open_paths:
+        cur = open_paths.pop(0)
+        changed = True
+        while changed and open_paths:
+            changed = False
+            start_k = _pt_key(cur[0])
+            end_k = _pt_key(cur[-1])
+            if len(cur) >= 4 and start_k == end_k:
+                break
+            for i, cand in enumerate(open_paths):
+                cs_k = _pt_key(cand[0])
+                ce_k = _pt_key(cand[-1])
+                if end_k == cs_k:
+                    cur.extend(cand[1:])
+                    open_paths.pop(i)
+                    changed = True
+                    break
+                if end_k == ce_k:
+                    cur.extend(list(reversed(cand[:-1])))
+                    open_paths.pop(i)
+                    changed = True
+                    break
+                if start_k == ce_k:
+                    cur = cand[:-1] + cur
+                    open_paths.pop(i)
+                    changed = True
+                    break
+                if start_k == cs_k:
+                    cur = list(reversed(cand[1:])) + cur
+                    open_paths.pop(i)
+                    changed = True
+                    break
+        if len(cur) >= 3:
+            if _pt_key(cur[0]) != _pt_key(cur[-1]):
+                cur.append(cur[0])
+            rings.append(cur)
+
+    return rings
+
+
+def _parse_overpass_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract building footprints (`outer` + optional `inner` rings) and heights from Overpass `out geom` JSON."""
+    buildings: list[dict[str, Any]] = []
+    seen_ids: set[tuple[str, int]] = set()
+
+    for el in elements:
+        if not isinstance(el, dict):
+            continue
+        el_type = str(el.get("type") or "")
+        el_id = int(el.get("id") or 0)
+        tags = el.get("tags") or {}
+        if not isinstance(tags, dict) or "building" not in tags:
+            continue
+        if (el_type, el_id) in seen_ids and el_id != 0:
+            continue
+        seen_ids.add((el_type, el_id))
+
+        h_m = _parse_osm_building_height(tags)
+        btype = str(tags.get("building") or "yes").strip().lower()
+
+        if el_type == "way":
+            geom = el.get("geometry") or []
+            pts = [
+                (float(pt["lon"]), float(pt["lat"]))
+                for pt in geom
+                if isinstance(pt, dict) and "lon" in pt and "lat" in pt
+            ]
+            if len(pts) >= 3:
+                if pts[0] != pts[-1]:
+                    pts.append(pts[0])
+                buildings.append(
+                    {
+                        "coords_4326": pts,
+                        "inner_rings_4326": [],
+                        "height_m": h_m,
+                        "building_type": btype,
+                    }
+                )
+        elif el_type == "relation":
+            outer_segs: list[list[tuple[float, float]]] = []
+            inner_segs: list[list[tuple[float, float]]] = []
+            for mem in el.get("members") or []:
+                if not isinstance(mem, dict) or mem.get("type") != "way":
+                    continue
+                geom = mem.get("geometry") or []
+                pts = [
+                    (float(pt["lon"]), float(pt["lat"]))
+                    for pt in geom
+                    if isinstance(pt, dict) and "lon" in pt and "lat" in pt
+                ]
+                if len(pts) < 2:
+                    continue
+                role = str(mem.get("role") or "outer").strip().lower()
+                if role == "inner":
+                    inner_segs.append(pts)
+                else:
+                    outer_segs.append(pts)
+            outer_rings = _stitch_osm_segments(outer_segs)
+            inner_rings = _stitch_osm_segments(inner_segs)
+            for idx_r, o_ring in enumerate(outer_rings):
+                if len(o_ring) >= 3:
+                    buildings.append(
+                        {
+                            "coords_4326": o_ring,
+                            "inner_rings_4326": inner_rings if idx_r == 0 else [],
+                            "height_m": h_m,
+                            "building_type": btype,
+                        }
+                    )
+
+    return buildings
+
+
+def _parse_osm_v06_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract building footprints from official OSM v0.6 `/api/0.6/map.json` response."""
+    nodes_by_id: dict[int, tuple[float, float]] = {}
+    ways_by_id: dict[int, list[int]] = {}
+    way_elems: list[dict[str, Any]] = []
+    rel_elems: list[dict[str, Any]] = []
+
+    for el in elements:
+        if not isinstance(el, dict):
+            continue
+        et = el.get("type")
+        if et == "node" and "id" in el and "lon" in el and "lat" in el:
+            nodes_by_id[int(el["id"])] = (float(el["lon"]), float(el["lat"]))
+        elif et == "way" and "id" in el:
+            ways_by_id[int(el["id"])] = [int(nid) for nid in (el.get("nodes") or [])]
+            tags = el.get("tags") or {}
+            if isinstance(tags, dict) and "building" in tags:
+                way_elems.append(el)
+        elif et == "relation":
+            tags = el.get("tags") or {}
+            if isinstance(tags, dict) and "building" in tags:
+                rel_elems.append(el)
+
+    buildings: list[dict[str, Any]] = []
+    for w_el in way_elems:
+        tags = w_el.get("tags") or {}
+        pts = [nodes_by_id[nid] for nid in ways_by_id.get(int(w_el["id"]), []) if nid in nodes_by_id]
+        if len(pts) >= 3:
+            if pts[0] != pts[-1]:
+                pts.append(pts[0])
+            buildings.append(
+                {
+                    "coords_4326": pts,
+                    "inner_rings_4326": [],
+                    "height_m": _parse_osm_building_height(tags),
+                    "building_type": str(tags.get("building") or "yes").strip().lower(),
+                }
+            )
+
+    for r_el in rel_elems:
+        tags = r_el.get("tags") or {}
+        outer_segs: list[list[tuple[float, float]]] = []
+        inner_segs: list[list[tuple[float, float]]] = []
+        for mem in r_el.get("members") or []:
+            if not isinstance(mem, dict) or mem.get("type") != "way":
+                continue
+            ref_id = int(mem.get("ref") or 0)
+            pts = [nodes_by_id[nid] for nid in ways_by_id.get(ref_id, []) if nid in nodes_by_id]
+            if len(pts) < 2:
+                continue
+            role = str(mem.get("role") or "outer").strip().lower()
+            if role == "inner":
+                inner_segs.append(pts)
+            else:
+                outer_segs.append(pts)
+        outer_rings = _stitch_osm_segments(outer_segs)
+        inner_rings = _stitch_osm_segments(inner_segs)
+        h_m = _parse_osm_building_height(tags)
+        btype = str(tags.get("building") or "yes").strip().lower()
+        for idx_r, o_ring in enumerate(outer_rings):
+            if len(o_ring) >= 3:
+                buildings.append(
+                    {
+                        "coords_4326": o_ring,
+                        "inner_rings_4326": inner_rings if idx_r == 0 else [],
+                        "height_m": h_m,
+                        "building_type": btype,
+                    }
+                )
+
+    return buildings
+
+
+def _fetch_osm_buildings_uncached(
+    lat: float,
+    lon: float,
+    radius_m: float = 380.0,
+) -> dict[str, Any]:
+    """Fetch real OSM building footprints + heights via Overpass mirrors or OSM v0.6 API fallback."""
+    lat_f = float(lat)
+    lon_f = float(lon)
+    r_m = max(100.0, float(radius_m))
+    dlat = r_m / 111320.0
+    dlon = r_m / max(1000.0, 111320.0 * math.cos(math.radians(lat_f)))
+    south = lat_f - dlat
+    north = lat_f + dlat
+    west = lon_f - dlon
+    east = lon_f + dlon
+
+    query = (
+        "[out:json][timeout:6];\n"
+        "(\n"
+        f'  way["building"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
+        f'  relation["building"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
+        ");\n"
+        "out geom;"
+    )
+    headers = {"User-Agent": "GeoSAT-GNSS-Planner/1.0"}
+
+    for ep_url in _OSM_OVERPASS_ENDPOINTS:
+        try:
+            resp = requests.post(
+                ep_url,
+                data={"data": query},
+                headers=headers,
+                timeout=(2.5, 5.0),
+            )
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+                continue
+            remark = str(data.get("remark") or "").lower()
+            if "runtime error" in remark or "timed out" in remark or "out of memory" in remark:
+                continue
+            buildings = _parse_overpass_buildings(data["elements"])
+            return {"ok": True, "buildings": buildings, "source": ep_url}
+        except Exception:
+            continue
+
+    # Secondary fallback: official OSM v0.6 map.json endpoint
+    try:
+        osm_url = (
+            f"https://api.openstreetmap.org/api/0.6/map.json"
+            f"?bbox={west:.6f},{south:.6f},{east:.6f},{north:.6f}"
+        )
+        resp = requests.get(osm_url, headers=headers, timeout=(3.0, 6.0))
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict) and isinstance(data.get("elements"), list):
+                buildings = _parse_osm_v06_buildings(data["elements"])
+                return {"ok": True, "buildings": buildings, "source": "openstreetmap.org/api/0.6"}
+    except Exception:
+        pass
+
+    return {"ok": False, "buildings": [], "source": "unavailable"}
+
+
+try:
+    import streamlit as _st  # type: ignore
+except Exception:
+    _st = None  # type: ignore
+
+if _st is not None and hasattr(_st, "cache_data"):
+
+    @_st.cache_data(ttl=86400, show_spinner=False)
+    def _fetch_osm_buildings_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
+        return _fetch_osm_buildings_uncached(lat_r, lon_r, float(radius_int))
+
+else:
+
+    def _fetch_osm_buildings_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
+        return _fetch_osm_buildings_uncached(lat_r, lon_r, float(radius_int))
+
+
+def _fetch_osm_buildings(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
+    """Cached wrapper around OSM Overpass building footprint fetcher (24 h TTL, rounded coordinates)."""
+    lat_r = round(float(lat), 4)
+    lon_r = round(float(lon), 4)
+    r_i = int(round(max(100.0, float(radius_m))))
+    try:
+        return _fetch_osm_buildings_cached(lat_r, lon_r, r_i)
+    except Exception:
+        return _fetch_osm_buildings_uncached(float(lat), float(lon), float(radius_m))
+
+
+def _rasterize_osm_buildings_5m(
+    buildings: list[dict[str, Any]],
+    sta_e: float,
+    sta_n: float,
+    target_epsg: str,
+    *,
+    radius_m: float = 350.0,
+    res_m: float = 5.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[tuple[Any, float]]]:
+    """Transform OSM building footprints into ``target_epsg`` and rasterize heights onto a ``5 m`` local grid."""
+    from pyproj import Transformer
+    from shapely.geometry import MultiPolygon, Polygon
+
+    r_f = float(radius_m)
+    res_f = max(1.0, float(res_m))
+    x_5m = np.arange(float(sta_e) - r_f, float(sta_e) + r_f + 1e-6, res_f, dtype=np.float64)
+    y_5m = np.arange(float(sta_n) + r_f, float(sta_n) - r_f - 1e-6, -res_f, dtype=np.float64)
+    bldg_h_5m = np.zeros((y_5m.size, x_5m.size), dtype=np.float32)
+    polys_metric: list[tuple[Any, float]] = []
+
+    if not buildings or x_5m.size == 0 or y_5m.size == 0:
+        return x_5m, y_5m, bldg_h_5m, polys_metric
+
+    tr = Transformer.from_crs(EPSG_WGS84, target_epsg, always_xy=True)
+
+    def _ring_to_metric(ring: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(ring) < 3:
+            return []
+        lons = [pt[0] for pt in ring]
+        lats = [pt[1] for pt in ring]
+        xs, ys = tr.transform(lons, lats)
+        return [(float(x), float(y)) for x, y in zip(xs, ys)]
+
+    for b in buildings:
+        coords_4326 = b.get("coords_4326") or []
+        outer_m = _ring_to_metric(coords_4326)
+        if len(outer_m) < 3:
+            continue
+        holes_m = [
+            hr
+            for hr in (_ring_to_metric(ir) for ir in (b.get("inner_rings_4326") or []))
+            if len(hr) >= 3
+        ]
+        try:
+            poly = Polygon(outer_m, holes_m)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if poly.is_empty:
+                continue
+            h_val = float(b.get("height_m") or 9.0)
+            if isinstance(poly, MultiPolygon):
+                for sub_p in poly.geoms:
+                    if not sub_p.is_empty and float(sub_p.area) >= 4.0:
+                        polys_metric.append((sub_p, h_val))
+            elif float(poly.area) >= 4.0:
+                polys_metric.append((poly, h_val))
+        except Exception:
+            continue
+
+    if not polys_metric:
+        return x_5m, y_5m, bldg_h_5m, polys_metric
+
+    polys_sorted = sorted(polys_metric, key=lambda item: float(item[1]))
+    shapes_main = [(poly, float(h_v)) for poly, h_v in polys_sorted if float(poly.area) >= 40.0]
+    shapes_small = [(poly, float(h_v)) for poly, h_v in polys_sorted if float(poly.area) < 40.0]
+
+    try:
+        from rasterio.enums import MergeAlg
+        from rasterio.features import rasterize
+        from rasterio.transform import from_origin
+
+        transform = from_origin(
+            float(x_5m[0]) - 0.5 * res_f,
+            float(y_5m[0]) + 0.5 * res_f,
+            res_f,
+            res_f,
+        )
+        out_shape = (int(y_5m.size), int(x_5m.size))
+        if shapes_main:
+            bldg_h_5m = rasterize(
+                shapes_main,
+                out_shape=out_shape,
+                transform=transform,
+                fill=0.0,
+                all_touched=False,
+                dtype=np.float32,
+                merge_alg=MergeAlg.replace,
+            )
+        if shapes_small:
+            small_h = rasterize(
+                shapes_small,
+                out_shape=out_shape,
+                transform=transform,
+                fill=0.0,
+                all_touched=True,
+                dtype=np.float32,
+                merge_alg=MergeAlg.replace,
+            )
+            bldg_h_5m = np.maximum(bldg_h_5m, small_h)
+    except Exception:
+        from matplotlib.path import Path as MplPath
+
+        xx, yy = np.meshgrid(x_5m, y_5m)
+        for poly, h_v in polys_sorted:
+            minx, miny, maxx, maxy = poly.bounds
+            col_m = (x_5m >= minx - res_f) & (x_5m <= maxx + res_f)
+            row_m = (y_5m >= miny - res_f) & (y_5m <= maxy + res_f)
+            if not np.any(col_m) or not np.any(row_m):
+                continue
+            r_idx = np.flatnonzero(row_m)
+            c_idx = np.flatnonzero(col_m)
+            sub_x = xx[np.ix_(r_idx, c_idx)]
+            sub_y = yy[np.ix_(r_idx, c_idx)]
+            pts = np.column_stack([sub_x.ravel(), sub_y.ravel()])
+            inside = MplPath(np.asarray(poly.exterior.coords)[:, :2]).contains_points(pts)
+            for hole in poly.interiors:
+                inside &= ~MplPath(np.asarray(hole.coords)[:, :2]).contains_points(pts)
+            inside_2d = inside.reshape(sub_x.shape)
+            sub_view = bldg_h_5m[np.ix_(r_idx, c_idx)]
+            sub_view[inside_2d] = np.float32(h_v)
+
+    return x_5m, y_5m, bldg_h_5m, polys_metric
+
+
+def _compute_osm_nearfield_and_dist(
+    polys_metric: list[tuple[Any, float]] | None,
+    sta_e: float,
+    sta_n: float,
+    *,
+    ant_height_m: float = 2.0,
+    near_radius_m: float = 35.0,
+) -> tuple[float, np.ndarray]:
+    """Compute exact Euclidean distance to nearest OSM building polygon edge and near-field 72-sector wall mask."""
+    near_mask_deg = np.zeros(N_AZ_SECTORS, dtype=np.float64)
+    if not polys_metric:
+        return 999.0, near_mask_deg
+
+    from shapely.geometry import Point
+
+    sta_pt = Point(float(sta_e), float(sta_n))
+    min_dist = 999.0
+    ant_h = float(ant_height_m)
+    r_lim = max(10.0, float(near_radius_m))
+
+    for poly, h_val in polys_metric:
+        try:
+            d_poly = float(poly.distance(sta_pt))
+        except Exception:
+            continue
+        if d_poly < min_dist:
+            min_dist = d_poly
+        if d_poly > r_lim:
+            continue
+
+        h_eff = max(0.0, float(h_val) - ant_h)
+        if h_eff <= 0.0:
+            continue
+
+        if d_poly <= 0.1:
+            el_in = min(70.0, max(50.0, math.degrees(math.atan2(max(2.0, h_eff), 4.0))))
+            near_mask_deg = np.maximum(near_mask_deg, el_in)
+            continue
+
+        rings = [list(poly.exterior.coords)] + [list(hole.coords) for hole in getattr(poly, "interiors", [])]
+        for ring in rings:
+            if len(ring) < 2:
+                continue
+            for i in range(len(ring) - 1):
+                x0, y0 = float(ring[i][0]), float(ring[i][1])
+                x1, y1 = float(ring[i + 1][0]), float(ring[i + 1][1])
+                seg_len = math.hypot(x1 - x0, y1 - y0)
+                n_sub = max(2, min(60, int(math.ceil(seg_len / 1.5)) + 1))
+                for k in range(n_sub):
+                    t_frac = float(k) / float(n_sub - 1) if n_sub > 1 else 0.0
+                    vx = x0 + t_frac * (x1 - x0)
+                    vy = y0 + t_frac * (y1 - y0)
+                    de = vx - float(sta_e)
+                    dn = vy - float(sta_n)
+                    d_v = math.hypot(de, dn)
+                    if d_v <= r_lim + 5.0:
+                        el_v = min(85.0, math.degrees(math.atan2(h_eff, max(1.5, d_v))))
+                        az_v = (math.degrees(math.atan2(de, dn)) + 360.0) % 360.0
+                        sec = int(az_v // SECTOR_WIDTH_DEG) % N_AZ_SECTORS
+                        if el_v > near_mask_deg[sec]:
+                            near_mask_deg[sec] = el_v
+
+    return round(float(min_dist), 1), np.clip(near_mask_deg, 0.0, 89.0)
+
+
 def classify_surface_obstruction_heights(
     ndvi_arr: np.ndarray,
     ndbi_arr: np.ndarray,
@@ -673,13 +1248,16 @@ def classify_surface_obstruction_heights(
     swir1_refl: np.ndarray | None = None,
     canopy_h_m: float = 20.0,
     building_h_m: float = 14.0,
+    osm_bldg_h_arr: np.ndarray | None = None,
+    osm_available: bool = False,
+    station_idx: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Compute unified 10 m obstacle heights (m) and class codes from ESA WorldCover or spectral fallback.
+    """Compute unified obstacle heights (m) and class codes from real OSM buildings + ESA WorldCover or fallback.
 
     Class codes:
-    - ``0`` = Open ground / Meadow / Cropland / Water (height ``0.0 m``)
-    - ``1`` = Forest / Tree cover (WorldCover class ``10`` -> ``20.0 m`` default)
-    - ``2`` = Buildings / Built-up (WorldCover class ``50`` -> ``14.0 m`` default)
+    - ``0`` = Open ground / Meadow / Roads / Tracks / Plazas / Water (height ``0.0 m``)
+    - ``1`` = Forest / Tree cover (WorldCover class ``10`` -> ``12–15 m`` realistic canopy height)
+    - ``2`` = Real Buildings (OSM 5 m footprint + height; offline fallback: WorldCover ``50`` w/o dilation & ``NDVI <= 0.25``)
     - ``3`` = Shrubland / Low vegetation (WorldCover class ``20`` -> ``4.0 m``)
     """
     ndvi = np.asarray(ndvi_arr, dtype=np.float32)
@@ -687,14 +1265,74 @@ def classify_surface_obstruction_heights(
     obs_h = np.zeros(ndvi.shape, dtype=np.float32)
     obs_cls = np.zeros(ndvi.shape, dtype=np.uint8)
 
-    # Path A: Primary Land-Cover Source — ESA WorldCover 10 m
+    # Path A: Primary 5 m Model — Real OpenStreetMap Buildings + ESA WorldCover 10 m Trees
+    if osm_available and osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == ndvi.shape:
+        osm_h = np.asarray(osm_bldg_h_arr, dtype=np.float32)
+        if worldcover_arr is not None:
+            wc = np.asarray(worldcover_arr)
+            if wc.shape == ndvi.shape and np.any(wc > 0):
+                is_tree = wc == 10
+                is_shrub = wc == 20
+                if np.any(is_tree):
+                    ndvi_clean = np.where(np.isfinite(ndvi), np.clip(ndvi, 0.25, 0.95), 0.70)
+                    base_tree_h = 13.5 if abs(float(canopy_h_m) - 20.0) < 0.05 else float(canopy_h_m)
+                    density_scale = np.clip(0.89 + 0.35 * (ndvi_clean - 0.35), 0.89, 1.11).astype(np.float32)
+                    obs_h[is_tree] = base_tree_h * density_scale[is_tree]
+                    obs_cls[is_tree] = 1
+                if np.any(is_shrub):
+                    obs_h[is_shrub] = 4.0
+                    obs_cls[is_shrub] = 3
+        elif green_refl is not None and swir1_refl is not None:
+            def _norm_r_osm(arr: np.ndarray) -> np.ndarray:
+                a = np.asarray(arr, dtype=np.float32)
+                fin = a[np.isfinite(a) & (a > 0.0)]
+                return (a / 10000.0) if (fin.size and float(np.median(fin)) > 1.5) else a
+
+            g_r = _norm_r_osm(green_refl)
+            sw_r = _norm_r_osm(swir1_refl)
+            if g_r.shape == ndvi.shape and sw_r.shape == ndvi.shape:
+                is_tree_sp = (
+                    np.isfinite(ndvi)
+                    & np.isfinite(g_r)
+                    & np.isfinite(sw_r)
+                    & (ndvi > 0.62)
+                    & (g_r < 0.065)
+                    & (sw_r < 0.16)
+                )
+                if np.any(is_tree_sp):
+                    base_tree_h = 13.5 if abs(float(canopy_h_m) - 20.0) < 0.05 else float(canopy_h_m)
+                    obs_h[is_tree_sp] = base_tree_h
+                    obs_cls[is_tree_sp] = 1
+
+        is_osm_bldg = np.isfinite(osm_h) & (osm_h > 0.0)
+        if np.any(is_osm_bldg):
+            obs_h[is_osm_bldg] = np.maximum(obs_h[is_osm_bldg], osm_h[is_osm_bldg])
+            obs_cls[is_osm_bldg] = 2
+
+        return obs_h, obs_cls, OSM_LC_SOURCE_LABEL
+
+    # Path B: Graceful Offline Fallback (ONLY if OSM/Overpass is unavailable) — ESA WorldCover 10 m without dilation
     if worldcover_arr is not None:
         wc = np.asarray(worldcover_arr)
         if wc.shape == ndvi.shape and np.any(wc > 0):
             is_tree = wc == 10
             is_shrub = wc == 20
-            is_built = wc == 50
-            # Classes 30 (Grassland), 40 (Cropland), 60 (Bare), 70 (Snow), 80 (Water), 90 (Wetland), 100 (Moss) -> 0.0 m
+            # Exclude green pitches/parks (NDVI > 0.25) mislabeled inside built-up blocks; NO 10 m dilation
+            is_built = (wc == 50) & (~(np.isfinite(ndvi) & (ndvi > 0.25)))
+
+            # Never assign a fallback building wall directly on top of an open flat station cell
+            if station_idx is not None:
+                iy0, ix0 = int(station_idx[0]), int(station_idx[1])
+                ny, nx = wc.shape
+                if 0 <= iy0 < ny and 0 <= ix0 < nx and bool(is_built[iy0, ix0]):
+                    r0, r1 = max(0, iy0 - 1), min(ny, iy0 + 2)
+                    c0, c1 = max(0, ix0 - 1), min(nx, ix0 + 2)
+                    nbr_ndbi = ndbi[r0:r1, c0:c1]
+                    fin_ndbi = nbr_ndbi[np.isfinite(nbr_ndbi)]
+                    sta_ndvi = float(ndvi[iy0, ix0]) if np.isfinite(ndvi[iy0, ix0]) else 0.0
+                    med_ndbi = float(np.median(fin_ndbi)) if fin_ndbi.size else 0.0
+                    if sta_ndvi > 0.20 or med_ndbi <= 0.05:
+                        is_built[iy0, ix0] = False
 
             if np.any(is_tree):
                 ndvi_clean = np.where(np.isfinite(ndvi), np.clip(ndvi, 0.25, 0.95), 0.70)
@@ -712,7 +1350,7 @@ def classify_surface_obstruction_heights(
 
             return obs_h, obs_cls, "ESA WorldCover 10 m"
 
-    # Path B: Spectral Fallback (ONLY if ESA WorldCover is unavailable)
+    # Path C: Spectral Fallback (ONLY if both OSM and ESA WorldCover are unavailable)
     valid_px = np.isfinite(ndvi) & np.isfinite(ndbi)
 
     def _norm_refl(arr: np.ndarray | None) -> np.ndarray | None:
@@ -730,7 +1368,6 @@ def classify_surface_obstruction_heights(
     sw_r = _norm_refl(swir1_refl)
 
     if g_r is not None and sw_r is not None:
-        # Conifer/dark canopy + sunlit deciduous forest (NDVI > 0.65 with moderate green/SWIR1)
         is_dark_canopy = np.isfinite(g_r) & np.isfinite(sw_r) & (g_r < 0.065) & (sw_r < 0.16)
         is_deciduous = np.isfinite(g_r) & np.isfinite(sw_r) & (ndvi > 0.65) & (g_r < 0.085) & (sw_r < 0.20)
         is_dense_forest = valid_px & (((ndvi > 0.58) & is_dark_canopy) | is_deciduous)
@@ -765,11 +1402,17 @@ def compute_obstacle_mask_from_s2_indices(
     building_h_m: float = 14.0,
     min_dist_m: float = 10.0,
     max_dist_m: float = 350.0,
+    osm_bldg_h_arr: np.ndarray | None = None,
+    osm_available: bool = False,
+    osm_polys_metric: list[tuple[Any, float]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Classify local 10 m obstacles (ESA WorldCover + spectral fallback) and compute 72-sector near-field horizon mask."""
+    """Classify local 5 m / 10 m obstacles (OSM buildings + ESA WorldCover or fallback) and compute 72-sector horizon mask."""
     mask_deg = np.zeros(N_AZ_SECTORS, dtype=np.float64)
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
+
+    ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
+    iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
 
     obs_h, obs_cls, _ = classify_surface_obstruction_heights(
         ndvi_arr,
@@ -779,19 +1422,33 @@ def compute_obstacle_mask_from_s2_indices(
         swir1_refl=swir1_refl,
         canopy_h_m=canopy_h_m,
         building_h_m=building_h_m,
+        osm_bldg_h_arr=osm_bldg_h_arr,
+        osm_available=osm_available,
+        station_idx=(iy0, ix0),
     )
     if obs_h.size == 0 or xv.size == 0 or yv.size == 0:
         return mask_deg, obs_cls
 
-    # 1. Exact 72-sector ray-marching starting at r = 10 m (5 m steps to 60 m, 10 m steps to 250 m)
-    r_near = np.arange(max(5.0, float(min_dist_m)), 65.0, 5.0, dtype=np.float64)
-    r_far = np.arange(70.0, min(float(max_dist_m), 250.0) + 1.0, 10.0, dtype=np.float64)
-    ray_dists = np.concatenate([r_near, r_far])
-    az_rad = np.radians(AZ_SECTOR_CENTERS_DEG)  # (72,)
-
     dx_step = float(xv[1] - xv[0]) if xv.size > 1 else 10.0
     dy_step = float(yv[1] - yv[0]) if yv.size > 1 else -10.0
+    grid_step = min(abs(dx_step), abs(dy_step))
     ny, nx = obs_h.shape
+
+    # 1. Exact 72-sector ray-marching (2.5 m fine near-field steps on 5 m OSM grid, 5 m steps on 10 m fallback)
+    if grid_step <= 6.0:
+        r_start = max(3.0, min(5.0, float(min_dist_m)))
+        r_near = np.arange(r_start, 62.5, 2.5, dtype=np.float64)
+        r_far = np.arange(65.0, min(float(max_dist_m), 250.0) + 1.0, 5.0, dtype=np.float64)
+        min_direct_dist = 3.0
+        eff_dist_floor = 4.0
+    else:
+        r_near = np.arange(max(5.0, float(min_dist_m)), 65.0, 5.0, dtype=np.float64)
+        r_far = np.arange(70.0, min(float(max_dist_m), 250.0) + 1.0, 10.0, dtype=np.float64)
+        min_direct_dist = 6.0
+        eff_dist_floor = 8.0
+
+    ray_dists = np.concatenate([r_near, r_far])
+    az_rad = np.radians(AZ_SECTOR_CENTERS_DEG)  # (72,)
 
     for r_m in ray_dists:
         sample_e = float(station_e) + r_m * np.sin(az_rad)
@@ -806,16 +1463,16 @@ def compute_obstacle_mask_from_s2_indices(
         el_s = np.degrees(np.arctan2(dh_s, float(r_m)))
         mask_deg[in_b] = np.maximum(mask_deg[in_b], el_s)
 
-    # 2. Direct pixel-center evaluation including immediate neighbors (>= 6 m, clamped to 8 m effective range)
+    # 2. Direct pixel-center evaluation
     xx, yy = np.meshgrid(xv, yv)
     de = xx - float(station_e)
     dn = yy - float(station_n)
     dist = np.hypot(de, dn)
 
-    active = (obs_h > float(ant_height_m)) & (dist >= 6.0) & (dist <= float(max_dist_m))
+    active = (obs_h > float(ant_height_m)) & (dist >= min_direct_dist) & (dist <= float(max_dist_m))
     if np.any(active):
         dh = obs_h[active].astype(np.float64) - float(ant_height_m)
-        eff_dist = np.maximum(dist[active], 8.0)
+        eff_dist = np.maximum(dist[active], eff_dist_floor)
         el_deg = np.degrees(np.arctan2(dh, eff_dist))
         az_deg = (np.degrees(np.arctan2(de[active], dn[active])) + 360.0) % 360.0
         sectors = (az_deg // SECTOR_WIDTH_DEG).astype(np.int32) % N_AZ_SECTORS
@@ -823,13 +1480,23 @@ def compute_obstacle_mask_from_s2_indices(
         if np.any(pos):
             np.maximum.at(mask_deg, sectors[pos], el_deg[pos])
 
-    # 3. If the station pixel itself lands on a building/forest edge, reflect immediate 8-neighbor obstruction (45–65°)
-    ix0 = int(np.argmin(np.abs(xv - float(station_e))))
-    iy0 = int(np.argmin(np.abs(yv - float(station_n))))
+    # 3. Exact near-field polygon-wall check for nearby real OSM buildings (<= 35 m)
+    if osm_available and osm_polys_metric:
+        _, near_mask_deg = _compute_osm_nearfield_and_dist(
+            osm_polys_metric,
+            station_e,
+            station_n,
+            ant_height_m=ant_height_m,
+            near_radius_m=35.0,
+        )
+        mask_deg = np.maximum(mask_deg, near_mask_deg)
+
+    # 4. If the station cell itself lands inside an obstruction (forest or real building), reflect neighbor edge
     sta_cls = int(obs_cls[iy0, ix0])
     if sta_cls in (1, 2):
         h_self = float(obs_h[iy0, ix0])
-        el_edge = min(65.0, max(45.0, math.degrees(math.atan2(max(1.0, h_self - float(ant_height_m)), 9.0))))
+        edge_d = 4.5 if grid_step <= 6.0 else 9.0
+        el_edge = min(65.0, max(45.0, math.degrees(math.atan2(max(1.0, h_self - float(ant_height_m)), edge_d))))
         for dy_n in (-1, 0, 1):
             for dx_n in (-1, 0, 1):
                 if dx_n == 0 and dy_n == 0:
@@ -837,7 +1504,6 @@ def compute_obstacle_mask_from_s2_indices(
                 ny_i, nx_i = iy0 + dy_n, ix0 + dx_n
                 if 0 <= ny_i < ny and 0 <= nx_i < nx and int(obs_cls[ny_i, nx_i]) in (1, 2):
                     az_n = (math.degrees(math.atan2(float(xv[nx_i] - xv[ix0]), float(yv[ny_i] - yv[iy0]))) + 360.0) % 360.0
-                    # Spread ±22.5° across the adjacent 45° octant
                     diff_az = np.abs(((AZ_SECTOR_CENTERS_DEG - az_n + 180.0) % 360.0) - 180.0)
                     oct_m = diff_az <= 25.0
                     mask_deg[oct_m] = np.maximum(mask_deg[oct_m], el_edge)
@@ -1307,12 +1973,22 @@ def fetch_sentinel2_obstacle_mask(
         "ndbi_arr": None,
         "x_coords": None,
         "y_coords": None,
+        "osm_bldg_h_arr": None,
+        "osm_available": False,
+        "osm_buildings_count": 0,
+        "osm_source": None,
+        "dist_to_building_m_exact": None,
         "station_e": sta_e,
         "station_n": sta_n,
         "target_epsg": target_epsg,
         "error": None,
     }
     try:
+        osm_res = _fetch_osm_buildings(
+            lat_deg,
+            lon_deg,
+            radius_m=max(380.0, float(radius_m) + 30.0),
+        )
         bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, float(radius_m))
         wide_r = max(float(rgb_context_radius_m), float(radius_m) * 4.0)
         wide_bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, wide_r)
@@ -1504,8 +2180,12 @@ def fetch_sentinel2_obstacle_mask(
                 # Fallback to inner ±350 m WorldCover read only if wide read did not yield wc_np
                 if wc_np is None:
                     wc_np = fetch_esa_worldcover_grid(
-                        bbox_4326, x_vals, y_vals, target_epsg=target_epsg, timeout_s=10.0
+                        bbox_4326, x_vals, y_vals, target_epsg=target_epsg, timeout_s=15.0
                     )
+                    if wc_np is None:
+                        wc_np = fetch_esa_worldcover_grid(
+                            bbox_4326, x_vals, y_vals, target_epsg=target_epsg, timeout_s=15.0
+                        )
                     if wc_np is not None and wide_wc_uri is None:
                         wide_wc_uri = _build_worldcover_overlay_png(wc_np, y_coords=y_vals)
                         wide_wc_bounds_4326 = inner_bounds_4326
@@ -1514,30 +2194,78 @@ def fetch_sentinel2_obstacle_mask(
                     wide_ndvi_uri = _build_ndvi_overlay_png(ndvi_np, y_coords=y_vals)
                     wide_ndvi_bounds_4326 = inner_bounds_4326
 
+                osm_ok = bool(isinstance(osm_res, dict) and osm_res.get("ok"))
+                if osm_ok:
+                    x_5m, y_5m, osm_bldg_h_5m, osm_polys_metric = _rasterize_osm_buildings_5m(
+                        osm_res.get("buildings") or [],
+                        sta_e,
+                        sta_n,
+                        target_epsg,
+                        radius_m=float(radius_m),
+                        res_m=5.0,
+                    )
+                    ix_5 = np.argmin(np.abs(x_vals[:, None] - x_5m[None, :]), axis=0)
+                    iy_5 = np.argmin(np.abs(y_vals[:, None] - y_5m[None, :]), axis=0)
+                    ndvi_eff = ndvi_np[np.ix_(iy_5, ix_5)].copy()
+                    ndbi_eff = ndbi_np[np.ix_(iy_5, ix_5)].copy()
+                    wc_eff = wc_np[np.ix_(iy_5, ix_5)].copy() if wc_np is not None else None
+                    green_eff = green_np[np.ix_(iy_5, ix_5)].copy() if green_np is not None else None
+                    swir1_eff = swir1_np[np.ix_(iy_5, ix_5)].copy() if swir1_np is not None else None
+                    x_eff, y_eff = x_5m, y_5m
+                    exact_bldg_dist, _ = _compute_osm_nearfield_and_dist(
+                        osm_polys_metric,
+                        sta_e,
+                        sta_n,
+                        ant_height_m=ant_height_m,
+                        near_radius_m=35.0,
+                    )
+                    min_dist_eff = 3.0
+                    sw_lon5, sw_lat5 = transform_coords(float(np.min(x_eff)), float(np.min(y_eff)), target_epsg, EPSG_WGS84)
+                    ne_lon5, ne_lat5 = transform_coords(float(np.max(x_eff)), float(np.max(y_eff)), target_epsg, EPSG_WGS84)
+                    open_sky_bounds_eff = [[float(sw_lat5), float(sw_lon5)], [float(ne_lat5), float(ne_lon5)]]
+                else:
+                    osm_bldg_h_5m = None
+                    osm_polys_metric = None
+                    ndvi_eff, ndbi_eff = ndvi_np, ndbi_np
+                    wc_eff, green_eff, swir1_eff = wc_np, green_np, swir1_np
+                    x_eff, y_eff = x_vals, y_vals
+                    exact_bldg_dist = None
+                    min_dist_eff = 10.0
+                    open_sky_bounds_eff = inner_bounds_4326
+
+                ix0_eff = int(np.argmin(np.abs(x_eff - float(sta_e)))) if x_eff.size else 0
+                iy0_eff = int(np.argmin(np.abs(y_eff - float(sta_n)))) if y_eff.size else 0
+
                 _, _, lc_source = classify_surface_obstruction_heights(
-                    ndvi_np,
-                    ndbi_np,
-                    worldcover_arr=wc_np,
-                    green_refl=green_np,
-                    swir1_refl=swir1_np,
+                    ndvi_eff,
+                    ndbi_eff,
+                    worldcover_arr=wc_eff,
+                    green_refl=green_eff,
+                    swir1_refl=swir1_eff,
                     canopy_h_m=canopy_h_m,
                     building_h_m=building_h_m,
+                    osm_bldg_h_arr=osm_bldg_h_5m,
+                    osm_available=osm_ok,
+                    station_idx=(iy0_eff, ix0_eff),
                 )
                 obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
-                    ndvi_np,
-                    ndbi_np,
-                    x_vals,
-                    y_vals,
+                    ndvi_eff,
+                    ndbi_eff,
+                    x_eff,
+                    y_eff,
                     sta_e,
                     sta_n,
-                    worldcover_arr=wc_np,
-                    green_refl=green_np,
-                    swir1_refl=swir1_np,
+                    worldcover_arr=wc_eff,
+                    green_refl=green_eff,
+                    swir1_refl=swir1_eff,
                     ant_height_m=ant_height_m,
                     canopy_h_m=canopy_h_m,
                     building_h_m=building_h_m,
-                    min_dist_m=10.0,
+                    min_dist_m=min_dist_eff,
                     max_dist_m=float(radius_m),
+                    osm_bldg_h_arr=osm_bldg_h_5m,
+                    osm_available=osm_ok,
+                    osm_polys_metric=osm_polys_metric,
                 )
 
                 del ds, ds_m, ndvi_da, ndbi_da
@@ -1557,16 +2285,21 @@ def fetch_sentinel2_obstacle_mask(
                     "ndvi_overlay_uri": wide_ndvi_uri,
                     "ndvi_bounds_4326": wide_ndvi_bounds_4326,
                     "context_bounds_4326": s2_rgb_bounds_4326,
-                    "open_sky_bounds_4326": inner_bounds_4326,
-                    "overlay_bounds_4326": inner_bounds_4326,
+                    "open_sky_bounds_4326": open_sky_bounds_eff,
+                    "overlay_bounds_4326": open_sky_bounds_eff,
                     "obs_cls": obs_cls,
-                    "worldcover_arr": wc_np,
-                    "green_refl": green_np,
-                    "swir1_refl": swir1_np,
-                    "ndvi_arr": ndvi_np,
-                    "ndbi_arr": ndbi_np,
-                    "x_coords": x_vals,
-                    "y_coords": y_vals,
+                    "worldcover_arr": wc_eff,
+                    "green_refl": green_eff,
+                    "swir1_refl": swir1_eff,
+                    "ndvi_arr": ndvi_eff,
+                    "ndbi_arr": ndbi_eff,
+                    "x_coords": x_eff,
+                    "y_coords": y_eff,
+                    "osm_bldg_h_arr": osm_bldg_h_5m,
+                    "osm_available": osm_ok,
+                    "osm_buildings_count": len(osm_polys_metric) if osm_polys_metric else 0,
+                    "osm_source": osm_res.get("source") if osm_ok else None,
+                    "dist_to_building_m_exact": exact_bldg_dist,
                     "station_e": sta_e,
                     "station_n": sta_n,
                     "target_epsg": target_epsg,
@@ -1992,6 +2725,8 @@ def run_gnss_mission_plan(
                 ndvi_overlay_uri=s2_info.get("ndvi_overlay_uri"),
                 ndvi_bounds_4326=s2_info.get("ndvi_bounds_4326"),
                 station_svf_override=svf_pct,
+                osm_bldg_h_arr=s2_info.get("osm_bldg_h_arr"),
+                osm_available=bool(s2_info.get("osm_available", False)),
             )
         except Exception:
             open_sky_info = None
@@ -2160,7 +2895,7 @@ def run_gnss_mission_plan(
             "svf_pct": round(100.0 * float(np.mean(np.cos(np.radians(np.maximum(combined_phys_mask, float(photo_conservative_el)))) ** 2)), 1),
         }
 
-    # Near-field obstacle proximity metrics from 10 m obstacle class grid
+    # Near-field obstacle proximity metrics (exact polygon edge for OSM buildings, 5 m / 10 m grid for forest)
     dist_to_building_m: float | None = None
     dist_to_forest_m: float | None = None
     obs_cls_arr = s2_info.get("obs_cls")
@@ -2177,7 +2912,10 @@ def run_gnss_mission_plan(
             dist_p = np.hypot(xx_p - float(s2_info["station_e"]), yy_p - float(s2_info["station_n"]))
             bldg_m = oc_np == 2
             for_m = oc_np == 1
-            dist_to_building_m = round(float(np.min(dist_p[bldg_m])), 1) if np.any(bldg_m) else 999.0
+            if s2_info.get("osm_available") and s2_info.get("dist_to_building_m_exact") is not None:
+                dist_to_building_m = round(float(s2_info["dist_to_building_m_exact"]), 1)
+            else:
+                dist_to_building_m = round(float(np.min(dist_p[bldg_m])), 1) if np.any(bldg_m) else 999.0
             dist_to_forest_m = round(float(np.min(dist_p[for_m])), 1) if np.any(for_m) else 999.0
         except Exception:
             dist_to_building_m = None
@@ -2417,11 +3155,14 @@ def compute_open_sky_suitability_grid(
     ndvi_overlay_uri: str | None = None,
     ndvi_bounds_4326: list[list[float]] | None = None,
     station_svf_override: float | None = None,
+    osm_bldg_h_arr: np.ndarray | None = None,
+    osm_available: bool = False,
 ) -> dict[str, Any]:
-    """Fuse terrain horizon + 10 m ESA WorldCover / Sentinel-2 obstacle heights into an Open-Sky GNSS Suitability grid.
+    """Fuse terrain horizon + 5 m OSM buildings + ESA WorldCover trees into an Open-Sky GNSS Suitability grid.
 
     Uses a fast vectorized 16-direction local horizon SVF out to 60 m so open ground 10–40 m from
-    buildings or forest edges naturally forms a realistic Yellow (45–75%) transition belt.
+    real buildings or forest edges naturally forms a realistic Yellow (45–75%) transition belt,
+    while stadiums, athletic tracks, roads, and plazas remain unobstructed Cyan (SVF >= 75%).
 
     Suitability classes (``suitability_cls``) — High-contrast colorblind-friendly palette:
     - ``1`` = Cyan ``#00D4FF`` Open Sky (``SVF >= 75%``)
@@ -2433,6 +3174,9 @@ def compute_open_sky_suitability_grid(
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
 
+    ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
+    iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
+
     obs_h, obs_cls, landcover_source = classify_surface_obstruction_heights(
         ndvi,
         ndbi,
@@ -2441,29 +3185,18 @@ def compute_open_sky_suitability_grid(
         swir1_refl=swir1_refl,
         canopy_h_m=canopy_h_m,
         building_h_m=building_h_m,
+        osm_bldg_h_arr=osm_bldg_h_arr,
+        osm_available=osm_available,
+        station_idx=(iy0, ix0),
     )
-    if (
-        worldcover_arr is not None
-        and np.asarray(worldcover_arr).shape == ndvi.shape
-        and np.any(np.asarray(worldcover_arr) > 0)
-    ):
-        built_core = np.asarray(worldcover_arr) == 50
-    else:
-        built_core = obs_cls == 2
-    built_dilated_1px = _dilate_binary_1px(built_core)
-    built_facade_buf = built_dilated_1px & (~built_core)
-    if np.any(built_facade_buf):
-        obs_h = obs_h.copy()
-        obs_h[built_facade_buf] = np.maximum(
-            obs_h[built_facade_buf],
-            np.float32(float(building_h_m) * 0.85),
-        )
-    if worldcover_arr is not None and np.asarray(worldcover_arr).shape == ndvi.shape:
+    if osm_available and osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == ndvi.shape:
+        valid = np.ones(obs_h.shape, dtype=bool)
+    elif worldcover_arr is not None and np.asarray(worldcover_arr).shape == ndvi.shape:
         valid = (np.isfinite(ndvi) & np.isfinite(ndbi)) | (np.asarray(worldcover_arr) > 0)
     else:
         valid = np.isfinite(ndvi) & np.isfinite(ndbi)
 
-    # Vectorized 16-direction local horizon SVF out to 60 m (steps 10..60 m)
+    # Vectorized 16-direction local horizon SVF out to 60 m
     ny, nx = obs_h.shape
     dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 10.0
     dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 10.0
@@ -2473,7 +3206,12 @@ def compute_open_sky_suitability_grid(
 
     n_dirs = 16
     az_dirs_deg = np.arange(n_dirs, dtype=np.float64) * (360.0 / n_dirs)
-    radii_m = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+    if min(dx_m, dy_m) <= 6.0:
+        radii_m: tuple[float, ...] = (5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+        eff_r_floor = 5.0
+    else:
+        radii_m = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+        eff_r_floor = 8.0
     max_pad = max(1, int(math.ceil(max(radii_m) / min(dx_m, dy_m))) + 1)
     h_pad = np.pad(obs_h.astype(np.float32), ((max_pad, max_pad), (max_pad, max_pad)), mode="edge")
 
@@ -2503,27 +3241,23 @@ def compute_open_sky_suitability_grid(
             h_nbr = h_pad[r0 : r0 + ny, c0 : c0 + nx]
             dh = np.maximum(np.float32(0.0), h_nbr - np.float32(ant_h))
             eff_r = math.hypot(col_off * dx_m, row_off * dy_m)
-            th = np.arctan2(dh, np.float32(max(8.0, eff_r)))
+            th = np.arctan2(dh, np.float32(max(eff_r_floor, eff_r)))
             np.maximum(theta_max, th, out=theta_max)
         cos2_sum += np.cos(theta_max) ** 2
 
     svf_grid = np.clip((100.0 / float(n_dirs)) * cos2_sum, 0.0, 100.0).astype(np.float32)
 
-    # Cap dense forest interiors (class 1) and building footprints (class 2 with NDBI > 0) at < 35% (Crimson);
-    # paved roads/courtyards in WorldCover class 50 (NDBI <= 0) keep their 16-direction horizon SVF (Yellow transition belt)
-    is_bldg_footprint = (obs_cls == 2) & (np.isfinite(ndbi) & (ndbi > 0.0))
-    inside_obs = (obs_cls == 1) | is_bldg_footprint
+    # Cap ONLY dense forest interiors (class 1) and real building footprints (class 2) at <= 34% (Crimson).
+    # Open pitches, athletic tracks, roads, and plazas keep their true physical 16-direction horizon SVF!
+    if osm_available:
+        inside_obs = (obs_cls == 1) | (obs_cls == 2)
+    else:
+        is_bldg_footprint = (obs_cls == 2) & (np.isfinite(ndbi) & (ndbi > 0.0))
+        inside_obs = (obs_cls == 1) | is_bldg_footprint
     if np.any(inside_obs):
         svf_grid[inside_obs] = np.minimum(svf_grid[inside_obs], np.float32(34.0))
-    urban_street = (obs_cls == 2) & (~is_bldg_footprint)
-    if np.any(urban_street):
-        svf_grid[urban_street] = np.clip(svf_grid[urban_street], np.float32(46.0), np.float32(72.0))
-    if np.any(built_facade_buf):
-        svf_grid[built_facade_buf] = np.minimum(svf_grid[built_facade_buf], np.float32(70.0))
 
     # Station pixel suitability — 100% consistent with canonical station SVF when provided
-    ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
-    iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
     grid_sta_svf = round(float(svf_grid[iy0, ix0]), 1) if svf_grid.size else 100.0
     sta_svf = round(float(station_svf_override), 1) if station_svf_override is not None else grid_sta_svf
     if svf_grid.size and station_svf_override is not None:

@@ -2483,6 +2483,15 @@ def build_analysis_context_dict(
             if isinstance(photo_obs, dict) and photo_obs.get("available")
             else None
         )
+        _g_os = g_res.get("open_sky_info") if isinstance(g_res.get("open_sky_info"), dict) else {}
+        _g_s2 = g_res.get("s2_info") if isinstance(g_res.get("s2_info"), dict) else {}
+        _lc_model = str(
+            _g_os.get("landcover_source")
+            or _g_s2.get("landcover_source")
+            or "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+        ).strip()
+        if _lc_model and "copernicus dem" not in _lc_model.lower():
+            _lc_model = f"{_lc_model} + Copernicus DEM 30 m"
         ctx.update(
             {
                 "wgs84_lat": round(g_lat, 6),
@@ -2491,7 +2500,7 @@ def build_analysis_context_dict(
                 "d96_n": round(float(coords_all["d96_n"]), 2) if coords_all.get("d96_n") is not None else None,
                 "station_elev_m": g_sum.get("station_elev_m"),
                 "ant_height_m": float(g_res.get("ant_height_m", 2.0)),
-                "obstruction_model": "ESA WorldCover 10 m + Copernicus DEM 30 m",
+                "obstruction_model": _lc_model,
                 "orbit_source": str(g_res.get("orbit_source", "")),
                 "ephemeris_source": str(ep_m.get("source_name") or "CelesTrak / NORAD TLE (SGP4)"),
                 "ephemeris_epoch_utc": str(ep_m.get("ephemeris_epoch_utc") or ""),
@@ -7087,6 +7096,10 @@ def _generate_local_conversational_reply(
                     else f"\n- **Nearby open point:** `{sug['distance_m']} m` at azimuth `{sug['azimuth_deg']:.0f}°` "
                     f"(target SVF **`{sug['target_svf_pct']:.1f}%`**, WGS84 `{sug['lat']:.6f}°, {sug['lon']:.6f}°`)."
                 )
+            _obs_model = str(
+                analysis_context.get("obstruction_model")
+                or "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+            )
             if lang == "sl":
                 return (
                     f"### 1. Ocena primernosti stojišča\n"
@@ -7095,7 +7108,7 @@ def _generate_local_conversational_reply(
                     f"vidnih **`{gs.get('avg_vis_real', 0):.1f}`** satelitov iz 4 konstelacij `GPS + GLONASS + Galileo + BeiDou`, "
                     f"NOAA Kp **`{kp_i.get('kp', 2.0)}`**). Priporočena metoda: **{rec_method}**.\n\n"
                     f"### 2. Glavne ovire in tveganje večpotnosti (Multipath)\n"
-                    f"- **Tveganje večpotnosti:** **{mp_risk}** (model ovir: `ESA WorldCover 10 m + Copernicus DEM 30 m`).\n"
+                    f"- **Tveganje večpotnosti:** **{mp_risk}** (model ovir: `{_obs_model}`).\n"
                     f"- **Zastiranje neba:** **`{100.0 - svf_p:.1f} %`**; največji kot horizonta **`{analysis_context.get('max_horizon_deg', '—')}°`**.\n\n"
                     f"### 3. Kako prilagoditi in izboljšati izmero na terenu\n"
                     f"- **Optimalna časovna okna:** **{wins}**.\n"
@@ -7111,7 +7124,7 @@ def _generate_local_conversational_reply(
                 f"**`{gs.get('avg_vis_real', 0):.1f}`** visible satellites across 4 constellations, NOAA Kp **`{kp_i.get('kp', 2.0)}`**). "
                 f"Recommended method: **{rec_method}**.\n\n"
                 f"### 2. Main Obstructions & Multipath Risk\n"
-                f"- **Multipath risk:** **{mp_risk}** (`ESA WorldCover 10 m + Copernicus DEM 30 m`), sky blocked **`{100.0 - svf_p:.1f}%`**.\n\n"
+                f"- **Multipath risk:** **{mp_risk}** (`{_obs_model}`), sky blocked **`{100.0 - svf_p:.1f}%`**.\n\n"
                 f"### 3. Field Survey Adjustments\n"
                 f"- **Optimal Windows:** **{wins}**.{sug_line}\n\n"
                 f"### 4. Next Step\n"
@@ -7458,7 +7471,7 @@ def _build_gnss_narrative_system_prompt(lang_name: str, lang: str) -> str:
     return (
         f"You are a senior Field Geodesy & GNSS Surveying Engineer advising a surveyor about a specific GNSS station. "
         f"Write a crisp, practical, directly actionable field report in clear, natural {lang_name} using clean Markdown.\n"
-        f"Exact computed GNSS visibility, 360° horizon obstruction (`ESA WorldCover 10 m + Copernicus DEM 30 m`), "
+        f"Exact computed GNSS visibility, 360° horizon obstruction (`OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM` or fallback listed under `obstruction_model`), "
         f"4-constellation SGP4 (`GPS + GLONASS + Galileo + BeiDou`), and NOAA Kp results are provided in JSON below.\n\n"
         f"STRICT FORBIDDEN CONTENT (NEVER INCLUDE THESE):\n"
         f"- NEVER write generic geographic/historical background sections or essays about valleys, towns, or regions.\n"
