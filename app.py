@@ -42,6 +42,11 @@ from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 from streamlit_folium import st_folium
 
+try:
+    from streamlit_searchbox import st_searchbox
+except ImportError:
+    st_searchbox = None  # type: ignore[assignment]
+
 _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
@@ -771,6 +776,42 @@ SAR_VIS_SPECS: dict[str, dict[str, Any]] = {
         "label_key": "sar_vis_fc_label",
         "pill_key": "sar_vis_fc_pill",
         "desc_key": "sar_vis_fc_desc",
+    },
+}
+
+MODIS_LST_VIS_SPECS: dict[str, dict[str, Any]] = {
+    "LST_DAY": {
+        "bands": ["LST_Day_1km"],
+        "var_names": ["LST"],
+        "cmap": "turbo",
+        "vmin": -10.0,
+        "vmax": 45.0,
+        "units": "°C",
+        "label_key": "modis_lst_day_label",
+        "pill_key": "modis_lst_day_pill",
+        "desc_key": "modis_lst_day_desc",
+    },
+    "LST_NIGHT": {
+        "bands": ["LST_Night_1km"],
+        "var_names": ["LST_Night"],
+        "cmap": "inferno",
+        "vmin": -20.0,
+        "vmax": 30.0,
+        "units": "°C",
+        "label_key": "modis_lst_night_label",
+        "pill_key": "modis_lst_night_pill",
+        "desc_key": "modis_lst_night_desc",
+    },
+    "LST_DELTA": {
+        "bands": ["LST_Day_1km", "LST_Night_1km"],
+        "var_names": ["LST_Delta"],
+        "cmap": "RdBu_r",
+        "vmin": -10.0,
+        "vmax": 30.0,
+        "units": "°C",
+        "label_key": "modis_lst_delta_label",
+        "pill_key": "modis_lst_delta_pill",
+        "desc_key": "modis_lst_delta_desc",
     },
 }
 
@@ -1626,6 +1667,40 @@ def _build_ai_custom_carto_layer(
     return None
 
 
+def _compute_modis_lst_stats_and_range(
+    da: xr.DataArray | np.ndarray,
+    vis_code: str = "LST_DAY",
+) -> dict[str, float]:
+    """Compute min/mean/max °C, valid pixel %, and display [vmin, vmax] for a MODIS 11A2 LST raster."""
+    spec = MODIS_LST_VIS_SPECS.get(str(vis_code), MODIS_LST_VIS_SPECS["LST_DAY"])
+    arr = np.asarray(da.values if hasattr(da, "values") else da, dtype=np.float32)
+    fin = arr[np.isfinite(arr)]
+    if fin.size == 0:
+        return {
+            "min_c": float("nan"),
+            "mean_c": float("nan"),
+            "max_c": float("nan"),
+            "valid_pct": 0.0,
+            "vmin": float(spec["vmin"]),
+            "vmax": float(spec["vmax"]),
+        }
+    p2, p98 = np.percentile(fin, [2.0, 98.0])
+    vmin_u = float(math.floor(float(p2)))
+    vmax_u = float(math.ceil(float(p98)))
+    if vmax_u - vmin_u < 4.0:
+        mid = 0.5 * (vmin_u + vmax_u)
+        vmin_u = round(mid - 2.0, 1)
+        vmax_u = round(mid + 2.0, 1)
+    return {
+        "min_c": round(float(np.min(fin)), 1),
+        "mean_c": round(float(np.mean(fin)), 1),
+        "max_c": round(float(np.max(fin)), 1),
+        "valid_pct": round(100.0 * float(fin.size) / float(max(arr.size, 1)), 1),
+        "vmin": vmin_u,
+        "vmax": vmax_u,
+    }
+
+
 def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
     """Samodejno odkrije vse trenutno naložene/izračunane rastre iz Zavihkov 1–3 za izdelavo karte."""
     sources: list[dict[str, Any]] = []
@@ -1639,61 +1714,117 @@ def _collect_carto_sources(lang: str) -> list[dict[str, Any]]:
     ):
         sources.append(custom_ai_layer)
 
-    # 1. Tab 1: Loaded satellite scene (RGB / NIR / SWIR / SAR VV / VH / SAR_FC)
+    # 1. Tab 1: Loaded satellite scene (RGB / NIR / SWIR / SAR VV / VH / SAR_FC / MODIS LST °C)
     ds_t1 = st.session_state.get("loaded_scene_ds")
     meta_t1 = st.session_state.get("loaded_scene_meta")
     if ds_t1 is not None and isinstance(meta_t1, dict):
         vis_code = str(meta_t1.get("vis_code", "RGB"))
         is_sar = meta_t1.get("sensor") == SENSOR_S1
+        is_modis_lst = meta_t1.get("sensor") == SENSOR_MODIS_LST
         bands_t1 = list(meta_t1.get("bands", []))
-        vis_label = (
-            t(SAR_VIS_SPECS[vis_code]["pill_key"], lang=lang)
-            if (is_sar and vis_code in SAR_VIS_SPECS)
-            else t(OPTICAL_COMPOSITE_SPECS.get(vis_code, OPTICAL_COMPOSITE_SPECS["RGB"])["pill_key"], lang=lang)
-        )
-        is_rgb_t1 = (not is_sar) or (vis_code == "SAR_FC") or (len(bands_t1) >= 2 and set(bands_t1) == {"VV", "VH"})
-        sar_spec = SAR_METRICS.get(vis_code, SAR_METRICS["VV"]) if (is_sar and not is_rgb_t1) else None
-        sources.append(
-            {
-                "id": "tab1_scene",
-                "label": t(
-                    "carto_layer_tab1",
-                    lang=lang,
-                    sensor=meta_t1.get("sensor_name", "Satellite"),
-                    vis=vis_label,
-                    date=meta_t1.get("date_str", ""),
-                ),
-                "raster": ds_t1,
-                "crs": meta_t1.get("crs", CRS_D96TM),
-                "is_rgb": is_rgb_t1,
-                "bands": bands_t1,
-                "use_percentile_stretch": bool(st.session_state.get("tab1_stretch", True)),
-                "gamma": float(st.session_state.get("tab1_gamma", 1.0)),
-                "cmap_name": sar_spec["cmap"] if sar_spec else "Greys_r",
-                "vmin": float(sar_spec["vmin"]) if sar_spec else -22.0,
-                "vmax": float(sar_spec["vmax"]) if sar_spec else -2.0,
-                "discrete_items": None,
-                "legend_title": vis_label,
-                "legend_units": sar_spec["units"] if sar_spec else "",
-                "stats_summary": [
-                    (t("col_tile", lang=lang), str(meta_t1.get("mgrs_tile", ""))),
-                    (
-                        t("col_cloud", lang=lang),
-                        f"{meta_t1['cloud_cover']:.1f} %"
-                        if meta_t1.get("cloud_cover") is not None
-                        else "SAR",
+        if is_sar and vis_code in SAR_VIS_SPECS:
+            vis_label = t(SAR_VIS_SPECS[vis_code]["pill_key"], lang=lang)
+        elif is_modis_lst and vis_code in MODIS_LST_VIS_SPECS:
+            vis_label = t(MODIS_LST_VIS_SPECS[vis_code]["pill_key"], lang=lang)
+        else:
+            vis_label = t(OPTICAL_COMPOSITE_SPECS.get(vis_code, OPTICAL_COMPOSITE_SPECS["RGB"])["pill_key"], lang=lang)
+
+        if is_modis_lst:
+            lst_spec = MODIS_LST_VIS_SPECS.get(vis_code, MODIS_LST_VIS_SPECS["LST_DAY"])
+            var_k = bands_t1[0] if (bands_t1 and bands_t1[0] in ds_t1.data_vars) else next(iter(ds_t1.data_vars))
+            da_lst_c = ds_t1[var_k]
+            lst_st = meta_t1.get("lst_stats") or _compute_modis_lst_stats_and_range(da_lst_c, vis_code)
+            use_pct_t1 = bool(st.session_state.get("tab1_stretch", True))
+            vmin_lst = float(lst_st["vmin"]) if use_pct_t1 else float(lst_spec["vmin"])
+            vmax_lst = float(lst_st["vmax"]) if use_pct_t1 else float(lst_spec["vmax"])
+            stats_rows_t1: list[tuple[str, str]] = [
+                (t("col_tile", lang=lang), str(meta_t1.get("mgrs_tile", ""))),
+            ]
+            if math.isfinite(float(lst_st.get("mean_c", float("nan")))):
+                stats_rows_t1.extend(
+                    [
+                        ("Min", f"{lst_st['min_c']:.1f} °C"),
+                        ("Povprečje" if lang == "sl" else "Mean", f"{lst_st['mean_c']:.1f} °C"),
+                        ("Max", f"{lst_st['max_c']:.1f} °C"),
+                    ]
+                )
+            sources.append(
+                {
+                    "id": "tab1_scene",
+                    "label": t(
+                        "carto_layer_tab1",
+                        lang=lang,
+                        sensor=meta_t1.get("sensor_name", "MODIS LST"),
+                        vis=vis_label,
+                        date=meta_t1.get("date_str", ""),
                     ),
-                ],
-                "default_title": f"{meta_t1.get('sensor_name', 'Satellite')} — {vis_label}",
-                "default_subtitle": f"{meta_t1.get('date_str', '')} | {meta_t1.get('mgrs_tile', '')}",
-                "sensor_label": str(meta_t1.get("sensor_name", "Satellite")),
-                "date_label": str(meta_t1.get("date_str", "")),
-                "resolution_m": float(meta_t1.get("resolution_m", 10.0)),
-                "tif_bytes": st.session_state.get("loaded_tif_bytes"),
-                "tif_filename": st.session_state.get("loaded_tif_filename") or "satellite_scene.tif",
-                "file_stem": f"{meta_t1.get('sensor', 'sat')}_{vis_code}_{meta_t1.get('date_str', 'map')}",
-            }
-        )
+                    "raster": da_lst_c,
+                    "crs": meta_t1.get("crs", CRS_D96TM),
+                    "is_rgb": False,
+                    "bands": [var_k],
+                    "use_percentile_stretch": False,
+                    "gamma": 1.0,
+                    "cmap_name": str(lst_spec["cmap"]),
+                    "vmin": vmin_lst,
+                    "vmax": vmax_lst,
+                    "discrete_items": None,
+                    "legend_title": vis_label,
+                    "legend_units": "°C",
+                    "stats_summary": stats_rows_t1,
+                    "default_title": f"{meta_t1.get('sensor_name', 'MODIS 11A2 LST')} — {vis_label}",
+                    "default_subtitle": f"{meta_t1.get('date_str', '')} | {meta_t1.get('mgrs_tile', '')}",
+                    "sensor_label": str(meta_t1.get("sensor_name", "MODIS 11A2 LST (1 km)")),
+                    "date_label": str(meta_t1.get("date_str", "")),
+                    "resolution_m": float(meta_t1.get("resolution_m", 1000.0)),
+                    "tif_bytes": st.session_state.get("loaded_tif_bytes"),
+                    "tif_filename": st.session_state.get("loaded_tif_filename") or "modis_lst.tif",
+                    "file_stem": f"{meta_t1.get('sensor', 'modis')}_{vis_code}_{meta_t1.get('date_str', 'map')}",
+                }
+            )
+        else:
+            is_rgb_t1 = (not is_sar) or (vis_code == "SAR_FC") or (len(bands_t1) >= 2 and set(bands_t1) == {"VV", "VH"})
+            sar_spec = SAR_METRICS.get(vis_code, SAR_METRICS["VV"]) if (is_sar and not is_rgb_t1) else None
+            sources.append(
+                {
+                    "id": "tab1_scene",
+                    "label": t(
+                        "carto_layer_tab1",
+                        lang=lang,
+                        sensor=meta_t1.get("sensor_name", "Satellite"),
+                        vis=vis_label,
+                        date=meta_t1.get("date_str", ""),
+                    ),
+                    "raster": ds_t1,
+                    "crs": meta_t1.get("crs", CRS_D96TM),
+                    "is_rgb": is_rgb_t1,
+                    "bands": bands_t1,
+                    "use_percentile_stretch": bool(st.session_state.get("tab1_stretch", True)),
+                    "gamma": float(st.session_state.get("tab1_gamma", 1.0)),
+                    "cmap_name": sar_spec["cmap"] if sar_spec else "Greys_r",
+                    "vmin": float(sar_spec["vmin"]) if sar_spec else -22.0,
+                    "vmax": float(sar_spec["vmax"]) if sar_spec else -2.0,
+                    "discrete_items": None,
+                    "legend_title": vis_label,
+                    "legend_units": sar_spec["units"] if sar_spec else "",
+                    "stats_summary": [
+                        (t("col_tile", lang=lang), str(meta_t1.get("mgrs_tile", ""))),
+                        (
+                            t("col_cloud", lang=lang),
+                            f"{meta_t1['cloud_cover']:.1f} %"
+                            if meta_t1.get("cloud_cover") is not None
+                            else ("SAR" if is_sar else "8D"),
+                        ),
+                    ],
+                    "default_title": f"{meta_t1.get('sensor_name', 'Satellite')} — {vis_label}",
+                    "default_subtitle": f"{meta_t1.get('date_str', '')} | {meta_t1.get('mgrs_tile', '')}",
+                    "sensor_label": str(meta_t1.get("sensor_name", "Satellite")),
+                    "date_label": str(meta_t1.get("date_str", "")),
+                    "resolution_m": float(meta_t1.get("resolution_m", 10.0)),
+                    "tif_bytes": st.session_state.get("loaded_tif_bytes"),
+                    "tif_filename": st.session_state.get("loaded_tif_filename") or "satellite_scene.tif",
+                    "file_stem": f"{meta_t1.get('sensor', 'sat')}_{vis_code}_{meta_t1.get('date_str', 'map')}",
+                }
+            )
 
     # 2. Tab 2B.1: Spectral Index
     idx_da = st.session_state.get("tab2_index_da")
@@ -2525,6 +2656,7 @@ def _get_tab1_overlay_entry(
 ) -> tuple[str, list[list[float]], str]:
     """Vrne (in predpomni v seji) PNG prekrivni sloj v EPSG:4326 za naložen posnetek iz Zavihka 1."""
     is_sar = meta["sensor"] == SENSOR_S1
+    is_modis_lst = meta["sensor"] == SENSOR_MODIS_LST
     vis_code = str(meta["vis_code"])
     cache_sig = (
         meta["scene_id"],
@@ -2539,7 +2671,21 @@ def _get_tab1_overlay_entry(
     if isinstance(cached, dict) and cached.get("sig") == cache_sig:
         png_uri, bounds = cached["png_uri"], cached["bounds"]
     else:
-        if is_sar and vis_code in ("VV", "VH"):
+        if is_modis_lst:
+            spec_lst = MODIS_LST_VIS_SPECS.get(vis_code, MODIS_LST_VIS_SPECS["LST_DAY"])
+            var_k = meta["bands"][0] if (meta.get("bands") and meta["bands"][0] in ds_disp.data_vars) else next(iter(ds_disp.data_vars))
+            lst_st = meta.get("lst_stats") or _compute_modis_lst_stats_and_range(ds_disp[var_k], vis_code)
+            vmin_u = float(lst_st["vmin"]) if use_percentile else float(spec_lst["vmin"])
+            vmax_u = float(lst_st["vmax"]) if use_percentile else float(spec_lst["vmax"])
+            png_uri, bounds = raster_to_map_overlay_png(
+                ds_disp[var_k],
+                src_epsg=meta["crs"],
+                is_rgb=False,
+                cmap_name=str(spec_lst["cmap"]),
+                vmin=vmin_u,
+                vmax=vmax_u,
+            )
+        elif is_sar and vis_code in ("VV", "VH"):
             spec = SAR_METRICS[vis_code]
             png_uri, bounds = raster_to_map_overlay_png(
                 ds_disp[vis_code],
@@ -2574,11 +2720,12 @@ def _get_tab1_overlay_entry(
             "bounds": bounds,
         }
 
-    vis_pill = (
-        t(SAR_VIS_SPECS[vis_code]["pill_key"], lang=lang)
-        if is_sar
-        else t(OPTICAL_COMPOSITE_SPECS[vis_code]["pill_key"], lang=lang)
-    )
+    if is_sar and vis_code in SAR_VIS_SPECS:
+        vis_pill = t(SAR_VIS_SPECS[vis_code]["pill_key"], lang=lang)
+    elif is_modis_lst and vis_code in MODIS_LST_VIS_SPECS:
+        vis_pill = t(MODIS_LST_VIS_SPECS[vis_code]["pill_key"], lang=lang)
+    else:
+        vis_pill = t(OPTICAL_COMPOSITE_SPECS.get(vis_code, OPTICAL_COMPOSITE_SPECS["RGB"])["pill_key"], lang=lang)
     layer_name = f"🛰️ {meta['sensor_name']} {vis_pill} ({meta['date_str']})"
     return png_uri, bounds, layer_name
 
@@ -3541,6 +3688,169 @@ def geocode_place(
         pass
 
     return _geocode_local_slovenia(clean_q)
+
+
+@st.cache_data(ttl=3600, max_entries=256, show_spinner=False)
+def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str, Any]]]:
+    """Fetch ranked global Latin-script place suggestions via Photon API with Nominatim and local fallbacks."""
+    q_norm = _normalize_place_text(q_clean)
+    headers = {
+        "User-Agent": NOMINATIM_USER_AGENT,
+        "Accept-Language": "sl,en;q=0.9",
+    }
+    candidates: list[tuple[tuple[int, int, int, int], str, float, float]] = []
+    seen_labels: set[str] = set()
+
+    def _add_candidate(label: str, lat: float, lon: float, osm_val: str, cc: str, raw_idx: int) -> None:
+        clean_lbl = str(label or "").strip()
+        if not clean_lbl or _has_non_latin_script(clean_lbl):
+            return
+        lbl_key = _normalize_place_text(clean_lbl)
+        if not lbl_key or lbl_key in seen_labels:
+            return
+        seen_labels.add(lbl_key)
+
+        ov = str(osm_val or "").strip().lower()
+        if ov in ("city", "capital", "town"):
+            type_rank = 0
+        elif ov in ("municipality", "borough", "province", "state", "administrative"):
+            type_rank = 1
+        elif ov in ("village", "suburb", "quarter", "county"):
+            type_rank = 2
+        else:
+            type_rank = 3
+
+        first_part_norm = _normalize_place_text(clean_lbl.split(",")[0])
+        prefix_rank = 0 if (q_norm and first_part_norm.startswith(q_norm)) else 1
+        si_rank = 0 if str(cc or "").upper() == "SI" else 1
+        candidates.append(((type_rank, prefix_rank, si_rank, raw_idx), clean_lbl, float(lat), float(lon)))
+
+    # 1. Primary fast type-ahead: Photon (Komoot) global API
+    try:
+        resp = requests.get(
+            PHOTON_SEARCH_URL,
+            params={"q": q_clean, "limit": 10, "lang": "en"},
+            headers=headers,
+            timeout=2.5,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        features = payload.get("features") if isinstance(payload, dict) else None
+        if isinstance(features, list):
+            for idx_f, feat in enumerate(features):
+                coords = (feat.get("geometry") or {}).get("coordinates") or []
+                if len(coords) < 2:
+                    continue
+                lon_f, lat_f = float(coords[0]), float(coords[1])
+                props = feat.get("properties") or {}
+                raw_parts = [
+                    str(props.get(k, "")).strip()
+                    for k in ("name", "city", "county", "state", "country")
+                    if str(props.get(k, "")).strip()
+                ]
+                dedup_parts: list[str] = []
+                seen_parts_l: set[str] = set()
+                for part in raw_parts:
+                    if _has_non_latin_script(part):
+                        continue
+                    pl = part.lower()
+                    if pl not in seen_parts_l:
+                        seen_parts_l.add(pl)
+                        dedup_parts.append(part)
+                if not dedup_parts:
+                    continue
+                # Keep Google-Maps-style compact label (up to 3 distinct levels: Place, Region/City, Country)
+                if len(dedup_parts) > 3:
+                    label_parts = [dedup_parts[0], dedup_parts[1], dedup_parts[-1]]
+                else:
+                    label_parts = dedup_parts
+                label = ", ".join(label_parts)
+                _add_candidate(
+                    label=label,
+                    lat=lat_f,
+                    lon=lon_f,
+                    osm_val=str(props.get("osm_value") or props.get("type") or ""),
+                    cc=str(props.get("countrycode") or ""),
+                    raw_idx=idx_f,
+                )
+    except Exception:
+        pass
+
+    # 2. Secondary fallback: OpenStreetMap Nominatim
+    if not candidates:
+        try:
+            resp_n = requests.get(
+                NOMINATIM_SEARCH_URL,
+                params={
+                    "q": q_clean,
+                    "format": "jsonv2",
+                    "limit": 5,
+                    "addressdetails": 0,
+                    "accept-language": "sl,en",
+                },
+                headers=headers,
+                timeout=3.5,
+            )
+            resp_n.raise_for_status()
+            rows_n = resp_n.json()
+            if isinstance(rows_n, list):
+                for idx_n, hit in enumerate(rows_n):
+                    lat_n = float(hit["lat"])
+                    lon_n = float(hit["lon"])
+                    disp = str(hit.get("display_name") or "").strip()
+                    parts_n = [p.strip() for p in disp.split(",") if p.strip() and not _has_non_latin_script(p)]
+                    if not parts_n:
+                        continue
+                    label_n = ", ".join(parts_n[:3] if len(parts_n) <= 3 else [parts_n[0], parts_n[1], parts_n[-1]])
+                    _add_candidate(
+                        label=label_n,
+                        lat=lat_n,
+                        lon=lon_n,
+                        osm_val=str(hit.get("addresstype") or hit.get("type") or ""),
+                        cc="",
+                        raw_idx=idx_n,
+                    )
+        except Exception:
+            pass
+
+    # 3. Local Slovenia fallback when offline
+    if not candidates and q_norm:
+        for idx_l, (place_name, (lat_l, lon_l)) in enumerate(SLOVENIA_PLACES_FALLBACK.items()):
+            pn = _normalize_place_text(place_name)
+            if pn.startswith(q_norm) or q_norm in pn:
+                _add_candidate(
+                    label=f"{place_name}, Slovenia",
+                    lat=float(lat_l),
+                    lon=float(lon_l),
+                    osm_val="town",
+                    cc="SI",
+                    raw_idx=idx_l,
+                )
+
+    candidates.sort(key=lambda item: item[0])
+    out: list[tuple[str, dict[str, Any]]] = []
+    for _rank, lbl, lat_v, lon_v in candidates[:6]:
+        out.append((lbl, {"lat": round(lat_v, 6), "lon": round(lon_v, 6), "name": lbl}))
+    return out
+
+
+def _search_places_autocomplete(searchterm: str) -> list[tuple[str, dict[str, Any]]]:
+    """Live Google-Maps-style global place/coordinate autocomplete callback for `st_searchbox`."""
+    clean_q = str(searchterm or "").strip()
+    if len(clean_q) < 2:
+        return []
+
+    direct = _parse_direct_coords(clean_q)
+    if direct is not None:
+        d_lat, d_lon, d_name = direct
+        return [
+            (
+                f"📍 Koordinate: {d_name}",
+                {"lat": round(float(d_lat), 6), "lon": round(float(d_lon), 6), "name": d_name},
+            )
+        ]
+
+    return _fetch_places_autocomplete_cached(clean_q)
 
 
 def _radius_to_zoom(radius_m: float) -> int:
@@ -4571,6 +4881,47 @@ def _build_sar_water_plotly(
     fig.data[0].colorbar.tickvals = [0.25, 0.75]
     fig.data[0].colorbar.ticktext = [t("sar_water_legend_land"), t("sar_water_legend_water")]
     return fig
+
+
+def _build_modis_lst_plotly(
+    ds: xr.Dataset,
+    vis_code: str,
+    vis_label: str,
+    target_crs: str,
+    tile_lbl: str = "—",
+    *,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    var_name: str | None = None,
+) -> go.Figure:
+    """Interaktivni Plotly prikazovalnik za MODIS 11A2 LST v °C (Day, Night ali ΔT)."""
+    spec = MODIS_LST_VIS_SPECS.get(str(vis_code), MODIS_LST_VIS_SPECS["LST_DAY"])
+    vk = var_name or (spec["var_names"][0] if spec["var_names"][0] in ds.data_vars else next(iter(ds.data_vars)))
+    da = ds[vk]
+    arr = da.values.astype(np.float32, copy=False)
+    stats = _compute_modis_lst_stats_and_range(arr, vis_code)
+    zmin_u = float(vmin) if vmin is not None else float(stats["vmin"])
+    zmax_u = float(vmax) if vmax is not None else float(stats["vmax"])
+    res = float(ds.attrs.get("resolution_m", 1000.0))
+    date_str = str(ds.attrs.get("datetime", ""))[:10]
+    title = (
+        f"<b>MODIS 11A2 LST ({date_str} | {tile_lbl}) — {vis_label}</b><br>"
+        f"<span style='font-size:12px;color:#475569'>"
+        f"{target_crs} | {res:.0f} m | °C</span>"
+    )
+    return render_interactive_raster_plotly(
+        mode="heatmap",
+        x_coords=ds.coords["x"].values,
+        y_coords=ds.coords["y"].values,
+        z_data=arr,
+        cmap_name=str(spec["cmap"]),
+        zmin=zmin_u,
+        zmax=zmax_u,
+        cbar_title=f"{vis_label} [°C]",
+        unit_suffix=" °C",
+        title=title,
+        target_crs=target_crs,
+    )
 
 
 def _build_index_plotly(
@@ -5961,22 +6312,49 @@ def _render_interactive_aoi_section(
         center_sig = f"{round(center_lat, 5)}_{round(center_lon, 5)}"
 
         if loc_mode == "place":
-            with st.form(f"{kp}_place_search_form", border=False):
-                c_in, c_go = st.columns([3.4, 1.0], vertical_alignment="bottom")
-                with c_in:
-                    place_query = st.text_input(
-                        t("place_search_label"),
-                        value="",
-                        placeholder=t("place_search_placeholder_smart"),
-                        label_visibility="collapsed",
-                        key=f"{kp}_place_search_input",
+            if st_searchbox is not None:
+                _sb_last_key = f"_{kp}_last_searchbox_sig"
+                sel_place = st_searchbox(
+                    _search_places_autocomplete,
+                    placeholder=t("place_search_autocomplete_placeholder", lang=lang),
+                    clear_on_submit=False,
+                    debounce=250,
+                    edit_after_submit="option",
+                    key=f"{kp}_place_searchbox",
+                )
+                if isinstance(sel_place, dict) and "lat" in sel_place and "lon" in sel_place:
+                    _sb_sig = (
+                        round(float(sel_place["lat"]), 6),
+                        round(float(sel_place["lon"]), 6),
+                        str(sel_place.get("name", "")),
                     )
-                with c_go:
-                    place_search_clicked = st.form_submit_button(
-                        t("btn_place_search_short"),
-                        type="secondary",
-                        width="stretch",
-                    )
+                    if _sb_sig != st.session_state.get(_sb_last_key):
+                        st.session_state[_sb_last_key] = _sb_sig
+                        _jump_to_location(
+                            float(sel_place["lat"]),
+                            float(sel_place["lon"]),
+                            str(sel_place.get("name", "")),
+                            zoom=12,
+                        )
+                elif sel_place is None:
+                    st.session_state[_sb_last_key] = None
+            else:
+                with st.form(f"{kp}_place_search_form", border=False):
+                    c_in, c_go = st.columns([3.4, 1.0], vertical_alignment="bottom")
+                    with c_in:
+                        place_query = st.text_input(
+                            t("place_search_label"),
+                            value="",
+                            placeholder=t("place_search_placeholder_smart"),
+                            label_visibility="collapsed",
+                            key=f"{kp}_place_search_input",
+                        )
+                    with c_go:
+                        place_search_clicked = st.form_submit_button(
+                            t("btn_place_search_short"),
+                            type="secondary",
+                            width="stretch",
+                        )
 
         elif loc_mode == "d96":
             e_cur, n_cur = transform_coords(center_lon, center_lat, EPSG_WGS84, EPSG_D96TM)
@@ -6728,7 +7106,24 @@ def _render_tab1_scene_viewer_fragment(
     m5.metric(t("m_area"), f"{meta['area_km2']:.2f} km²")
 
     is_sar_active = active_sensor == SENSOR_S1
-    gamma_disabled = is_sar_active and meta["vis_code"] in ("VV", "VH")
+    is_modis_lst_active = active_sensor == SENSOR_MODIS_LST
+    gamma_disabled = (is_sar_active and meta["vis_code"] in ("VV", "VH")) or is_modis_lst_active
+
+    lst_stats_cur: dict[str, float] | None = None
+    lst_spec_cur: dict[str, Any] | None = None
+    if is_modis_lst_active:
+        lst_spec_cur = MODIS_LST_VIS_SPECS.get(str(meta["vis_code"]), MODIS_LST_VIS_SPECS["LST_DAY"])
+        lst_stats_cur = meta.get("lst_stats") or _compute_modis_lst_stats_and_range(
+            ds_show[first_band], str(meta["vis_code"])
+        )
+        lk1, lk2, lk3, lk4 = st.columns(4)
+        _mean_c = lst_stats_cur.get("mean_c", float("nan"))
+        _min_c = lst_stats_cur.get("min_c", float("nan"))
+        _max_c = lst_stats_cur.get("max_c", float("nan"))
+        lk1.metric(t("modis_lst_kpi_min", lang=lang), f"{_min_c:.1f} °C" if math.isfinite(_min_c) else "—")
+        lk2.metric(t("modis_lst_kpi_mean", lang=lang), f"{_mean_c:.1f} °C" if math.isfinite(_mean_c) else "—")
+        lk3.metric(t("modis_lst_kpi_max", lang=lang), f"{_max_c:.1f} °C" if math.isfinite(_max_c) else "—")
+        lk4.metric(t("modis_lst_kpi_valid", lang=lang), f"{float(lst_stats_cur.get('valid_pct', 0.0)):.1f} %")
 
     with st.container(border=True):
         c_vm, c_op, c_st, c_gm = st.columns([1.35, 1.0, 0.85, 1.0], vertical_alignment="bottom")
@@ -6768,9 +7163,16 @@ def _render_tab1_scene_viewer_fragment(
                 key="tab1_gamma",
             )
 
+    vmin_lst_disp = (
+        float(lst_stats_cur["vmin"]) if (use_percentile and lst_stats_cur) else float(lst_spec_cur["vmin"])
+    ) if (is_modis_lst_active and lst_spec_cur) else None
+    vmax_lst_disp = (
+        float(lst_stats_cur["vmax"]) if (use_percentile and lst_stats_cur) else float(lst_spec_cur["vmax"])
+    ) if (is_modis_lst_active and lst_spec_cur) else None
+
     if t1_view_mode == "slippy" and ds_disp_show is not None:
         st.caption(t("slippy_hint"))
-        if active_sensor == SENSOR_S1 and meta["vis_code"] in ("VV", "VH"):
+        if is_sar_active and meta["vis_code"] in ("VV", "VH"):
             s_spec = SAR_METRICS[meta["vis_code"]]
             st.markdown(
                 build_horizontal_colorbar_html(
@@ -6779,6 +7181,17 @@ def _render_tab1_scene_viewer_fragment(
                     vmax=float(s_spec["vmax"]),
                     label=f"Sentinel-1 {meta['vis_code']}",
                     units="dB",
+                ),
+                unsafe_allow_html=True,
+            )
+        elif is_modis_lst_active and lst_spec_cur is not None and vmin_lst_disp is not None and vmax_lst_disp is not None:
+            st.markdown(
+                build_horizontal_colorbar_html(
+                    cmap_name=str(lst_spec_cur["cmap"]),
+                    vmin=float(vmin_lst_disp),
+                    vmax=float(vmax_lst_disp),
+                    label=f"MODIS 11A2 — {t(lst_spec_cur['pill_key'], lang=lang)}",
+                    units="°C",
                 ),
                 unsafe_allow_html=True,
             )
@@ -6827,7 +7240,19 @@ def _render_tab1_scene_viewer_fragment(
         st.caption(t("geodetic_separation_caption", crs=meta["crs"]))
     else:
         st.caption(t("viewer_zoom_hint"))
-        if active_sensor == SENSOR_S1:
+        if is_modis_lst_active and lst_spec_cur is not None:
+            vis_lbl = t(lst_spec_cur["label_key"], lang=lang)
+            fig_scene = _build_modis_lst_plotly(
+                ds=ds_show,
+                vis_code=str(meta["vis_code"]),
+                vis_label=vis_lbl,
+                target_crs=meta["crs"],
+                tile_lbl=meta["mgrs_tile"],
+                vmin=vmin_lst_disp,
+                vmax=vmax_lst_disp,
+                var_name=first_band,
+            )
+        elif active_sensor == SENSOR_S1:
             vis_lbl = t(SAR_VIS_SPECS[meta["vis_code"]]["label_key"])
             fig_scene = _build_sar_scene_plotly(
                 ds=ds_show,
@@ -6902,15 +7327,27 @@ def _render_tab1_scene_viewer_fragment(
         st.caption(t("modis_tile_seam_gee_note", lang=lang))
 
     tif_bytes = st.session_state.get("loaded_tif_bytes")
+    _dl_c1, _dl_c2 = st.columns(2 if tif_bytes else 1)
     if tif_bytes:
-        st.download_button(
-            label=t("btn_download_rgb_tif"),
-            data=tif_bytes,
-            file_name=st.session_state.get("loaded_tif_filename") or "scene_clip.tif",
-            mime="image/tiff",
+        with _dl_c1:
+            st.download_button(
+                label=t("btn_download_rgb_tif"),
+                data=tif_bytes,
+                file_name=st.session_state.get("loaded_tif_filename") or "scene_clip.tif",
+                mime="image/tiff",
+                width="stretch",
+                help=t("help_download_rgb_tif", bands=", ".join(meta["bands"]), crs=meta["crs"]),
+            )
+    with (_dl_c2 if tif_bytes else _dl_c1):
+        if st.button(
+            t("btn_send_tab1_carto", lang=lang),
             width="stretch",
-            help=t("help_download_rgb_tif", bands=", ".join(meta["bands"]), crs=meta["crs"]),
-        )
+            key="tab1_send_to_carto_btn",
+        ):
+            st.session_state["karto_custom_ai_layer"] = None
+            st.session_state["tab4_pending_source_select"] = "tab1_scene"
+            st.session_state["pending_workspace"] = "ws_geo"
+            st.rerun(scope="app")
 
 
 @st.fragment
@@ -8623,17 +9060,20 @@ def _render_cartography_fragment(
                     key="tab4_quick_load_btn",
                 ):
                     is_sar_ql = active_sensor == SENSOR_S1
-                    ql_vis = "SAR_FC" if is_sar_ql else "RGB"
-                    ql_bands = (
-                        SAR_VIS_SPECS[ql_vis]["bands"]
-                        if is_sar_ql
-                        else OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
-                    )
-                    ql_vars = (
-                        SAR_VIS_SPECS[ql_vis]["var_names"]
-                        if is_sar_ql
-                        else OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
-                    )
+                    is_lst_ql = active_sensor == SENSOR_MODIS_LST
+                    if is_sar_ql:
+                        ql_vis = "SAR_FC"
+                        ql_bands = SAR_VIS_SPECS[ql_vis]["bands"]
+                        ql_vars = SAR_VIS_SPECS[ql_vis]["var_names"]
+                    elif is_lst_ql:
+                        ql_vis = "LST_DAY"
+                        ql_bands = MODIS_LST_VIS_SPECS[ql_vis]["bands"]
+                        ql_vars = MODIS_LST_VIS_SPECS[ql_vis]["var_names"]
+                    else:
+                        ql_vis = "RGB"
+                        ql_bands = OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
+                        ql_vars = OPTICAL_COMPOSITE_SPECS[ql_vis]["bands"]
+                    ql_res = max(1000, int(selected_resolution)) if is_lst_ql else int(selected_resolution)
                     ql_row = summary_df.iloc[default_scene_idx]
                     ql_item = items[default_scene_idx]
                     with st.spinner(t("carto_quick_load_spinner", crs=carto_target_crs)):
@@ -8644,19 +9084,16 @@ def _render_cartography_fragment(
                                 bbox_4326=eff_bbox,
                                 bands=ql_bands,
                                 target_epsg=carto_target_crs,
-                                resolution=int(selected_resolution),
+                                resolution=ql_res,
                                 aoi_polygon_4326=active_polygon,
                             )
                             ql_tif = export_to_geotiff_bytes(ds_ql[ql_vars], target_epsg=carto_target_crs)
                             epsg_num_ql = carto_target_crs.split(":")[-1]
                             ql_fname = (
                                 f"{active_sensor_cfg['file_prefix']}_{ql_vis}_"
-                                f"{ql_row['date_str']}_EPSG{epsg_num_ql}_{selected_resolution}m.tif"
+                                f"{ql_row['date_str']}_EPSG{epsg_num_ql}_{ql_res}m.tif"
                             )
-                            st.session_state["loaded_scene_ds"] = ds_ql
-                            st.session_state["loaded_scene_display_ds"] = ds_ql
-                            st.session_state["loaded_scene_overlay_cache"] = None
-                            st.session_state["loaded_scene_meta"] = {
+                            ql_meta: dict[str, Any] = {
                                 "sensor": active_sensor,
                                 "sensor_name": active_sensor_cfg["short_name"],
                                 "date_str": str(ql_row["date_str"]),
@@ -8667,12 +9104,19 @@ def _render_cartography_fragment(
                                 "platform": str(ql_row["platform"]),
                                 "scene_id": str(ql_row["id"]),
                                 "crs": carto_target_crs,
-                                "resolution_m": int(selected_resolution),
+                                "resolution_m": int(ql_res),
                                 "bands": ql_vars,
                                 "vis_code": ql_vis,
                                 "area_km2": float(st.session_state["search_area_km2"] or area_km2),
                                 "expanded_pan": False,
                             }
+                            if is_lst_ql:
+                                ql_var0 = ql_vars[0] if ql_vars[0] in ds_ql.data_vars else next(iter(ds_ql.data_vars))
+                                ql_meta["lst_stats"] = _compute_modis_lst_stats_and_range(ds_ql[ql_var0], ql_vis)
+                            st.session_state["loaded_scene_ds"] = ds_ql
+                            st.session_state["loaded_scene_display_ds"] = ds_ql
+                            st.session_state["loaded_scene_overlay_cache"] = None
+                            st.session_state["loaded_scene_meta"] = ql_meta
                             st.session_state["loaded_tif_bytes"] = ql_tif
                             st.session_state["loaded_tif_filename"] = ql_fname
                             st.session_state["tab4_pending_source_select"] = "tab1_scene"
@@ -15120,6 +15564,8 @@ def main() -> None:
 
                     if active_sensor == SENSOR_S1:
                         cloud_col = pd.Series(["— (SAR)"] * len(summary_df))
+                    elif active_sensor in MODIS_SENSORS:
+                        cloud_col = pd.Series(["— (8-dnevni)" if lang == "sl" else "— (8-day)"] * len(summary_df))
                     else:
                         cloud_col = summary_df["cloud_cover"].round(2)
 
@@ -15168,7 +15614,12 @@ def main() -> None:
                     st.subheader(t("t1_vis_header"))
 
                     is_sar_active = active_sensor == SENSOR_S1
-                    vis_specs = SAR_VIS_SPECS if is_sar_active else OPTICAL_COMPOSITE_SPECS
+                    is_modis_lst_active = active_sensor == SENSOR_MODIS_LST
+                    vis_specs = (
+                        SAR_VIS_SPECS
+                        if is_sar_active
+                        else (MODIS_LST_VIS_SPECS if is_modis_lst_active else OPTICAL_COMPOSITE_SPECS)
+                    )
 
                     with st.container(border=True):
                         col_sel, col_vis = st.columns([1.35, 0.9])
@@ -15187,7 +15638,9 @@ def main() -> None:
                                 t("composite_select_label"),
                                 options=list(vis_specs.keys()),
                                 default=list(vis_specs.keys())[0],
-                                format_func=lambda code, _lang=lang: t(vis_specs[code]["pill_key"], lang=_lang),
+                                format_func=lambda code, _lang=lang, _vs=vis_specs: t(
+                                    _vs[code]["pill_key"], lang=_lang
+                                ),
                                 key=f"tab1_vis_select_{active_sensor}",
                             )
 
@@ -15210,7 +15663,14 @@ def main() -> None:
                         chosen_item = items[selected_idx]
                         chosen_row = summary_df.iloc[selected_idx]
                         req_bands: list[str] = list(vis_spec["bands"])
-                        safe_res_ws1 = _safe_float(selected_resolution, 30.0 if active_sensor == SENSOR_LANDSAT else 10.0)
+                        safe_res_ws1 = _safe_float(
+                            selected_resolution,
+                            1000.0
+                            if is_modis_lst_active
+                            else (30.0 if active_sensor == SENSOR_LANDSAT else 10.0),
+                        )
+                        if is_modis_lst_active:
+                            safe_res_ws1 = max(1000.0, float(safe_res_ws1))
 
                         with st.spinner(
                             t(
@@ -15242,6 +15702,21 @@ def main() -> None:
                                         resolution=safe_res_ws1,
                                         aoi_polygon_4326=None,
                                     )
+                                    if is_modis_lst_active and vis_code == "LST_DELTA":
+                                        if "LST" not in ds_display.data_vars or "LST_Night" not in ds_display.data_vars:
+                                            raise ValueError(
+                                                "Izbrani posnetek MODIS 11A2 nima obeh slojev (LST_Day_1km in LST_Night_1km) za izračun razlike ΔT."
+                                                if lang == "sl"
+                                                else "Selected MODIS 11A2 scene is missing LST_Day_1km or LST_Night_1km for ΔT calculation."
+                                            )
+                                        _delta_disp = (ds_display["LST"] - ds_display["LST_Night"]).astype("float32")
+                                        _delta_disp = _delta_disp.rio.write_crs(target_crs, inplace=False).rio.write_nodata(np.nan, inplace=False)
+                                        _delta_disp.attrs = {
+                                            **(getattr(ds_display["LST"], "attrs", {}) or {}),
+                                            "units": "°C",
+                                            "long_name": "LST Day - Night (°C)",
+                                        }
+                                        ds_display["LST_Delta"] = _delta_disp
                                     ds_loaded = _clip_raster_to_exact_aoi(
                                         ds_display, active_bbox, active_polygon
                                     )
@@ -15255,10 +15730,27 @@ def main() -> None:
                                         resolution=safe_res_ws1,
                                         aoi_polygon_4326=active_polygon,
                                     )
+                                    if is_modis_lst_active and vis_code == "LST_DELTA":
+                                        if "LST" not in ds_loaded.data_vars or "LST_Night" not in ds_loaded.data_vars:
+                                            raise ValueError(
+                                                "Izbrani posnetek MODIS 11A2 nima obeh slojev (LST_Day_1km in LST_Night_1km) za izračun razlike ΔT."
+                                                if lang == "sl"
+                                                else "Selected MODIS 11A2 scene is missing LST_Day_1km or LST_Night_1km for ΔT calculation."
+                                            )
+                                        _delta_load = (ds_loaded["LST"] - ds_loaded["LST_Night"]).astype("float32")
+                                        _delta_load = _delta_load.rio.write_crs(target_crs, inplace=False).rio.write_nodata(np.nan, inplace=False)
+                                        _delta_load.attrs = {
+                                            **(getattr(ds_loaded["LST"], "attrs", {}) or {}),
+                                            "units": "°C",
+                                            "long_name": "LST Day - Night (°C)",
+                                        }
+                                        ds_loaded["LST_Delta"] = _delta_load
                                     ds_display = ds_loaded
 
                                 var_names = (
-                                    list(vis_spec["var_names"]) if is_sar_active else list(req_bands)
+                                    list(vis_spec["var_names"])
+                                    if (is_sar_active or is_modis_lst_active)
+                                    else list(req_bands)
                                 )
                                 _check_vars = [v for v in var_names if v in ds_loaded.data_vars] or list(
                                     ds_loaded.data_vars
@@ -15274,7 +15766,16 @@ def main() -> None:
                                 else:
                                     loaded_valid_pct = 0.0
 
-                                tif_bytes = export_to_geotiff_bytes(ds_loaded, target_epsg=target_crs)
+                                _export_ds = (
+                                    ds_loaded[var_names]
+                                    if (
+                                        is_modis_lst_active
+                                        and var_names
+                                        and all(v in ds_loaded.data_vars for v in var_names)
+                                    )
+                                    else ds_loaded
+                                )
+                                tif_bytes = export_to_geotiff_bytes(_export_ds, target_epsg=target_crs)
                                 epsg_num = target_crs.replace("EPSG:", "")
                                 prefix = active_sensor_cfg["file_prefix"]
                                 tif_filename = (
@@ -15283,6 +15784,15 @@ def main() -> None:
                                 )
 
                                 raw_cc = chosen_row.get("cloud_cover") if hasattr(chosen_row, "get") else chosen_row["cloud_cover"]
+                                _lst_stats_val = (
+                                    _compute_modis_lst_stats_and_range(ds_loaded[var_names[0]], vis_code)
+                                    if (
+                                        is_modis_lst_active
+                                        and var_names
+                                        and var_names[0] in ds_loaded.data_vars
+                                    )
+                                    else None
+                                )
                                 st.session_state["loaded_scene_ds"] = ds_loaded
                                 st.session_state["loaded_scene_display_ds"] = ds_display
                                 st.session_state["loaded_scene_meta"] = {
@@ -15306,6 +15816,7 @@ def main() -> None:
                                     "area_km2": _safe_float(st.session_state.get("search_area_km2"), _safe_float(area_km2, 0.0)),
                                     "expanded_pan": use_pan_buf,
                                     "valid_pct": round(loaded_valid_pct, 1),
+                                    "lst_stats": _lst_stats_val,
                                 }
                                 st.session_state["loaded_tif_bytes"] = tif_bytes
                                 st.session_state["loaded_tif_filename"] = tif_filename
@@ -15579,9 +16090,10 @@ def main() -> None:
                         if t2_index_key == "NDSI" and "B08" not in req_bands:
                             req_bands.append("B08")
                         # Always fetch RGB bands alongside the index so toggleable RGB is ready on the Slippy Map
-                        for rgb_b in ("B04", "B03", "B02"):
-                            if rgb_b not in req_bands:
-                                req_bands.append(rgb_b)
+                        if active_sensor != SENSOR_MODIS_LST:
+                            for rgb_b in ("B04", "B03", "B02"):
+                                if rgb_b not in req_bands:
+                                    req_bands.append(rgb_b)
 
                         with st.spinner(
                             t("spinner_index", bands=", ".join(req_bands), idx=t2_index_key, date=chosen_row["date_str"])
@@ -19010,42 +19522,86 @@ def main() -> None:
                 _render_gnss_station_map(map_height=450, key_suffix="map")
 
             elif gnss_in_mode == "search":
-                with st.form("ws5_gnss_search_form", border=False):
-                    sc1, sc2 = st.columns([4.0, 1.0], vertical_alignment="bottom")
-                    with sc1:
-                        gnss_q = st.text_input(
-                            "Kraj ali vrh (npr. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)"
-                            if lang == "sl"
-                            else "Place or peak (e.g. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)",
-                            placeholder="Vpišite kraj in pritisnite Enter..." if lang == "sl" else "Enter place name and press Enter...",
-                            key="ws5_gnss_place_query",
+                if st_searchbox is not None:
+                    st.caption(
+                        "Kraj ali vrh (npr. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)"
+                        if lang == "sl"
+                        else "Place or peak (e.g. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)"
+                    )
+                    _gnss_sb_last_key = "_ws5_gnss_last_searchbox_sig"
+                    sel_gnss_place = st_searchbox(
+                        _search_places_autocomplete,
+                        placeholder=t("place_search_autocomplete_placeholder", lang=lang),
+                        clear_on_submit=False,
+                        debounce=250,
+                        edit_after_submit="option",
+                        key="ws5_gnss_place_searchbox",
+                    )
+                    if (
+                        isinstance(sel_gnss_place, dict)
+                        and "lat" in sel_gnss_place
+                        and "lon" in sel_gnss_place
+                    ):
+                        new_lat = round(float(sel_gnss_place["lat"]), 6)
+                        new_lon = round(float(sel_gnss_place["lon"]), 6)
+                        place_short = (
+                            str(sel_gnss_place.get("name", "")).split(",")[0].strip()
+                            or f"{new_lat:.4f}, {new_lon:.4f}"
                         )
-                    with sc2:
-                        btn_gnss_geo = st.form_submit_button(
-                            "🔍 Poišči kraj" if lang == "sl" else "🔍 Find place",
-                            type="secondary",
-                            use_container_width=True,
-                        )
-                if btn_gnss_geo and str(gnss_q or "").strip():
-                    geo_hit = geocode_place(str(gnss_q).strip(), lang=lang)
-                    if geo_hit:
-                        new_lat = round(float(geo_hit[0]), 6)
-                        new_lon = round(float(geo_hit[1]), 6)
-                        place_short = str(geo_hit[2]).split(",")[0].strip() or str(gnss_q).strip()
-                        st.session_state["gnss_sta_lat"] = new_lat
-                        st.session_state["gnss_sta_lon"] = new_lon
-                        st.session_state["gnss_location_name"] = place_short
-                        st.session_state["gnss_sta_h_override"] = None
-                        st.session_state["tab7_gnss_result"] = None
-                        _request_gnss_map_recenter()
-                        st.session_state["_pending_toast_msg"] = (
-                            f"📍 Stojišče premaknjeno: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
-                            if lang == "sl"
-                            else f"📍 Station moved: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
-                        )
-                        st.rerun()
-                    else:
-                        st.warning("Kraja ni bilo mogoče najti." if lang == "sl" else "Place not found.")
+                        _gnss_sb_sig = (new_lat, new_lon, place_short)
+                        if _gnss_sb_sig != st.session_state.get(_gnss_sb_last_key):
+                            st.session_state[_gnss_sb_last_key] = _gnss_sb_sig
+                            st.session_state["gnss_sta_lat"] = new_lat
+                            st.session_state["gnss_sta_lon"] = new_lon
+                            st.session_state["gnss_location_name"] = place_short
+                            st.session_state["gnss_sta_h_override"] = None
+                            st.session_state["tab7_gnss_result"] = None
+                            _request_gnss_map_recenter()
+                            st.session_state["_pending_toast_msg"] = (
+                                f"📍 Stojišče premaknjeno: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
+                                if lang == "sl"
+                                else f"📍 Station moved: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
+                            )
+                            st.rerun()
+                    elif sel_gnss_place is None:
+                        st.session_state[_gnss_sb_last_key] = None
+                else:
+                    with st.form("ws5_gnss_search_form", border=False):
+                        sc1, sc2 = st.columns([4.0, 1.0], vertical_alignment="bottom")
+                        with sc1:
+                            gnss_q = st.text_input(
+                                "Kraj ali vrh (npr. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)"
+                                if lang == "sl"
+                                else "Place or peak (e.g. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)",
+                                placeholder="Vpišite kraj in pritisnite Enter..." if lang == "sl" else "Enter place name and press Enter...",
+                                key="ws5_gnss_place_query",
+                            )
+                        with sc2:
+                            btn_gnss_geo = st.form_submit_button(
+                                "🔍 Poišči kraj" if lang == "sl" else "🔍 Find place",
+                                type="secondary",
+                                use_container_width=True,
+                            )
+                    if btn_gnss_geo and str(gnss_q or "").strip():
+                        geo_hit = geocode_place(str(gnss_q).strip(), lang=lang)
+                        if geo_hit:
+                            new_lat = round(float(geo_hit[0]), 6)
+                            new_lon = round(float(geo_hit[1]), 6)
+                            place_short = str(geo_hit[2]).split(",")[0].strip() or str(gnss_q).strip()
+                            st.session_state["gnss_sta_lat"] = new_lat
+                            st.session_state["gnss_sta_lon"] = new_lon
+                            st.session_state["gnss_location_name"] = place_short
+                            st.session_state["gnss_sta_h_override"] = None
+                            st.session_state["tab7_gnss_result"] = None
+                            _request_gnss_map_recenter()
+                            st.session_state["_pending_toast_msg"] = (
+                                f"📍 Stojišče premaknjeno: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
+                                if lang == "sl"
+                                else f"📍 Station moved: {place_short} ({new_lat:.4f}°, {new_lon:.4f}°)"
+                            )
+                            st.rerun()
+                        else:
+                            st.warning("Kraja ni bilo mogoče najti." if lang == "sl" else "Place not found.")
                 _render_gnss_station_map(map_height=410, key_suffix="search")
 
             elif gnss_in_mode == "d96tm":

@@ -18,3 +18,4 @@ Pillow>=10.0.0
 sgp4>=2.23
 skyfield>=1.49
 earthengine-api>=0.1.390
+streamlit-searchbox>=0.1.18

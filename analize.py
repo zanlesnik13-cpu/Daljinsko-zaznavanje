@@ -618,25 +618,35 @@ def compute_index(ds: xr.Dataset, index_name: str) -> xr.DataArray:
 
     # Single-band thermal Land Surface Temperature (LST in °C from Landsat C2 L2 lwir11 / ST_B10)
     if key == "LST":
-        var_found = next((v for v in ("LST", "lwir11", "ST_B10", "lwir", "ST_B6") if v in ds.data_vars), None)
+        var_found = next((v for v in ("LST", "LST_Day_1km", "lwir11", "ST_B10", "lwir", "ST_B6") if v in ds.data_vars), None)
         if var_found is None:
             raise KeyError(
                 f"Dataset is missing thermal band 'LST' / 'lwir11'. Available: {list(ds.data_vars)}."
             )
         src_da = ds[var_found]
         vals = src_da.values.astype(np.float32, copy=True)
-        # If raw DN (> 1000) was passed directly instead of pre-calibrated °C, apply USGS C2 L2 formula
+        # If raw DN (> 200) was passed instead of pre-calibrated °C, apply sensor-appropriate scale
         fin_vals = vals[np.isfinite(vals)]
+        is_modis_src = str(ds.attrs.get("sensor", "")).lower().startswith("modis") or var_found == "LST_Day_1km"
         if var_found != "LST" or (fin_vals.size > 0 and float(np.nanmedian(fin_vals)) > 200.0):
             valid_dn = np.isfinite(vals) & (vals > 0.0) & (vals < 65535.0)
             out_c = np.full(vals.shape, np.nan, dtype=np.float32)
             if np.any(valid_dn):
-                scaled = vals[valid_dn].astype(np.float64) * 0.00341802 + 149.0 - 273.15
-                out_c[valid_dn] = np.clip(scaled, -50.0, 80.0).astype(np.float32)
+                med_dn = float(np.nanmedian(vals[valid_dn]))
+                if is_modis_src:
+                    if med_dn > 1000.0:
+                        scaled = vals[valid_dn].astype(np.float64) * 0.02 - 273.15
+                    elif 150.0 <= med_dn <= 360.0:
+                        scaled = vals[valid_dn].astype(np.float64) - 273.15
+                    else:
+                        scaled = vals[valid_dn].astype(np.float64)
+                else:
+                    scaled = vals[valid_dn].astype(np.float64) * 0.00341802 + 149.0 - 273.15
+                out_c[valid_dn] = np.clip(scaled, -90.0, 80.0).astype(np.float32)
             vals = out_c
         else:
             valid_c = np.isfinite(vals)
-            vals = np.where(valid_c, np.clip(vals, np.float32(-50.0), np.float32(80.0)), np.nan).astype(np.float32)
+            vals = np.where(valid_c, np.clip(vals, np.float32(-90.0), np.float32(80.0)), np.nan).astype(np.float32)
 
         lst_da = xr.DataArray(
             vals,

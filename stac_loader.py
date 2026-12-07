@@ -991,7 +991,12 @@ def mosaic_tile_stack(raw_ds: xr.Dataset, sensor: str) -> xr.Dataset:
                 return np.isfinite(slice_arr) & (slice_arr > 0) & ((slice_arr.astype(np.uint16, copy=False) & 1) == 0)
             if v_str == "SCL":
                 return np.isfinite(slice_arr) & (slice_arr > 0)
-            if sensor in MODIS_SENSORS and v_str != "LST_Day_1km":
+            if v_str in ("LST_Day_1km", "LST_Night_1km") or sensor == SENSOR_MODIS_LST:
+                valid = np.isfinite(slice_arr) & (slice_arr > 0) & (slice_arr < 65535)
+                if nodata_val is not None and np.isfinite(nodata_val) and nodata_val != 65535:
+                    valid &= slice_arr != nodata_val
+                return valid
+            if sensor in MODIS_SENSORS:
                 valid = np.isfinite(slice_arr) & (slice_arr > -100) & (slice_arr < 16000)
                 if nodata_val is not None and np.isfinite(nodata_val):
                     valid &= slice_arr != nodata_val
@@ -1794,7 +1799,10 @@ LOGICAL_TO_MODIS_ASSET: dict[str, str] = {
     "B12": "sur_refl_b07",
     "swir22": "sur_refl_b07",
     "LST": "LST_Day_1km",
+    "LST_Day": "LST_Day_1km",
     "LST_Day_1km": "LST_Day_1km",
+    "LST_Night": "LST_Night_1km",
+    "LST_Night_1km": "LST_Night_1km",
     # Direct MODIS asset names also accepted
     "sur_refl_b01": "sur_refl_b01",
     "sur_refl_b02": "sur_refl_b02",
@@ -1811,6 +1819,7 @@ MODIS_ASSET_TO_LOGICAL: dict[str, str] = {
     "sur_refl_b06": "B11",
     "sur_refl_b07": "B12",
     "LST_Day_1km": "LST",
+    "LST_Night_1km": "LST_Night",
 }
 
 
@@ -1826,12 +1835,19 @@ def calibrate_modis_reflectance_array(raw_arr: np.ndarray) -> np.ndarray:
 
 
 def calibrate_modis_lst_array(raw_arr: np.ndarray) -> np.ndarray:
-    """Apply official MODIS 11A2 LST scale (``* 0.02 - 273.15`` °C), masking ``<= 0`` fill to ``NaN``."""
+    """Apply official MODIS 11A2 LST scale (``* 0.02 - 273.15`` °C), masking ``<= 0`` / ``>= 65535`` fill to ``NaN``."""
     arr = np.asarray(raw_arr, dtype=np.float32)
     valid = np.isfinite(arr) & (arr > np.float32(0.0)) & (arr < np.float32(65535.0))
     out = np.full(arr.shape, np.nan, dtype=np.float32)
     if np.any(valid):
-        scaled = arr[valid].astype(np.float64) * 0.02 - 273.15
+        vals_v = arr[valid].astype(np.float64)
+        med = float(np.median(vals_v))
+        if med > 1000.0:
+            scaled = vals_v * 0.02 - 273.15
+        elif 150.0 <= med <= 360.0:
+            scaled = vals_v - 273.15
+        else:
+            scaled = vals_v
         out[valid] = np.clip(scaled, -90.0, 80.0).astype(np.float32)
     return out
 
@@ -1975,10 +1991,13 @@ def load_modis_scene(
     is_lst_coll = coll.lower() == SENSOR_MODIS_LST.lower()
 
     req_assets: list[str] = []
+    _lst_allowed = {"LST_Day_1km", "LST_Night_1km"}
     for b in bands:
         if str(b) in ("SCL", "QA_PIXEL", "qa_pixel"):
             continue
         asset = LOGICAL_TO_MODIS_ASSET.get(str(b))
+        if asset and is_lst_coll and asset not in _lst_allowed:
+            continue
         if asset and asset not in req_assets:
             req_assets.append(asset)
     if not req_assets:
@@ -2012,7 +2031,7 @@ def load_modis_scene(
             continue
         da = raw_ds[asset_name]
         logical_name = MODIS_ASSET_TO_LOGICAL.get(asset_name, asset_name)
-        if asset_name == "LST_Day_1km" or logical_name == "LST":
+        if asset_name in ("LST_Day_1km", "LST_Night_1km") or logical_name in ("LST", "LST_Night"):
             arr_cal = calibrate_modis_lst_array(da.values)
             units = "°C"
         else:
