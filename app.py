@@ -833,8 +833,9 @@ def _fmt_index_pill(code: str, lang: str) -> str:
 
 _INDEX_SELECTBOX_LABELS_SL: dict[str, str] = {
     "RGB": "Naravne barve (RGB)",
-    "NIR": "NIR (lažne barve)",
-    "NDVI": "NDVI — Vegetacija",
+    "NIR": "Lažne barve (NIR)",
+    "SWIR": "SWIR — Kmetijstvo / Požari",
+    "NDVI": "NDVI — Vegetacija (vitalnost rastlinja)",
     "EVI": "EVI — Gosta vegetacija",
     "SAVI": "SAVI — Redka vegetacija / tla",
     "NDMI": "NDMI — Vlažnost vegetacije",
@@ -850,11 +851,13 @@ _INDEX_SELECTBOX_LABELS_SL: dict[str, str] = {
     "VV": "VV — SAR odbojnost [dB]",
     "VH": "VH — SAR križna pol. [dB]",
     "VV_VH": "VV/VH — SAR razmerje [dB]",
+    "SAR_RGB": "SAR — VV / VH / VV-VH RGB",
 }
 _INDEX_SELECTBOX_LABELS_EN: dict[str, str] = {
     "RGB": "True Color (RGB)",
-    "NIR": "NIR (False Color)",
-    "NDVI": "NDVI — Vegetation",
+    "NIR": "False Color (NIR)",
+    "SWIR": "SWIR — Agriculture / Fires",
+    "NDVI": "NDVI — Vegetation (Plant Vitality)",
     "EVI": "EVI — Enhanced Vegetation",
     "SAVI": "SAVI — Soil-Adjusted Vegetation",
     "NDMI": "NDMI — Canopy Moisture",
@@ -870,6 +873,7 @@ _INDEX_SELECTBOX_LABELS_EN: dict[str, str] = {
     "VV": "VV — SAR Backscatter [dB]",
     "VH": "VH — SAR Cross-Pol [dB]",
     "VV_VH": "VV/VH — SAR Ratio [dB]",
+    "SAR_RGB": "SAR — VV / VH / VV-VH RGB",
 }
 
 
@@ -884,6 +888,26 @@ def _fmt_index_selectbox_opt(code: str, lang: str) -> str:
         nm = meta.get("name_en" if lang == "en" else "name_sl", c_u)
         return f"{c_u} — {nm}"
     return _fmt_index_pill(str(code), lang)
+
+
+def _get_ws1_composite_layer_options(sensor: str) -> list[str]:
+    """Return clean, deduplicated layer options for Workspace 1 Cloud-Free Mosaic."""
+    if sensor == SENSOR_MODIS_LST:
+        return ["LST"]
+    supported = set(_get_optical_index_keys(sensor))
+    return list(
+        dict.fromkeys(
+            [
+                "RGB",
+                "NIR",
+                *[
+                    c
+                    for c in ("NDVI", "EVI", "NDWI", "MNDWI", "NDSI", "NDBI", "NBR", "NDMI")
+                    if c in supported
+                ],
+            ]
+        )
+    )
 
 
 def _render_index_info_card(
@@ -2848,6 +2872,7 @@ def _apply_snow_glacier_preset(preset_key: str) -> None:
     st.session_state["drawn_polygon_4326"] = None
     st.session_state["sidebar_crs_mode"] = "auto"
     st.session_state["tab2_index_select"] = "NDSI"
+    st.session_state["tab2_index_select_pending"] = "NDSI"
     st.session_state["tab3_ts_metric_sentinel-2-l2a"] = "NDSI"
     st.session_state["tab3_ts_metric_landsat-c2-l2"] = "NDSI"
     st.session_state["tab3_ch_metric_sentinel-2-l2a"] = "NDSI"
@@ -2891,6 +2916,7 @@ def _apply_continental_preset(preset_key: str) -> None:
     st.session_state["drawn_polygon_4326"] = None
     st.session_state["sidebar_crs_mode"] = "auto"
     st.session_state["tab2_index_select"] = default_idx
+    st.session_state["tab2_index_select_pending"] = default_idx
     st.session_state[f"tab3_ts_metric_{target_sensor}"] = default_idx
     st.session_state[f"tab3_ch_metric_{target_sensor}"] = default_idx
     st.session_state[f"tab3_tl_layer_{target_sensor}"] = default_idx
@@ -3499,7 +3525,11 @@ def _radius_to_zoom(radius_m: float) -> int:
         return 8
     if r <= 160000.0:
         return 7
-    return 6
+    if r <= 250000.0:
+        return 6
+    if r <= 550000.0:
+        return 5
+    return 4
 
 
 def _bbox_4326_to_equiv_radius_m(
@@ -5196,13 +5226,14 @@ def _resolve_active_aoi_state(
 
 
 STAC_MAX_OPTICAL_KM2: float = 250.0
-LARGE_AOI_MIN_RADIUS_CAP_M: int = 250_000
+LARGE_AOI_MIN_RADIUS_CAP_M: int = 500_000
 RADIUS_STEPS_M: tuple[int, ...] = (
     500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000,
     10000, 15000, 25000, 40000, 60000, 100000, 150000, 200000, 250000,
+    350000, 500000,
 )
 _RADIUS_MODIS_EXTRA_STEPS_M: tuple[int, ...] = (
-    350000, 550000, 750000, 1000000, 1500000,
+    750000, 1000000,
 )
 
 
@@ -5212,7 +5243,7 @@ def _get_radius_steps_for_cap(max_rad_m: int) -> list[int]:
     pool = list(RADIUS_STEPS_M)
     if cap > RADIUS_STEPS_M[-1]:
         pool.extend(_RADIUS_MODIS_EXTRA_STEPS_M)
-    opts = [r for r in pool if r <= cap]
+    opts = list(dict.fromkeys(r for r in pool if r <= cap))
     return opts if opts else [500]
 
 
@@ -5247,12 +5278,11 @@ def _sync_processing_engine(source_key: str) -> None:
 
 
 def _get_effective_max_radius_m(sensor: str, resolution_m: float) -> int:
-    """Cap S2/Landsat/S1 at regional 250,000 m (preventing Europe-wide GEE tile timeouts) while keeping MODIS continental up to 1,500,000 m."""
+    """Cap S2/Landsat/S1 at regional 500,000 m and allow MODIS 500 m / LST up to 1,000,000 m."""
+    _ = resolution_m
     s_norm = str(sensor or SENSOR_S2).strip().lower()
     if s_norm.startswith("modis"):
-        if _is_gee_engine_active() or is_gee_ready():
-            return 1_500_000
-        return max(LARGE_AOI_MIN_RADIUS_CAP_M, int(get_dynamic_aoi_limits(sensor, resolution_m)["max_radius_m"]))
+        return 1_000_000
     return LARGE_AOI_MIN_RADIUS_CAP_M
 
 
@@ -5543,23 +5573,43 @@ def _render_ws1_gee_composite_panel(
 ) -> None:
     """Render seamless GEE median composite XYZ tile workflow for large AOIs in Workspace 1."""
     is_sar = sensor == SENSOR_S1
-    vis_opts = ["VV", "VH", "SAR_RGB"] if is_sar else ["RGB", "NIR", "SWIR"]
-    vis_labels = {
-        "RGB": "RGB (Naravne barve)" if lang == "sl" else "RGB (True Color)",
-        "NIR": "NIR (Lažne barve / Vegetacija)" if lang == "sl" else "NIR (False Color / Vegetation)",
-        "SWIR": "SWIR (Kmetijstvo / Požari)" if lang == "sl" else "SWIR (Agriculture / Geology)",
-        "VV": "SAR VV (dB)",
-        "VH": "SAR VH (dB)",
-        "SAR_RGB": "SAR VV / VH / VV-VH RGB",
-    }
-    vis_mode = _touch_selector(
-        t("composite_select_label"),
-        options=vis_opts,
-        default=vis_opts[0],
-        format_func=lambda k: vis_labels.get(k, k),
-        key=f"{key_prefix}_gee_vis_mode",
-        use_pills=True,
+    if is_sar:
+        vis_opts = ["VV", "VH", "SAR_RGB"]
+    elif key_prefix == "ws1_comp":
+        vis_opts = list(
+            dict.fromkeys(
+                [
+                    "RGB",
+                    "NIR",
+                    "SWIR",
+                    *[
+                        c
+                        for c in ("NDVI", "EVI", "NDWI", "MNDWI", "NDSI", "NDBI", "NBR", "NDMI")
+                        if c in GEE_SUPPORTED_INDICES
+                    ],
+                ]
+            )
+        )
+    else:
+        vis_opts = ["RGB", "NIR", "SWIR"]
+
+    vis_wkey = f"{key_prefix}_gee_vis_mode_{sensor}"
+    if vis_wkey in st.session_state and st.session_state[vis_wkey] not in vis_opts:
+        del st.session_state[vis_wkey]
+    vis_lbl = (
+        t("comp_mode_label", lang=lang)
+        if key_prefix == "ws1_comp"
+        else t("composite_select_label", lang=lang)
     )
+    vis_mode = st.selectbox(
+        vis_lbl,
+        options=vis_opts,
+        index=0,
+        format_func=lambda k, _l=lang: _fmt_index_selectbox_opt(k, _l),
+        key=vis_wkey,
+    )
+    if vis_mode in SPECTRAL_INDICES_META:
+        _render_index_info_card(vis_mode, lang=lang, active_sensor=sensor)
     state_key = f"{key_prefix}_gee_tile_res"
     if st.button(
         t("ws1_gee_btn_composite", lang=lang, vis=vis_mode),
@@ -5575,16 +5625,30 @@ def _render_ws1_gee_composite_panel(
         )
         with st.status(_st_lbl, expanded=True) as _gee_status:
             try:
-                res = gee_build_composite_and_tiles(
-                    bbox_4326,
-                    sensor=sensor,
-                    start_date=start_date,
-                    end_date=end_date,
-                    max_cloud_pct=float(max_cloud_cover),
-                    vis_mode=str(vis_mode),
-                    polygon_geojson=aoi_polygon_4326,
-                    progress_cb=lambda msg: _gee_status.write(msg),
-                )
+                if (not is_sar) and vis_mode in GEE_SUPPORTED_INDICES:
+                    res = gee_compute_spectral_index_map(
+                        bbox_4326,
+                        sensor=sensor,
+                        index_name=str(vis_mode),
+                        start_date=start_date,
+                        end_date=end_date,
+                        max_cloud_pct=float(max_cloud_cover),
+                        polygon_geojson=aoi_polygon_4326,
+                        progress_cb=lambda msg: _gee_status.write(msg),
+                    )
+                    res["_result_kind"] = "index"
+                else:
+                    res = gee_build_composite_and_tiles(
+                        bbox_4326,
+                        sensor=sensor,
+                        start_date=start_date,
+                        end_date=end_date,
+                        max_cloud_pct=float(max_cloud_cover),
+                        vis_mode=str(vis_mode),
+                        polygon_geojson=aoi_polygon_4326,
+                        progress_cb=lambda msg: _gee_status.write(msg),
+                    )
+                    res["_result_kind"] = "composite"
                 st.session_state[state_key] = res
                 _gee_status.update(
                     label=(
@@ -5601,15 +5665,26 @@ def _render_ws1_gee_composite_panel(
 
     res_show = st.session_state.get(state_key)
     if isinstance(res_show, dict) and res_show.get("tile_url"):
-        _render_gee_composite_result_view(
-            res_show,
-            center_lat=center_lat,
-            center_lon=center_lon,
-            aoi_polygon_4326=aoi_polygon_4326,
-            key_prefix=key_prefix,
-            lang=lang,
-            embed_html=False,
-        )
+        if res_show.get("_result_kind") == "index":
+            _render_gee_index_result_view(
+                res_show,
+                center_lat=center_lat,
+                center_lon=center_lon,
+                aoi_polygon_4326=aoi_polygon_4326,
+                key_prefix=key_prefix,
+                lang=lang,
+                embed_html=False,
+            )
+        else:
+            _render_gee_composite_result_view(
+                res_show,
+                center_lat=center_lat,
+                center_lon=center_lon,
+                aoi_polygon_4326=aoi_polygon_4326,
+                key_prefix=key_prefix,
+                lang=lang,
+                embed_html=False,
+            )
 
 
 def _render_ws1_gee_index_panel(
@@ -5633,13 +5708,25 @@ def _render_ws1_gee_index_panel(
             else "Optical spectral indices require an optical sensor (Sentinel-2 or Landsat). Use the Scene tab for SAR."
         )
         return
-    gee_idx_opts = [c for c in ("NDVI", "EVI", "SAVI", "NDMI", "NDRE", "NDWI", "MNDWI", "NDSI", "NDBI", "BSI", "NBR") if c in GEE_SUPPORTED_INDICES]
-    chosen_idx = _touch_selector(
+    gee_idx_opts = list(
+        dict.fromkeys(
+            c
+            for c in ("NDVI", "EVI", "SAVI", "NDMI", "NDRE", "NDWI", "MNDWI", "NDSI", "NDBI", "BSI", "NBR", "BAI")
+            if c in GEE_SUPPORTED_INDICES and (c != "NDRE" or sensor == SENSOR_S2)
+        )
+    )
+    gee_idx_wkey = f"ws1_gee_idx_select_{sensor}"
+    _pend_gee_idx = st.session_state.pop("tab2_index_select_pending", None)
+    if _pend_gee_idx in gee_idx_opts:
+        st.session_state[gee_idx_wkey] = _pend_gee_idx
+    elif gee_idx_wkey in st.session_state and st.session_state[gee_idx_wkey] not in gee_idx_opts:
+        del st.session_state[gee_idx_wkey]
+    chosen_idx = st.selectbox(
         t("index_select_label"),
         options=gee_idx_opts,
-        default="NDVI",
-        key="ws1_gee_idx_select",
-        use_pills=True,
+        index=0,
+        format_func=lambda k, _l=lang: _fmt_index_selectbox_opt(k, _l),
+        key=gee_idx_wkey,
     )
     _render_index_info_card(chosen_idx, lang=lang, active_sensor=sensor)
     if st.button(
@@ -15282,9 +15369,9 @@ def main() -> None:
 
                 # --- Način 2B: Optični spektralni indeksi, NDSI sneg, LST °C + Spektralni podpis & Raba tal ---
                 else:
-                    t2_opt_indices = _get_optical_index_keys(active_sensor)
+                    t2_opt_indices = list(dict.fromkeys(_get_optical_index_keys(active_sensor)))
                     with st.container(border=True):
-                        col_s2, col_cat2 = st.columns([1.25, 1.0], gap="small")
+                        col_s2, col_idx2 = st.columns([1.2, 1.15], gap="small", vertical_alignment="bottom")
                         with col_s2:
                             t2_scene_idx = _scene_touch_picker(
                                 t("scene_select_label"),
@@ -15295,37 +15382,23 @@ def main() -> None:
                                 key=f"tab2_scene_select_{active_sensor}",
                                 lang=lang,
                             )
-                        with col_cat2:
-                            cat_keys_t2 = [c["key"] for c in INDEX_CATEGORIES]
-                            cat_lbl_map = {
-                                c["key"]: (c["label_en"] if lang == "en" else c["label_sl"])
-                                for c in INDEX_CATEGORIES
-                            }
-                            t2_cat_key = _touch_selector(
-                                t("idx_category_label", lang=lang),
-                                options=cat_keys_t2,
-                                default=cat_keys_t2[0],
-                                format_func=lambda k: cat_lbl_map.get(k, k),
-                                key=f"tab2_idx_cat_{active_sensor}",
-                                use_pills=True,
+                        with col_idx2:
+                            t2_idx_wkey = f"tab2_index_select_{active_sensor}"
+                            _pend_t2_idx = st.session_state.pop("tab2_index_select_pending", None)
+                            if _pend_t2_idx in t2_opt_indices:
+                                st.session_state[t2_idx_wkey] = _pend_t2_idx
+                            elif (
+                                t2_idx_wkey in st.session_state
+                                and st.session_state[t2_idx_wkey] not in t2_opt_indices
+                            ):
+                                del st.session_state[t2_idx_wkey]
+                            t2_index_key = st.selectbox(
+                                t("index_select_label"),
+                                options=t2_opt_indices,
+                                index=0,
+                                format_func=lambda k, _l=lang: _fmt_index_selectbox_opt(k, _l),
+                                key=t2_idx_wkey,
                             )
-
-                        cat_indices = [
-                            code
-                            for code in t2_opt_indices
-                            if SPECTRAL_INDICES_META.get(code, {}).get("category") == t2_cat_key
-                        ]
-                        if not cat_indices:
-                            cat_indices = list(t2_opt_indices)
-
-                        t2_index_key = _touch_selector(
-                            t("index_select_label"),
-                            options=cat_indices,
-                            default=cat_indices[0],
-                            format_func=lambda k, _l=lang: _fmt_index_pill(k, _l),
-                            key=f"tab2_index_select_{active_sensor}_{t2_cat_key}",
-                            use_pills=True,
-                        )
 
                         _render_index_info_card(t2_index_key, lang=lang, active_sensor=active_sensor)
                         _render_all_indices_guide_expander(lang=lang)
@@ -15836,23 +15909,23 @@ def main() -> None:
                     ):
                         _run_ws1_scene_search()
                 else:
-                    comp_mode_options = ["RGB_NIR", *INDEX_KEYS]
-
-                    def _fmt_comp_mode(code: str, _lang: str = lang) -> str:
-                        if code == "RGB_NIR":
-                            return t("comp_mode_rgb_nir_pill", lang=_lang)
-                        return code
+                    comp_mode_options = _get_ws1_composite_layer_options(active_sensor)
+                    comp_mode_wkey = f"tab2_comp_mode_{active_sensor}"
+                    if (
+                        comp_mode_wkey in st.session_state
+                        and st.session_state[comp_mode_wkey] not in comp_mode_options
+                    ):
+                        del st.session_state[comp_mode_wkey]
 
                     with st.container(border=True):
                         col_cm, col_cn, col_cbtn = st.columns([1.65, 1.0, 0.95], vertical_alignment="bottom")
                         with col_cm:
-                            comp_mode = _touch_selector(
+                            comp_mode = st.selectbox(
                                 t("comp_mode_label"),
                                 options=comp_mode_options,
-                                default=comp_mode_options[0],
-                                format_func=_fmt_comp_mode,
-                                key=f"tab2_comp_mode_{active_sensor}",
-                                use_pills=True,
+                                index=0,
+                                format_func=lambda k, _l=lang: _fmt_index_selectbox_opt(k, _l),
+                                key=comp_mode_wkey,
                             )
                         with col_cn:
                             avail_comp = len(items)
@@ -15878,6 +15951,8 @@ def main() -> None:
                                 width="stretch",
                                 key="tab2_comp_btn",
                             )
+                        if comp_mode in SPECTRAL_INDICES_META:
+                            _render_index_info_card(comp_mode, lang=lang, active_sensor=active_sensor)
 
                     if comp_clicked and active_bbox is not None:
                         comp_prog = st.progress(0.0)
@@ -15928,6 +16003,8 @@ def main() -> None:
                                 st.session_state["tab2_comp_meta"] = comp_meta
                                 st.session_state["tab2_comp_tif_bytes"] = comp_tif
                                 st.session_state["tab2_comp_tif_filename"] = comp_fname
+                                if comp_mode in ("RGB", "NIR"):
+                                    st.session_state["tab2_comp_rgb_nir_toggle"] = comp_mode
                                 gc.collect()
                         except Exception as exc:
                             comp_prog.empty()
