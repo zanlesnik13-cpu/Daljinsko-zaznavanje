@@ -790,8 +790,8 @@ def build_satellite_slippy_map(
         force_separate_button=True,
     ).add_to(fmap)
 
-    # QGIS-style always-visible layer control
-    folium.LayerControl(collapsed=False).add_to(fmap)
+    # QGIS-style compact top-right layer control (collapsed by default)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     return fmap
 
 

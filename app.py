@@ -3566,7 +3566,7 @@ def _geocode_photon(query: str) -> tuple[float, float, str] | None:
     props = chosen.get("properties") or {}
     name_parts = [
         str(props.get(k, "")).strip()
-        for k in ("name", "city", "county", "country")
+        for k in ("name", "city", "state", "county", "country")
         if str(props.get(k, "")).strip()
     ]
     dedup_parts: list[str] = []
@@ -3698,10 +3698,18 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
         "User-Agent": NOMINATIM_USER_AGENT,
         "Accept-Language": "sl,en;q=0.9",
     }
-    candidates: list[tuple[tuple[int, int, int, int], str, float, float]] = []
+    candidates: list[tuple[tuple[int, int, int, int, int], str, float, float]] = []
     seen_labels: set[str] = set()
 
-    def _add_candidate(label: str, lat: float, lon: float, osm_val: str, cc: str, raw_idx: int) -> None:
+    def _add_candidate(
+        label: str,
+        lat: float,
+        lon: float,
+        osm_val: str,
+        cc: str,
+        raw_idx: int,
+        ptype: str = "",
+    ) -> None:
         clean_lbl = str(label or "").strip()
         if not clean_lbl or _has_non_latin_script(clean_lbl):
             return
@@ -3711,19 +3719,32 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
         seen_labels.add(lbl_key)
 
         ov = str(osm_val or "").strip().lower()
-        if ov in ("city", "capital", "town"):
+        pt = str(ptype or "").strip().lower()
+        if ov in ("capital", "city") or (
+            pt == "city" and ov not in ("town", "village", "hamlet", "suburb", "quarter", "county", "municipality")
+        ):
             type_rank = 0
-        elif ov in ("municipality", "borough", "province", "state", "administrative"):
+        elif ov in ("town", "state", "country"):
             type_rank = 1
-        elif ov in ("village", "suburb", "quarter", "county"):
+        elif ov in ("municipality", "borough", "province", "administrative", "district"):
             type_rank = 2
-        else:
+        elif ov in ("village", "suburb", "quarter", "county", "hamlet"):
             type_rank = 3
+        else:
+            type_rank = 4
 
         first_part_norm = _normalize_place_text(clean_lbl.split(",")[0])
-        prefix_rank = 0 if (q_norm and first_part_norm.startswith(q_norm)) else 1
+        if q_norm and first_part_norm == q_norm:
+            exact_rank = 0
+        elif q_norm and first_part_norm.startswith(q_norm):
+            exact_rank = 1
+        else:
+            exact_rank = 2
+        major_exact_rank = 0 if (exact_rank == 0 and type_rank <= 1) else 1
         si_rank = 0 if str(cc or "").upper() == "SI" else 1
-        candidates.append(((type_rank, prefix_rank, si_rank, raw_idx), clean_lbl, float(lat), float(lon)))
+        candidates.append(
+            ((major_exact_rank, type_rank, exact_rank, si_rank, raw_idx), clean_lbl, float(lat), float(lon))
+        )
 
     # 1. Primary fast type-ahead: Photon (Komoot) global API
     try:
@@ -3745,7 +3766,7 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
                 props = feat.get("properties") or {}
                 raw_parts = [
                     str(props.get(k, "")).strip()
-                    for k in ("name", "city", "county", "state", "country")
+                    for k in ("name", "city", "state", "county", "country")
                     if str(props.get(k, "")).strip()
                 ]
                 dedup_parts: list[str] = []
@@ -3759,7 +3780,7 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
                         dedup_parts.append(part)
                 if not dedup_parts:
                     continue
-                # Keep Google-Maps-style compact label (up to 3 distinct levels: Place, Region/City, Country)
+                # Keep Google-Maps-style compact label (up to 3 distinct levels: Place, State/Region, Country)
                 if len(dedup_parts) > 3:
                     label_parts = [dedup_parts[0], dedup_parts[1], dedup_parts[-1]]
                 else:
@@ -3769,9 +3790,10 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
                     label=label,
                     lat=lat_f,
                     lon=lon_f,
-                    osm_val=str(props.get("osm_value") or props.get("type") or ""),
+                    osm_val=str(props.get("osm_value") or ""),
                     cc=str(props.get("countrycode") or ""),
                     raw_idx=idx_f,
+                    ptype=str(props.get("type") or ""),
                 )
     except Exception:
         pass
@@ -3809,6 +3831,7 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
                         osm_val=str(hit.get("addresstype") or hit.get("type") or ""),
                         cc="",
                         raw_idx=idx_n,
+                        ptype=str(hit.get("type") or ""),
                     )
         except Exception:
             pass
@@ -3825,6 +3848,7 @@ def _fetch_places_autocomplete_cached(q_clean: str) -> list[tuple[str, dict[str,
                     osm_val="town",
                     cc="SI",
                     raw_idx=idx_l,
+                    ptype="city",
                 )
 
     candidates.sort(key=lambda item: item[0])
@@ -3851,6 +3875,21 @@ def _search_places_autocomplete(searchterm: str) -> list[tuple[str, dict[str, An
         ]
 
     return _fetch_places_autocomplete_cached(clean_q)
+
+
+def _resolve_raw_place_text(raw_text: str, lang: str = "sl") -> dict[str, Any] | None:
+    """Resolve raw un-clicked submit text to the top ranked suggestion (never a lesser county)."""
+    clean_q = str(raw_text or "").strip()
+    if not clean_q:
+        return None
+    hits = _search_places_autocomplete(clean_q)
+    if hits:
+        return dict(hits[0][1])
+    geo = geocode_place(clean_q, lang=lang)
+    if geo is not None:
+        lat_g, lon_g, name_g = geo
+        return {"lat": round(float(lat_g), 6), "lon": round(float(lon_g), 6), "name": str(name_g)}
+    return None
 
 
 def _radius_to_zoom(radius_m: float) -> int:
@@ -4178,7 +4217,7 @@ def _build_aoi_folium_map(
         secondary_area_unit="sqkilometers",
     ).add_to(fmap)
 
-    folium.LayerControl(position="topright").add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     return fmap
 
 
@@ -4240,7 +4279,7 @@ def _build_draw_folium_map(
         edit_options={"edit": True, "remove": True},
     ).add_to(fmap)
 
-    folium.LayerControl(position="topright").add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
 
     MeasureControl(
         position="topright",
@@ -4277,7 +4316,7 @@ def _build_aoi_base_map(
         primary_area_unit="hectares",
         secondary_area_unit="sqkilometers",
     ).add_to(fmap)
-    folium.LayerControl(position="topright").add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     return fmap
 
 
@@ -4386,7 +4425,7 @@ def _build_draw_base_map(
         },
         edit_options={"edit": True, "remove": True},
     ).add_to(fmap)
-    folium.LayerControl(position="topright").add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     MeasureControl(
         position="topright",
         primary_length_unit="meters",
@@ -4430,7 +4469,7 @@ def _build_gnss_station_base_map(lang: str = "sl") -> folium.Map:
     )
     Fullscreen(position="topleft").add_to(fmap)
     _add_standard_basemaps(fmap, active_key="satellite", lang=lang)
-    folium.LayerControl(position="topright").add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     return fmap
 
 
@@ -5775,7 +5814,7 @@ def _build_gee_tile_folium_map(
         title_cancel="Izhod iz celozaslonskega načina" if lang == "sl" else "Exit Fullscreen",
         force_separate_button=True,
     ).add_to(fmap)
-    folium.LayerControl(position="topright", collapsed=False).add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     return fmap
 
 
@@ -6313,29 +6352,39 @@ def _render_interactive_aoi_section(
 
         if loc_mode == "place":
             if st_searchbox is not None:
-                _sb_last_key = f"_{kp}_last_searchbox_sig"
+                _active_loc_cur = str(
+                    st.session_state.get("active_location_label")
+                    or f"{center_lat:.4f}°, {center_lon:.4f}°"
+                ).strip()
+                _sb_placeholder = (
+                    f"Išči nov kraj ali koordinate (trenutno: {_active_loc_cur})..."
+                    if lang == "sl"
+                    else f"Search new place or coordinates (current: {_active_loc_cur})..."
+                )
+                _sb_key = f"{kp}_place_searchbox"
+                _sb_last_key = f"_last_sb_{_sb_key}"
                 sel_place = st_searchbox(
                     _search_places_autocomplete,
-                    placeholder=t("place_search_autocomplete_placeholder", lang=lang),
-                    clear_on_submit=False,
+                    placeholder=_sb_placeholder,
+                    default=None,
+                    clear_on_submit=True,
+                    rerun_on_update=True,
+                    edit_after_submit="disabled",
                     debounce=250,
-                    edit_after_submit="option",
-                    key=f"{kp}_place_searchbox",
+                    key=_sb_key,
                 )
+                if isinstance(sel_place, str) and sel_place.strip():
+                    sel_place = _resolve_raw_place_text(sel_place.strip(), lang=lang)
                 if isinstance(sel_place, dict) and "lat" in sel_place and "lon" in sel_place:
-                    _sb_sig = (
-                        round(float(sel_place["lat"]), 6),
-                        round(float(sel_place["lon"]), 6),
-                        str(sel_place.get("name", "")),
-                    )
+                    _sb_lat = round(float(sel_place["lat"]), 6)
+                    _sb_lon = round(float(sel_place["lon"]), 6)
+                    _sb_name = str(sel_place.get("name", "")).strip() or f"{_sb_lat:.4f}°, {_sb_lon:.4f}°"
+                    _sb_sig = (_sb_lat, _sb_lon, _sb_name)
+                    if isinstance(st.session_state.get(_sb_key), dict):
+                        st.session_state[_sb_key]["result"] = None
                     if _sb_sig != st.session_state.get(_sb_last_key):
                         st.session_state[_sb_last_key] = _sb_sig
-                        _jump_to_location(
-                            float(sel_place["lat"]),
-                            float(sel_place["lon"]),
-                            str(sel_place.get("name", "")),
-                            zoom=12,
-                        )
+                        _jump_to_location(_sb_lat, _sb_lon, _sb_name, zoom=12)
                 elif sel_place is None:
                     st.session_state[_sb_last_key] = None
             else:
@@ -10394,7 +10443,7 @@ def _build_gnss_open_sky_folium_map(
         t_lbl = t_labels_map[e_i] if e_i < len(t_labels_map) else f"{(e_i * 15) // 60:02d}:{(e_i * 15) % 60:02d}"
         anim_frames.append({"t": t_lbl, "v": vis_cnt, "s": s_rows})
 
-    folium.LayerControl(position="topright").add_to(m_sky)
+    folium.LayerControl(position="topright", collapsed=True).add_to(m_sky)
 
     if anim_frames:
         map_js_var = m_sky.get_name()
@@ -19528,15 +19577,29 @@ def main() -> None:
                         if lang == "sl"
                         else "Place or peak (e.g. Kranjska Gora, Ravne na Koroškem, Triglav, Ljubljana)"
                     )
-                    _gnss_sb_last_key = "_ws5_gnss_last_searchbox_sig"
+                    _gnss_loc_cur = str(
+                        st.session_state.get("gnss_location_name")
+                        or f"{g_lat_cur:.4f}°, {g_lon_cur:.4f}°"
+                    ).strip()
+                    _gnss_sb_placeholder = (
+                        f"Išči nov kraj ali koordinate (trenutno: {_gnss_loc_cur})..."
+                        if lang == "sl"
+                        else f"Search new place or coordinates (current: {_gnss_loc_cur})..."
+                    )
+                    _gnss_sb_key = "ws5_gnss_place_searchbox"
+                    _gnss_sb_last_key = f"_last_sb_{_gnss_sb_key}"
                     sel_gnss_place = st_searchbox(
                         _search_places_autocomplete,
-                        placeholder=t("place_search_autocomplete_placeholder", lang=lang),
-                        clear_on_submit=False,
+                        placeholder=_gnss_sb_placeholder,
+                        default=None,
+                        clear_on_submit=True,
+                        rerun_on_update=True,
+                        edit_after_submit="disabled",
                         debounce=250,
-                        edit_after_submit="option",
-                        key="ws5_gnss_place_searchbox",
+                        key=_gnss_sb_key,
                     )
+                    if isinstance(sel_gnss_place, str) and sel_gnss_place.strip():
+                        sel_gnss_place = _resolve_raw_place_text(sel_gnss_place.strip(), lang=lang)
                     if (
                         isinstance(sel_gnss_place, dict)
                         and "lat" in sel_gnss_place
@@ -19549,6 +19612,8 @@ def main() -> None:
                             or f"{new_lat:.4f}, {new_lon:.4f}"
                         )
                         _gnss_sb_sig = (new_lat, new_lon, place_short)
+                        if isinstance(st.session_state.get(_gnss_sb_key), dict):
+                            st.session_state[_gnss_sb_key]["result"] = None
                         if _gnss_sb_sig != st.session_state.get(_gnss_sb_last_key):
                             st.session_state[_gnss_sb_last_key] = _gnss_sb_sig
                             st.session_state["gnss_sta_lat"] = new_lat
