@@ -127,11 +127,14 @@ from ai_pomocnik import (
     AI_EXAMPLE_PROMPTS,
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODEL_OPTIONS,
+    _is_gnss_planning_query,
     analyze_field_photo_for_gnss,
     apply_incremental_layout_overrides,
     build_analysis_context_dict,
     build_replay_spec,
     execute_ai_plan,
+    extract_explicit_prompt_coords,
+    extract_photo_exif,
     generate_conversational_reply,
     get_active_gemini_api_key,
     get_gemini_api_keys,
@@ -141,6 +144,7 @@ from ai_pomocnik import (
     replay_visual_analysis_no_llm,
     resolve_gemini_model_id,
     route_user_message,
+    run_photo_ground_truthing,
     suggest_cartographic_style_with_gemini,
     verify_gemini_api_connection,
 )
@@ -12224,6 +12228,173 @@ def format_ts_delta_kpi(
     return avg_lbl, avg_val, None
 
 
+def _build_ground_truthing_folium_map(
+    gt_res: dict[str, Any],
+    *,
+    basemap_mode: str = "satellite",
+    lang: str = "sl",
+) -> folium.Map:
+    """Compact Folium Ground-Truthing map with collapsed 3-basemap LayerControl, S2 RGB, WorldCover, and FOV cone."""
+    from folium.plugins import Fullscreen, MousePosition
+
+    lat_v = float(gt_res.get("lat", 46.0569))
+    lon_v = float(gt_res.get("lon", 14.5058))
+    fmap = _create_base_folium_map(
+        center_lat=lat_v,
+        center_lon=lon_v,
+        zoom_start=16,
+        basemap_key=basemap_mode,
+    )
+    Fullscreen(
+        position="topleft",
+        title="Celozaslonski način" if lang == "sl" else "Fullscreen",
+        title_cancel="Izhod iz celozaslonskega načina" if lang == "sl" else "Exit Fullscreen",
+        force_separate_button=True,
+    ).add_to(fmap)
+    MousePosition(
+        position="bottomleft",
+        separator=" | ",
+        lng_first=False,
+        num_digits=5,
+        prefix="WGS84:",
+    ).add_to(fmap)
+
+    gt_m = gt_res.get("satellite_metrics") or {}
+    s2_dt = str(gt_m.get("s2_date") or "").strip()
+    s2_uri = gt_res.get("s2_rgb_overlay_uri")
+    s2_bnds = gt_res.get("s2_rgb_bounds")
+    if s2_uri and s2_bnds:
+        s2_lbl = (
+            f"🛰️ Sentinel-2 RGB ({s2_dt})" if s2_dt else "🛰️ Sentinel-2 RGB (10 m)"
+        )
+        folium.raster_layers.ImageOverlay(
+            image=s2_uri,
+            bounds=s2_bnds,
+            name=s2_lbl,
+            opacity=0.88,
+            interactive=False,
+            show=True,
+            zindex=12,
+        ).add_to(fmap)
+
+    wc_uri = gt_res.get("wc_overlay_uri")
+    wc_bnds = gt_res.get("wc_bounds")
+    if wc_uri and wc_bnds:
+        wc_layer_lbl = (
+            "🌍 ESA WorldCover 10 m (raba tal)"
+            if lang == "sl"
+            else "🌍 ESA WorldCover 10 m (land cover)"
+        )
+        folium.raster_layers.ImageOverlay(
+            image=wc_uri,
+            bounds=wc_bnds,
+            name=wc_layer_lbl,
+            opacity=0.68,
+            interactive=False,
+            show=False,
+            zindex=16,
+        ).add_to(fmap)
+
+    gt_ex = gt_res.get("exif") or {}
+    heading_deg = gt_res.get("heading_deg")
+    if heading_deg is None:
+        heading_deg = gt_ex.get("heading_deg")
+    if heading_deg is not None:
+        try:
+            az_f = float(heading_deg) % 360.0
+            metric_crs_gt = str(gt_res.get("crs") or (CRS_D96TM if is_in_slovenia(lat_v, lon_v) else get_auto_utm_epsg(lat_v, lon_v)))
+            px, py = transform_coords(lon_v, lat_v, 4326, metric_crs_gt)
+
+            def _offset_wgs(dist_m: float, brg_deg: float) -> list[float]:
+                rad = math.radians(brg_deg)
+                nx = float(px) + dist_m * math.sin(rad)
+                ny = float(py) + dist_m * math.cos(rad)
+                o_lon, o_lat = transform_coords(nx, ny, metric_crs_gt, 4326)
+                return [float(o_lat), float(o_lon)]
+
+            cone_pts: list[list[float]] = [[lat_v, lon_v]]
+            for step_a in range(-28, 29, 7):
+                cone_pts.append(_offset_wgs(175.0, az_f + float(step_a)))
+            cone_pts.append([lat_v, lon_v])
+
+            tip_pt = _offset_wgs(210.0, az_f)
+            tip_x, tip_y = transform_coords(tip_pt[1], tip_pt[0], 4326, metric_crs_gt)
+
+            def _wing_wgs(back_brg_deg: float) -> list[float]:
+                rad = math.radians(back_brg_deg)
+                wx = float(tip_x) + 32.0 * math.sin(rad)
+                wy = float(tip_y) + 32.0 * math.cos(rad)
+                w_lon, w_lat = transform_coords(wx, wy, metric_crs_gt, 4326)
+                return [float(w_lat), float(w_lon)]
+
+            wing_l = _wing_wgs(az_f + 150.0)
+            wing_r = _wing_wgs(az_f - 150.0)
+
+            fov_fg = folium.FeatureGroup(
+                name=t("ai_gt_map_fov_layer", lang=lang, az=az_f),
+                show=True,
+            )
+            folium.Polygon(
+                locations=cone_pts,
+                color="#0284C7",
+                weight=1.5,
+                fill=True,
+                fill_color="#38BDF8",
+                fill_opacity=0.28,
+                interactive=False,
+            ).add_to(fov_fg)
+            folium.PolyLine(
+                locations=[[lat_v, lon_v], tip_pt],
+                color="#0284C7",
+                weight=3,
+                interactive=False,
+            ).add_to(fov_fg)
+            folium.PolyLine(
+                locations=[wing_l, tip_pt, wing_r],
+                color="#0284C7",
+                weight=3,
+                interactive=False,
+            ).add_to(fov_fg)
+            fov_fg.add_to(fmap)
+        except Exception:
+            pass
+
+    d96_e = gt_ex.get("d96_e")
+    d96_n = gt_ex.get("d96_n")
+    if d96_e is None or d96_n is None:
+        try:
+            te, tn = transform_coords(lon_v, lat_v, 4326, 3794)
+            d96_e, d96_n = round(float(te), 1), round(float(tn), 1)
+        except Exception:
+            d96_e, d96_n = None, None
+    d96_line = f"<br/>D96/TM: E {d96_e:,.1f} m, N {d96_n:,.1f} m" if (d96_e is not None and d96_n is not None) else ""
+    ndvi_v = gt_m.get("ndvi_pt")
+    ndvi_line = f"{float(ndvi_v):+.3f}" if ndvi_v is not None else "—"
+    dem_h_v = gt_m.get("dem_elevation_m")
+    dem_sl_v = gt_m.get("dem_slope_deg")
+    dem_line = f"{float(dem_h_v):.0f} m ({float(dem_sl_v):.1f}°)" if (dem_h_v is not None and dem_sl_v is not None) else "—"
+    az_line = f"<br/>Azimut: {float(heading_deg):.0f}°" if heading_deg is not None else ""
+    popup_html = (
+        f"<div style='font-size:12.5px;line-height:1.45;min-width:210px;'>"
+        f"<b>{html.escape(t('ai_gt_map_photo_marker', lang=lang))}</b><br/>"
+        f"WGS84: {lat_v:.5f}°, {lon_v:.5f}°{d96_line}{az_line}<br/>"
+        f"WorldCover: <b>{html.escape(str(gt_m.get('worldcover_label') or '—'))}</b><br/>"
+        f"NDVI: <b>{html.escape(ndvi_line)}</b> · DEM: {html.escape(dem_line)}"
+        f"</div>"
+    )
+    marker_fg = folium.FeatureGroup(name=t("ai_gt_map_photo_marker", lang=lang), show=True)
+    folium.Marker(
+        location=[lat_v, lon_v],
+        popup=folium.Popup(popup_html, max_width=290),
+        tooltip=t("ai_gt_map_photo_marker", lang=lang),
+        icon=folium.Icon(color="cadetblue", icon="camera", prefix="fa"),
+    ).add_to(marker_fg)
+    marker_fg.add_to(fmap)
+
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
+    return fmap
+
+
 @st.fragment
 def _render_ai_chat_analysis_fragment(
     *,
@@ -12330,7 +12501,9 @@ def _render_ai_chat_analysis_fragment(
     _actual_d1 = str(ai_res_show.get("actual_start_date") or "").strip()
     _actual_d2 = str(ai_res_show.get("actual_end_date") or "").strip()
     _actual_res_m = int(ai_res_show.get("actual_resolution_m") or pl.get("resolution_m", 10))
-    if _actual_d1 and _actual_d2 and not (pl["task_type"].startswith("disaster_") or pl["task_type"] in ("gnss_plan", "terrain_dem")):
+    if ai_kind_show == "ground_truthing":
+        period_txt = str((ai_res_show.get("satellite_metrics") or {}).get("s2_date") or pl.get("event_date") or "Sentinel-2 L2A")
+    elif _actual_d1 and _actual_d2 and not (pl["task_type"].startswith("disaster_") or pl["task_type"] in ("gnss_plan", "terrain_dem")):
         period_txt = f"{_actual_d1} → {_actual_d2}"
     else:
         period_txt = (
@@ -12346,7 +12519,16 @@ def _render_ai_chat_analysis_fragment(
         "synergy_optical_dem": t("ai_fusion_badge_opt_dem", lang=lang),
     }
     fusion_badge_txt = fusion_badge_map.get(f_mode_show, "")
-    if ai_kind_show == "gnss_plan":
+    if ai_kind_show == "ground_truthing":
+        ai_sensor_short = "Sentinel-2 + ESA WorldCover + DEM"
+        _gt_src = str(ai_res_show.get("coord_source") or "exif")
+        if _gt_src == "exif":
+            fusion_badge_txt = "📸 EXIF GPS"
+        elif _gt_src == "prompt":
+            fusion_badge_txt = "📍 Koordinate iz poziva" if lang == "sl" else "📍 Prompt coordinates"
+        else:
+            fusion_badge_txt = "🗺️ Aktivna točka z zemljevida" if lang == "sl" else "🗺️ Active map point"
+    elif ai_kind_show == "gnss_plan":
         _g_res_card = ai_res_show.get("gnss_result") or {}
         _g_consts_pill = list(_g_res_card.get("constellations") or GNSS_CONSTELLATIONS)
         ai_sensor_short = " + ".join(_g_consts_pill) if _g_consts_pill else "GPS + GLONASS + Galileo + BeiDou"
@@ -12392,7 +12574,7 @@ def _render_ai_chat_analysis_fragment(
     # 1. Compact Geodetic Plan Pills (cartographic teal & slate, zero purple)
     _place_chip_txt = (
         f'{ai_res_show.get("resolved_place", pl["place_name"])}'
-        if ai_kind_show == "gnss_plan"
+        if ai_kind_show in ("gnss_plan", "ground_truthing")
         else f'{ai_res_show.get("resolved_place", pl["place_name"])} ({pl["radius_m"]} m)'
     )
     _eng_chip_html = (
@@ -13122,6 +13304,76 @@ def _render_ai_chat_analysis_fragment(
                     width="stretch",
                     key=f"ai_chat_dl_csv_{result_id}",
                 )
+
+    elif ai_kind_show == "ground_truthing":
+        _gt_note = str(ai_res_show.get("no_exif_note") or "").strip()
+        if _gt_note:
+            st.info(_gt_note)
+        gt_m = ai_res_show.get("satellite_metrics") or {}
+        gt_ex = ai_res_show.get("exif") or {}
+
+        _wc_kpi = str(gt_m.get("worldcover_label") or "—")
+        _ndvi_p = gt_m.get("ndvi_pt")
+        _ndvi_3 = gt_m.get("ndvi_3x3")
+        if _ndvi_p is not None and _ndvi_3 is not None:
+            _ndvi_kpi = f"{float(_ndvi_p):+.3f} / {float(_ndvi_3):+.3f}"
+        elif _ndvi_p is not None:
+            _ndvi_kpi = f"{float(_ndvi_p):+.3f}"
+        elif _ndvi_3 is not None:
+            _ndvi_kpi = f"— / {float(_ndvi_3):+.3f}"
+        else:
+            _ndvi_kpi = "—"
+
+        _dem_h = gt_m.get("dem_elevation_m")
+        _dem_sl = gt_m.get("dem_slope_deg")
+        if _dem_h is not None and _dem_sl is not None:
+            _dem_kpi = f"{float(_dem_h):.0f} m · {float(_dem_sl):.1f}°"
+        elif _dem_h is not None:
+            _dem_kpi = f"{float(_dem_h):.0f} m"
+        else:
+            _dem_kpi = "—"
+
+        _hd_val = ai_res_show.get("heading_deg")
+        if _hd_val is None:
+            _hd_val = gt_ex.get("heading_deg")
+        _cap_val = str(gt_ex.get("captured_at") or "").strip()
+        if _hd_val is not None and _cap_val:
+            _exif_kpi = f"Az {float(_hd_val):.0f}° · {_cap_val[:10]}"
+        elif _hd_val is not None:
+            _exif_kpi = f"Az {float(_hd_val):.0f}°"
+        elif _cap_val:
+            _exif_kpi = _cap_val
+        else:
+            _exif_kpi = "—"
+
+        _g_card_st = (
+            "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:8px 10px;"
+            "display:flex;flex-direction:column;gap:2px;min-width:0;"
+        )
+        _g_lbl_st = "font-size:10.5px;font-weight:600;color:#64748B;text-transform:uppercase;letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
+        _g_val_st = "font-size:13.5px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;line-height:1.25;"
+        st.markdown(
+            f'<style>@media (max-width:640px){{.dz-gt-kpi-4{{grid-template-columns:repeat(2,minmax(0,1fr))!important;}}}}</style>'
+            f'<div class="dz-kpi-grid dz-gt-kpi-4" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0 10px 0;">'
+            f'<div class="dz-kpi-card" style="{_g_card_st}"><div class="dz-kpi-lbl" style="{_g_lbl_st}">{html.escape(t("ai_gt_kpi_worldcover", lang=lang))}</div>'
+            f'<div class="dz-kpi-val" style="{_g_val_st}">{html.escape(_wc_kpi)}</div></div>'
+            f'<div class="dz-kpi-card" style="{_g_card_st}"><div class="dz-kpi-lbl" style="{_g_lbl_st}">{html.escape(t("ai_gt_kpi_ndvi", lang=lang))}</div>'
+            f'<div class="dz-kpi-val" style="{_g_val_st}">{html.escape(_ndvi_kpi)}</div></div>'
+            f'<div class="dz-kpi-card" style="{_g_card_st}"><div class="dz-kpi-lbl" style="{_g_lbl_st}">{html.escape(t("ai_gt_kpi_dem", lang=lang))}</div>'
+            f'<div class="dz-kpi-val" style="{_g_val_st}">{html.escape(_dem_kpi)}</div></div>'
+            f'<div class="dz-kpi-card" style="{_g_card_st}"><div class="dz-kpi-lbl" style="{_g_lbl_st}">{html.escape(t("ai_gt_kpi_exif", lang=lang))}</div>'
+            f'<div class="dz-kpi-val" style="{_g_val_st}">{html.escape(_exif_kpi)}</div></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        gt_map = _build_ground_truthing_folium_map(
+            ai_res_show,
+            basemap_mode=basemap_now,
+            lang=lang,
+        )
+        components.html(gt_map.get_root().render(), height=430, scrolling=False)
+        st.caption(t("ai_gt_map_hint", lang=lang))
 
     elif ai_kind_show == "gnss_ephemeris_download":
         er = ai_res_show.get("ephemeris_result") or {}
@@ -13948,7 +14200,7 @@ def _render_ai_chat_analysis_fragment(
             _draw_ts_plotly_and_table()
 
     # 3. Export & Cartography Handoff Bar (GNSS buttons are in the 3-column footer above; CSV is inside Tab 5 for time_series)
-    if ai_kind_show == "gnss_plan":
+    if ai_kind_show in ("gnss_plan", "ground_truthing"):
         pass
     elif ai_kind_show in ("time_series", "time_series_and_comparison"):
         _has_frames_ts = bool(ai_res_show.get("frames"))
@@ -18785,7 +19037,7 @@ def main() -> None:
                 chat_results_map = st.session_state.get("ai_chat_results") or {}
                 has_cloud_only_analysis = any(
                     m.get("role") == "assistant"
-                    and m.get("action") in ("run_analysis", "generate_map")
+                    and m.get("action") in ("run_analysis", "generate_map", "ground_truthing")
                     and (not m.get("result_id") or str(m.get("result_id")) not in chat_results_map)
                     for m in chat_messages
                 )
@@ -18876,6 +19128,9 @@ def main() -> None:
         _compass_codes = [c[0] for c in _compass_opts]
         _compass_labels = {c[0]: c[1] for c in _compass_opts}
 
+        gt_quick_clicked = False
+        preview_photo_bytes: bytes | None = None
+        preview_exif: dict[str, Any] | None = None
         with st.expander(t("ai_photo_expander"), expanded=False):
             up_photo = st.file_uploader(
                 t("ai_photo_upload_label"),
@@ -18891,7 +19146,55 @@ def main() -> None:
                 key=f"ws6_gnss_photo_compass_{photo_nonce}",
             )
             if up_photo is not None:
-                st.caption(f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass or 'unknown', '')})")
+                try:
+                    preview_photo_bytes = up_photo.getvalue()
+                except Exception:
+                    preview_photo_bytes = None
+                if preview_photo_bytes:
+                    preview_exif = extract_photo_exif(preview_photo_bytes)
+                    c_img, c_info = st.columns([0.85, 2.35], vertical_alignment="center")
+                    with c_img:
+                        st.image(preview_photo_bytes, width=160)
+                    with c_info:
+                        if isinstance(preview_exif, dict) and preview_exif.get("has_gps"):
+                            _ex_lat = float(preview_exif["lat"])
+                            _ex_lon = float(preview_exif["lon"])
+                            _ex_e = preview_exif.get("d96_e")
+                            _ex_n = preview_exif.get("d96_n")
+                            _badge_parts = [
+                                t(
+                                    "ai_gt_exif_detected",
+                                    lang=lang,
+                                    lat=_ex_lat,
+                                    lon=_ex_lon,
+                                    e=float(_ex_e),
+                                    n=float(_ex_n),
+                                )
+                                if (_ex_e is not None and _ex_n is not None)
+                                else t("ai_gt_exif_detected_no_d96", lang=lang, lat=_ex_lat, lon=_ex_lon)
+                            ]
+                            if preview_exif.get("heading_deg") is not None:
+                                _badge_parts.append(
+                                    t("ai_gt_exif_azimuth", lang=lang, az=float(preview_exif["heading_deg"]))
+                                )
+                            if preview_exif.get("captured_at"):
+                                _badge_parts.append(
+                                    t("ai_gt_exif_date", lang=lang, dt=str(preview_exif["captured_at"]))
+                                )
+                            st.success(" · ".join(_badge_parts))
+                        else:
+                            st.info(t("ai_gt_exif_missing_badge", lang=lang))
+                        st.caption(
+                            f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass or 'unknown', '')})"
+                        )
+                        gt_quick_clicked = st.button(
+                            t("ai_gt_btn_validate", lang=lang),
+                            type="primary",
+                            width="stretch",
+                            key=f"ws6_gt_validate_btn_{photo_nonce}",
+                        )
+                else:
+                    st.caption(f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass or 'unknown', '')})")
 
         typed_prompt = st.chat_input(
             t("ai_chat_input_placeholder"),
@@ -18914,27 +19217,40 @@ def main() -> None:
                         restored_ctx = p_obj["analysis_context"]
                         break
             st.session_state["ai_last_analysis_context"] = restored_ctx
+        elif gt_quick_clicked and preview_photo_bytes:
+            incoming_prompt = t("ai_gt_default_prompt", lang=lang)
+            prior_history = list(st.session_state.get("ai_chat_messages") or [])
         else:
             incoming_prompt = str(pending_starter or typed_prompt or "").strip()
             prior_history = list(st.session_state.get("ai_chat_messages") or [])
 
         if incoming_prompt:
-            attached_photo_bytes: bytes | None = None
+            attached_photo_bytes: bytes | None = preview_photo_bytes
             attached_photo_name: str = ""
             attached_compass: str = str(photo_compass or "unknown")
+            attached_photo_exif: dict[str, Any] | None = preview_exif
             if up_photo is not None:
                 try:
-                    attached_photo_bytes = up_photo.getvalue()
+                    if attached_photo_bytes is None:
+                        attached_photo_bytes = up_photo.getvalue()
                     attached_photo_name = str(up_photo.name or "photo.jpg")
                 except Exception:
                     attached_photo_bytes = None
+                if attached_photo_bytes and attached_photo_exif is None:
+                    attached_photo_exif = extract_photo_exif(attached_photo_bytes)
                 # Reset uploader cleanly on next rerun via key nonce (never mutating active widget key!)
                 st.session_state["_ws6_photo_nonce"] = photo_nonce + 1
 
             # Zapiši uporabnikovo sporočilo v zgodovino (BREZ surovih bajtov fotografije v JSON!)
             user_msg_entry: dict[str, Any] = {"role": "user", "content": incoming_prompt}
             if attached_photo_bytes:
-                user_msg_entry["photo_note"] = f"📷 {attached_photo_name} ({_compass_labels.get(attached_compass, attached_compass)})"
+                if isinstance(attached_photo_exif, dict) and attached_photo_exif.get("has_gps"):
+                    user_msg_entry["photo_note"] = (
+                        f"📷 {attached_photo_name} (EXIF {float(attached_photo_exif['lat']):.5f}°, "
+                        f"{float(attached_photo_exif['lon']):.5f}°)"
+                    )
+                else:
+                    user_msg_entry["photo_note"] = f"📷 {attached_photo_name} ({_compass_labels.get(attached_compass, attached_compass)})"
             st.session_state["ai_chat_messages"] = prior_history + [user_msg_entry]
             with st.chat_message("user"):
                 if attached_photo_bytes:
@@ -18957,26 +19273,101 @@ def main() -> None:
                     ai_status.caption(msg_txt)
 
                 try:
-                    _st1_lbl = (
-                        "1/3 Načrtovanje analize"
-                        if lang == "sl"
-                        else "1/3 Planning analysis"
+                    _low_in = incoming_prompt.lower()
+                    _is_gnss_req = _is_gnss_planning_query(incoming_prompt, has_photo=False)
+                    _is_ephem_or_map_req = any(
+                        k in _low_in
+                        for k in ("efemerid", "ephemeri", "sp3", "rinex", "naredi karto", "izdelaj karto", "create map", "generate map")
                     )
-                    _ai_live_status.update(label=_st1_lbl, state="running", expanded=True)
-                    _on_ai_prog(0.05, f"{_st1_lbl} · {t('ai_chat_thinking_route')}")
-                    route_res = route_user_message(
-                        incoming_prompt,
-                        chat_history=prior_history,
-                        last_context=last_ctx,
-                        last_map_layout=st.session_state.get("ai_last_map_layout"),
-                        api_key=active_key_now,
-                        model=effective_gemini_model,
-                        lang=lang,
-                        has_photo=bool(attached_photo_bytes),
+                    should_run_ground_truthing = bool(attached_photo_bytes) and (
+                        gt_quick_clicked or (not _is_gnss_req and not _is_ephem_or_map_req)
                     )
-                    action_now = str(route_res.get("action") or route_res.get("intent") or "chat_qa")
+                    if should_run_ground_truthing:
+                        action_now = "ground_truthing"
+                        route_res = {}
+                    else:
+                        _st1_lbl = (
+                            "1/3 Načrtovanje analize"
+                            if lang == "sl"
+                            else "1/3 Planning analysis"
+                        )
+                        _ai_live_status.update(label=_st1_lbl, state="running", expanded=True)
+                        _on_ai_prog(0.05, f"{_st1_lbl} · {t('ai_chat_thinking_route')}")
+                        route_res = route_user_message(
+                            incoming_prompt,
+                            chat_history=prior_history,
+                            last_context=last_ctx,
+                            last_map_layout=st.session_state.get("ai_last_map_layout"),
+                            api_key=active_key_now,
+                            model=effective_gemini_model,
+                            lang=lang,
+                            has_photo=bool(attached_photo_bytes),
+                        )
+                        action_now = str(route_res.get("action") or route_res.get("intent") or "chat_qa")
 
-                    if action_now == "generate_map":
+                    if action_now == "ground_truthing":
+                        _gt_lbl = (
+                            "🛰️ Validiram terensko fotografijo s satelitskimi podatki..."
+                            if lang == "sl"
+                            else "🛰️ Validating field photo with satellite telemetry..."
+                        )
+                        _ai_live_status.update(label=_gt_lbl, state="running", expanded=True)
+                        _on_ai_prog(0.05, _gt_lbl)
+                        _gt_fb_lat = float(st.session_state.get("map_lat", st.session_state.get("gnss_sta_lat", 46.0569)))
+                        _gt_fb_lon = float(st.session_state.get("map_lon", st.session_state.get("gnss_sta_lon", 14.5058)))
+                        _gt_fb_place = str(st.session_state.get("active_location_label") or st.session_state.get("gnss_location_name") or "")
+                        gt_out = run_photo_ground_truthing(
+                            attached_photo_bytes,
+                            exif=attached_photo_exif,
+                            fallback_lat=_gt_fb_lat,
+                            fallback_lon=_gt_fb_lon,
+                            fallback_place=_gt_fb_place,
+                            user_prompt=incoming_prompt,
+                            compass_override=attached_compass,
+                            api_key=active_key_now,
+                            model=effective_gemini_model,
+                            lang=lang,
+                            progress_cb=lambda f, m: _on_ai_prog(0.08 + 0.88 * float(f), m),
+                        )
+                        res_store = dict(st.session_state.get("ai_chat_results") or {})
+                        res_key = f"ai_gt_{len(st.session_state['ai_chat_messages'])}_{datetime.now().strftime('%H%M%S')}"
+                        res_store[res_key] = gt_out
+                        if len(res_store) > 6:
+                            oldest_k = next(iter(res_store))
+                            res_store.pop(oldest_k, None)
+                        st.session_state["ai_chat_results"] = res_store
+                        st.session_state["ai_last_analysis_context"] = gt_out.get("analysis_context")
+                        st.session_state["ai_last_map_layout"] = None
+                        st.session_state["tab6_ai_result"] = gt_out
+                        st.session_state["tab6_sent_to_carto"] = False
+                        replay_spec_payload = build_replay_spec(
+                            gt_out["plan"],
+                            gt_out,
+                            user_prompt=str(incoming_prompt),
+                        )
+                        fb_gt_str = str(gt_out.get("fallback_note_en" if lang == "en" else "fallback_note_sl") or "")
+                        _gt_m = gt_out.get("satellite_metrics") or {}
+                        st.session_state["ai_chat_messages"].append(
+                            {
+                                "role": "assistant",
+                                "content": str(gt_out.get("report_text") or ""),
+                                "action": "ground_truthing",
+                                "plan": None,
+                                "replay_spec": replay_spec_payload,
+                                "result_meta": {
+                                    "is_visual_analysis": True,
+                                    "resolved_place": str(gt_out.get("resolved_place") or ""),
+                                    "crs": str(gt_out.get("crs") or ""),
+                                    "coord_source": str(gt_out.get("coord_source") or "exif"),
+                                    "s2_date": _gt_m.get("s2_date"),
+                                },
+                                "result_id": res_key,
+                                "used_model": gt_out.get("used_model"),
+                                "api_tier": gt_out.get("api_tier") or "local",
+                                "fallback_note": fb_gt_str,
+                            }
+                        )
+                    elif action_now == "generate_map":
                         t_layer_req = str(route_res.get("target_layer") or "latest_ai")
                         target_src = _resolve_ai_target_carto_layer(t_layer_req, lang=lang)
                         fb_note_str = (
@@ -19134,6 +19525,17 @@ def main() -> None:
                                 if isinstance(_pend_g_ctx.get("gnss_result"), dict) and not attached_photo_bytes:
                                     parsed_plan["_precomputed_gnss_result"] = _pend_g_ctx["gnss_result"]
                         if is_gnss_exec and attached_photo_bytes:
+                            if (
+                                isinstance(attached_photo_exif, dict)
+                                and attached_photo_exif.get("has_gps")
+                                and not parsed_plan.get("coords_locked")
+                                and extract_explicit_prompt_coords(incoming_prompt) is None
+                            ):
+                                parsed_plan["lat"] = float(attached_photo_exif["lat"])
+                                parsed_plan["lon"] = float(attached_photo_exif["lon"])
+                                parsed_plan["coords_locked"] = True
+                            if attached_compass == "unknown" and isinstance(attached_photo_exif, dict) and attached_photo_exif.get("heading_deg") is not None:
+                                attached_compass = f"{float(attached_photo_exif['heading_deg']):.0f}°"
                             _on_ai_prog(
                                 0.07,
                                 "Analiziram ovire iz priložene terenske fotografije (Gemini Vision)..."

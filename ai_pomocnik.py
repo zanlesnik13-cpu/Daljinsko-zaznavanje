@@ -62,6 +62,7 @@ from geodezija_crs import (
     is_in_slovenia,
     is_low_ram_cloud,
     convert_from_wgs84_all,
+    transform_coords,
 )
 from gnss_ephemerides import (
     ANALYSIS_CENTERS as EPHEM_ANALYSIS_CENTERS,
@@ -76,7 +77,9 @@ from gnss_ephemerides import (
 )
 from gnss_plan import (
     CONSTELLATIONS as GNSS_CONSTELLATIONS,
+    _build_worldcover_overlay_png,
     build_gnss_field_report_txt,
+    fetch_esa_worldcover_grid,
     fetch_noaa_kp_index,
     recommend_gnss_survey_strategy,
     run_gnss_mission_plan,
@@ -6445,6 +6448,8 @@ def _is_gnss_planning_query(message: str, *, has_photo: bool = False) -> bool:
         is_pure_qa = bool(re.match(r"^(kaj je|what is|razlozi|explain|definiraj|define)\b", norm))
         if not is_pure_qa:
             return True
+    if any(c in norm for c in ("ground truth", "ground-truth", "groundtruthing", "validiraj", "validacij", "validate photo", "in-situ", "raba tal", "worldcover")):
+        return False
     if has_photo and any(k in norm for k in ("satelit", "gps", "ovire", "nebo", "izmer", "meritv", "survey", "horizon", "sky")):
         return True
     return False
@@ -6648,6 +6653,883 @@ def analyze_field_photo_for_gnss(
             "note_sl": "Gemini Vision analiza fotografije trenutno ni bila uspešna — uporabljen je popolni CelesTrak SGP4 + DEM + Sentinel-2 model.",
             "note_en": "Gemini Vision photo analysis was unavailable — using full CelesTrak SGP4 + DEM + Sentinel-2 model.",
         }
+
+
+ESA_WORLDCOVER_CLASSES_SL: dict[int, str] = {
+    10: "Gozd / Drevesna pokrovnost (10)",
+    20: "Grmičevje (20)",
+    30: "Travnik / Pašnik (30)",
+    40: "Njiva / Kmetijska površina (40)",
+    50: "Pozidano območje (50)",
+    60: "Gola tla / Redka vegetacija (60)",
+    70: "Sneg in led (70)",
+    80: "Voda (80)",
+    90: "Močvirje / Mokrišče (90)",
+    95: "Mangrove (95)",
+    100: "Mah in lišaji (100)",
+}
+
+ESA_WORLDCOVER_CLASSES_EN: dict[int, str] = {
+    10: "Tree cover / Forest (10)",
+    20: "Shrubland (20)",
+    30: "Grassland (30)",
+    40: "Cropland (40)",
+    50: "Built-up (50)",
+    60: "Bare / sparse vegetation (60)",
+    70: "Snow and ice (70)",
+    80: "Permanent water bodies (80)",
+    90: "Herbaceous wetland (90)",
+    95: "Mangroves (95)",
+    100: "Moss and lichen (100)",
+}
+
+
+def format_worldcover_class(code: int | None, lang: str = "sl") -> str:
+    """Return human-readable ESA WorldCover 10 m class name with numeric code."""
+    if code is None or int(code) <= 0:
+        return "Ni podatka" if lang == "sl" else "No data"
+    c = int(code)
+    table = ESA_WORLDCOVER_CLASSES_EN if lang == "en" else ESA_WORLDCOVER_CLASSES_SL
+    return table.get(c, f"Razred {c}" if lang == "sl" else f"Class {c}")
+
+
+def _exif_rational_to_float(val: Any) -> float | None:
+    """Safely convert Pillow IFDRational, (num, den) tuple, or scalar to finite float."""
+    if val is None:
+        return None
+    try:
+        if isinstance(val, (tuple, list)):
+            if len(val) >= 2:
+                num, den = float(val[0]), float(val[1])
+                if den == 0.0:
+                    return None
+                out = num / den
+                return out if math.isfinite(out) else None
+            if len(val) == 1:
+                return _exif_rational_to_float(val[0])
+            return None
+        num_attr = getattr(val, "numerator", None)
+        den_attr = getattr(val, "denominator", None)
+        if num_attr is not None and den_attr is not None:
+            den_f = float(den_attr)
+            if den_f == 0.0:
+                return None
+            out = float(num_attr) / den_f
+            return out if math.isfinite(out) else None
+        out = float(val)
+        return out if math.isfinite(out) else None
+    except Exception:
+        return None
+
+
+def _exif_decode_str(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, (bytes, bytearray)):
+        try:
+            txt = bytes(val).decode("utf-8", errors="ignore")
+        except Exception:
+            txt = bytes(val).decode("latin1", errors="ignore")
+    else:
+        txt = str(val)
+    return txt.replace("\x00", "").strip()
+
+
+def _exif_dms_to_decimal(dms: Any, ref: Any) -> float | None:
+    """Convert EXIF DMS rational triplet + hemisphere ref ('N'/'S'/'E'/'W') to signed decimal degrees."""
+    if dms is None:
+        return None
+    if isinstance(dms, (int, float)):
+        deg_val = float(dms)
+    elif hasattr(dms, "numerator") and hasattr(dms, "denominator"):
+        deg_val = _exif_rational_to_float(dms)
+        if deg_val is None:
+            return None
+    elif isinstance(dms, (tuple, list)):
+        if len(dms) >= 3:
+            d = _exif_rational_to_float(dms[0])
+            m = _exif_rational_to_float(dms[1])
+            s = _exif_rational_to_float(dms[2])
+            if d is None or m is None or s is None:
+                return None
+            deg_val = abs(d) + abs(m) / 60.0 + abs(s) / 3600.0
+        elif len(dms) == 2 and all(not isinstance(x, (tuple, list)) for x in dms):
+            # Handle malformed numeric pair (deg, min) or rational
+            maybe_rat = _exif_rational_to_float(dms)
+            if maybe_rat is not None:
+                deg_val = maybe_rat
+            else:
+                return None
+        elif len(dms) == 1:
+            d = _exif_rational_to_float(dms[0])
+            if d is None:
+                return None
+            deg_val = d
+        else:
+            return None
+    else:
+        return None
+
+    if not math.isfinite(deg_val):
+        return None
+    ref_s = _exif_decode_str(ref).upper()
+    if ref_s.startswith(("S", "W")):
+        deg_val = -abs(deg_val)
+    elif ref_s.startswith(("N", "E")):
+        deg_val = abs(deg_val)
+    return deg_val
+
+
+def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
+    """Safely extract EXIF GPS, D96/TM, altitude, compass azimuth, timestamp, and camera model.
+
+    Never raises on stripped, WhatsApp-recompressed, PNG, WEBP, or invalid image bytes.
+    """
+    empty: dict[str, Any] = {
+        "lat": None,
+        "lon": None,
+        "altitude_m": None,
+        "heading_deg": None,
+        "heading_ref": None,
+        "captured_at": None,
+        "camera_model": None,
+        "has_gps": False,
+        "d96_e": None,
+        "d96_n": None,
+    }
+    if not image_bytes or not isinstance(image_bytes, (bytes, bytearray, memoryview)):
+        return empty
+
+    try:
+        import io
+        from PIL import ExifTags, Image
+
+        with Image.open(io.BytesIO(bytes(image_bytes))) as im:
+            exif_obj = im.getexif()
+            legacy_exif: dict[Any, Any] = {}
+            try:
+                raw_legacy = im._getexif()  # type: ignore[attr-defined]
+                if isinstance(raw_legacy, dict):
+                    legacy_exif = raw_legacy
+            except Exception:
+                legacy_exif = {}
+
+            gps_ifd: dict[Any, Any] = {}
+            exif_sub: dict[Any, Any] = {}
+            if exif_obj:
+                try:
+                    gps_cand = exif_obj.get_ifd(ExifTags.IFD.GPSInfo)
+                    if isinstance(gps_cand, dict):
+                        gps_ifd = dict(gps_cand)
+                except Exception:
+                    pass
+                try:
+                    sub_cand = exif_obj.get_ifd(ExifTags.IFD.Exif)
+                    if isinstance(sub_cand, dict):
+                        exif_sub = dict(sub_cand)
+                except Exception:
+                    pass
+
+            if not gps_ifd and isinstance(legacy_exif.get(34853), dict):
+                gps_ifd = dict(legacy_exif[34853])
+
+            def _get_tag(tag_id: int) -> Any:
+                if exif_sub and tag_id in exif_sub:
+                    return exif_sub[tag_id]
+                if exif_obj and tag_id in exif_obj:
+                    return exif_obj[tag_id]
+                return legacy_exif.get(tag_id)
+
+            lat_raw = _exif_dms_to_decimal(gps_ifd.get(2), gps_ifd.get(1))
+            lon_raw = _exif_dms_to_decimal(gps_ifd.get(4), gps_ifd.get(3))
+            has_gps = (
+                lat_raw is not None
+                and lon_raw is not None
+                and -90.0 <= lat_raw <= 90.0
+                and -180.0 <= lon_raw <= 180.0
+                and not (abs(lat_raw) < 1e-6 and abs(lon_raw) < 1e-6)
+            )
+
+            lat_out = round(float(lat_raw), 6) if has_gps and lat_raw is not None else None
+            lon_out = round(float(lon_raw), 6) if has_gps and lon_raw is not None else None
+
+            d96_e_out: float | None = None
+            d96_n_out: float | None = None
+            if has_gps and lat_out is not None and lon_out is not None:
+                try:
+                    e_v, n_v = transform_coords(lon_out, lat_out, 4326, 3794)
+                    if math.isfinite(e_v) and math.isfinite(n_v):
+                        d96_e_out = round(float(e_v), 1)
+                        d96_n_out = round(float(n_v), 1)
+                except Exception:
+                    d96_e_out = None
+                    d96_n_out = None
+
+            alt_out: float | None = None
+            alt_val = _exif_rational_to_float(gps_ifd.get(6))
+            if alt_val is not None:
+                alt_ref = gps_ifd.get(5)
+                is_below = (
+                    alt_ref == 1
+                    or alt_ref == b"\x01"
+                    or _exif_decode_str(alt_ref) == "1"
+                )
+                alt_out = round(-abs(alt_val) if is_below else float(alt_val), 1)
+
+            heading_out: float | None = None
+            heading_ref_out: str | None = None
+            hd_val = _exif_rational_to_float(gps_ifd.get(17))
+            if hd_val is not None:
+                heading_out = round(float(hd_val) % 360.0, 1)
+                href_s = _exif_decode_str(gps_ifd.get(16)).upper()
+                heading_ref_out = href_s if href_s in ("T", "M") else None
+
+            captured_out: str | None = None
+            for dt_tag in (36867, 36868, 306):
+                raw_dt = _exif_decode_str(_get_tag(dt_tag))
+                if raw_dt:
+                    m_dt = re.match(r"(\d{4})[:\-](\d{2})[:\-](\d{2})\s+(\d{2}):(\d{2})", raw_dt)
+                    if m_dt:
+                        captured_out = f"{m_dt.group(1)}-{m_dt.group(2)}-{m_dt.group(3)} {m_dt.group(4)}:{m_dt.group(5)}"
+                        break
+                    captured_out = raw_dt[:16]
+                    break
+
+            make_s = _exif_decode_str(_get_tag(271))
+            model_s = _exif_decode_str(_get_tag(272))
+            cam_parts: list[str] = []
+            if make_s and model_s:
+                if model_s.lower().startswith(make_s.lower()):
+                    cam_parts = [model_s]
+                else:
+                    cam_parts = [make_s, model_s]
+            elif model_s:
+                cam_parts = [model_s]
+            elif make_s:
+                cam_parts = [make_s]
+            cam_out = re.sub(r"\s+", " ", " ".join(cam_parts)).strip() or None
+
+            return {
+                "lat": lat_out,
+                "lon": lon_out,
+                "altitude_m": alt_out,
+                "heading_deg": heading_out,
+                "heading_ref": heading_ref_out,
+                "captured_at": captured_out,
+                "camera_model": cam_out,
+                "has_gps": bool(has_gps),
+                "d96_e": d96_e_out,
+                "d96_n": d96_n_out,
+            }
+    except Exception:
+        return empty
+
+
+def extract_explicit_prompt_coords(text: str) -> tuple[float, float] | None:
+    """Extract explicit WGS84 or D96/TM coordinates typed directly inside a user prompt."""
+    clean = str(text or "").strip()
+    if not clean:
+        return None
+    hit = _extract_coords_from_text(clean)
+    if hit is not None:
+        return hit
+
+    # D96/TM explicit pair: E 461500, N 101500
+    m_d96 = re.search(
+        r"(?:\bE(?:asting)?\s*[=:]?\s*)(\d{6}(?:[.,]\d+)?)\s*[,;\s]+\s*(?:N(?:orthing)?\s*[=:]?\s*)(\d{5,6}(?:[.,]\d+)?)",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_d96:
+        try:
+            e_v = float(m_d96.group(1).replace(",", "."))
+            n_v = float(m_d96.group(2).replace(",", "."))
+            if 350_000.0 <= e_v <= 650_000.0 and 15_000.0 <= n_v <= 210_000.0:
+                lon_v, lat_v = transform_coords(e_v, n_v, 3794, 4326)
+                if -90.0 <= lat_v <= 90.0 and -180.0 <= lon_v <= 180.0:
+                    return round(float(lat_v), 6), round(float(lon_v), 6)
+        except Exception:
+            pass
+
+    # Bare high-precision WGS84 decimal pair: 46.15901, 15.05498
+    m_dec = re.search(
+        r"(?<![\d.])([+-]?\d{1,2}\.\d{3,})\s*[,;\s]+\s*([+-]?\d{1,3}\.\d{3,})(?!\d)",
+        clean,
+    )
+    if m_dec:
+        try:
+            lat_v = float(m_dec.group(1))
+            lon_v = float(m_dec.group(2))
+            if -90.0 <= lat_v <= 90.0 and -180.0 <= lon_v <= 180.0:
+                return round(lat_v, 6), round(lon_v, 6)
+        except Exception:
+            pass
+    return None
+
+
+def _sample_point_and_3x3(
+    arr_2d: np.ndarray,
+    x_vals: np.ndarray,
+    y_vals: np.ndarray,
+    pt_x: float,
+    pt_y: float,
+) -> tuple[float | None, float | None]:
+    """Sample nearest pixel value and 3x3 finite mean around (pt_x, pt_y)."""
+    arr = np.asarray(arr_2d, dtype=np.float64)
+    xv = np.asarray(x_vals, dtype=np.float64)
+    yv = np.asarray(y_vals, dtype=np.float64)
+    if arr.ndim != 2 or xv.size == 0 or yv.size == 0:
+        return None, None
+    ix = int(np.argmin(np.abs(xv - float(pt_x))))
+    iy = int(np.argmin(np.abs(yv - float(pt_y))))
+    pt_raw = float(arr[iy, ix])
+    pt_val = round(pt_raw, 4) if math.isfinite(pt_raw) else None
+    win = arr[max(0, iy - 1) : min(arr.shape[0], iy + 2), max(0, ix - 1) : min(arr.shape[1], ix + 2)]
+    fin = win[np.isfinite(win)]
+    mean_3x3 = round(float(np.mean(fin)), 4) if fin.size > 0 else None
+    return pt_val, mean_3x3
+
+
+def fetch_ground_truth_satellite_context(
+    lat: float,
+    lon: float,
+    *,
+    lang: str = "sl",
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> dict[str, Any]:
+    """Fetch ±500 m Sentinel-2 RGB/NDVI/NDWI/NDBI, ESA WorldCover 10 m, and Copernicus DEM 30 m context."""
+    def _prog(frac: float, msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(frac, msg)
+            except Exception:
+                pass
+
+    lat_f = float(lat)
+    lon_f = float(lon)
+    in_slo = is_in_slovenia(lat_f, lon_f)
+    target_epsg = CRS_D96TM if in_slo else get_auto_utm_epsg(lat_f, lon_f)
+    bbox_4326, bbox_metric = bbox_from_point_wgs84(lat_f, lon_f, 500.0)
+    pt_x, pt_y = transform_coords(lon_f, lat_f, 4326, target_epsg)
+
+    d96_e_val: float | None = None
+    d96_n_val: float | None = None
+    try:
+        e_tmp, n_tmp = transform_coords(lon_f, lat_f, 4326, 3794)
+        if math.isfinite(e_tmp) and math.isfinite(n_tmp):
+            d96_e_val = round(float(e_tmp), 1)
+            d96_n_val = round(float(n_tmp), 1)
+    except Exception:
+        pass
+
+    metrics: dict[str, Any] = {
+        "s2_date": None,
+        "s2_cloud_pct": None,
+        "ndvi_pt": None,
+        "ndvi_3x3": None,
+        "ndwi_pt": None,
+        "ndwi_3x3": None,
+        "ndbi_pt": None,
+        "ndbi_3x3": None,
+        "worldcover_code": None,
+        "worldcover_code_3x3": None,
+        "worldcover_label": format_worldcover_class(None, lang=lang),
+        "worldcover_label_3x3": format_worldcover_class(None, lang=lang),
+        "dem_elevation_m": None,
+        "dem_slope_deg": None,
+        "dem_aspect_deg": None,
+    }
+
+    s2_rgb_uri: str | None = None
+    s2_rgb_bounds: list[list[float]] | None = None
+    grid_x: np.ndarray | None = None
+    grid_y: np.ndarray | None = None
+
+    # 1. Sentinel-2 L2A (latest clear within 90d -> 240d -> full recent archive)
+    _prog(0.20, "Pridobivam zadnji jasni posnetek Sentinel-2 L2A (±500 m)..." if lang == "sl" else "Fetching latest clear Sentinel-2 L2A scene (±500 m)...")
+    try:
+        today_dt = date.today()
+        chosen_item = None
+        chosen_row = None
+        for d_start, max_cc, min_cov in (
+            ((today_dt - timedelta(days=90)).isoformat(), 25, 50.0),
+            ((today_dt - timedelta(days=240)).isoformat(), 50, 30.0),
+            ("2024-06-01", 35, 30.0),
+        ):
+            items_s2, df_s2 = search_scenes(
+                sensor=SENSOR_S2,
+                bbox_4326=bbox_4326,
+                start_date=d_start,
+                end_date=today_dt.isoformat(),
+                max_cloud_cover=max_cc,
+                limit=12,
+                min_coverage_pct=min_cov,
+            )
+            if items_s2 and isinstance(df_s2, pd.DataFrame) and not df_s2.empty:
+                for row_i in range(len(items_s2)):
+                    # Verify item loads cleanly and has usable coverage
+                    chosen_item = items_s2[row_i]
+                    chosen_row = df_s2.iloc[row_i]
+                    break
+                if chosen_item is not None:
+                    break
+
+        if chosen_item is not None and chosen_row is not None:
+            ds_s2 = load_scene(
+                sensor=SENSOR_S2,
+                item=chosen_item,
+                bbox_4326=bbox_4326,
+                bands=["B04", "B03", "B02", "B08", "B11"],
+                target_epsg=target_epsg,
+                resolution=10.0,
+            )
+            if "x" in ds_s2.coords and "y" in ds_s2.coords:
+                grid_x = np.asarray(ds_s2.coords["x"].values, dtype=np.float64)
+                grid_y = np.asarray(ds_s2.coords["y"].values, dtype=np.float64)
+                metrics["s2_date"] = str(chosen_row.get("date_str") or "")
+                cc_raw = chosen_row.get("cloud_cover")
+                if cc_raw is not None and pd.notna(cc_raw):
+                    metrics["s2_cloud_pct"] = round(float(cc_raw), 1)
+                for idx_k, pt_k, m_k in (
+                    ("NDVI", "ndvi_pt", "ndvi_3x3"),
+                    ("NDWI", "ndwi_pt", "ndwi_3x3"),
+                    ("NDBI", "ndbi_pt", "ndbi_3x3"),
+                ):
+                    try:
+                        da_i = compute_index(ds_s2, idx_k)
+                        p_v, m_v = _sample_point_and_3x3(da_i.values, grid_x, grid_y, pt_x, pt_y)
+                        metrics[pt_k] = p_v
+                        metrics[m_k] = m_v
+                    except Exception:
+                        pass
+                try:
+                    s2_rgb_uri, s2_rgb_bounds = raster_to_map_overlay_png(
+                        ds_s2[["B04", "B03", "B02"]],
+                        src_epsg=target_epsg,
+                        is_rgb=True,
+                        bands=["B04", "B03", "B02"],
+                        max_width=900,
+                    )
+                except Exception:
+                    s2_rgb_uri, s2_rgb_bounds = None, None
+    except Exception:
+        pass
+
+    # Fallback 10 m metric grid if Sentinel-2 returned no scenes
+    if grid_x is None or grid_y is None or grid_x.size < 2 or grid_y.size < 2:
+        grid_x = np.arange(float(bbox_metric[0]), float(bbox_metric[2]) + 1.0, 10.0, dtype=np.float64)
+        grid_y = np.arange(float(bbox_metric[3]), float(bbox_metric[1]) - 1.0, -10.0, dtype=np.float64)
+
+    # 2. ESA WorldCover 10 m
+    _prog(0.42, "Pridobivam ESA WorldCover 10 m rabo tal..." if lang == "sl" else "Fetching ESA WorldCover 10 m land cover...")
+    wc_overlay_uri: str | None = None
+    wc_bounds: list[list[float]] | None = None
+    try:
+        wc_arr = fetch_esa_worldcover_grid(
+            bbox_4326=bbox_4326,
+            x_coords=grid_x,
+            y_coords=grid_y,
+            target_epsg=target_epsg,
+            timeout_s=10.0,
+        )
+        if wc_arr is not None and wc_arr.ndim == 2 and wc_arr.size > 0:
+            ix = int(np.argmin(np.abs(grid_x - float(pt_x))))
+            iy = int(np.argmin(np.abs(grid_y - float(pt_y))))
+            wc_pt = int(wc_arr[iy, ix])
+            win_wc = wc_arr[max(0, iy - 1) : min(wc_arr.shape[0], iy + 2), max(0, ix - 1) : min(wc_arr.shape[1], ix + 2)]
+            nz_wc = win_wc[win_wc > 0]
+            if nz_wc.size > 0:
+                vals_u, counts_u = np.unique(nz_wc, return_counts=True)
+                wc_dom = int(vals_u[int(np.argmax(counts_u))])
+            else:
+                wc_dom = wc_pt
+            eff_wc = wc_pt if wc_pt > 0 else wc_dom
+            metrics["worldcover_code"] = eff_wc if eff_wc > 0 else None
+            metrics["worldcover_code_3x3"] = wc_dom if wc_dom > 0 else None
+            metrics["worldcover_label"] = format_worldcover_class(metrics["worldcover_code"], lang=lang)
+            metrics["worldcover_label_3x3"] = format_worldcover_class(metrics["worldcover_code_3x3"], lang=lang)
+
+            wc_overlay_uri = _build_worldcover_overlay_png(wc_arr, y_coords=grid_y)
+            if wc_overlay_uri:
+                if s2_rgb_bounds is not None:
+                    wc_bounds = s2_rgb_bounds
+                else:
+                    dx_h = 0.5 * abs(float(grid_x[1] - grid_x[0]))
+                    dy_h = 0.5 * abs(float(grid_y[1] - grid_y[0]))
+                    corners_m = [
+                        (float(np.min(grid_x)) - dx_h, float(np.min(grid_y)) - dy_h),
+                        (float(np.max(grid_x)) + dx_h, float(np.min(grid_y)) - dy_h),
+                        (float(np.max(grid_x)) + dx_h, float(np.max(grid_y)) + dy_h),
+                        (float(np.min(grid_x)) - dx_h, float(np.max(grid_y)) + dy_h),
+                    ]
+                    wgs_pts = [transform_coords(cx, cy, target_epsg, 4326) for cx, cy in corners_m]
+                    wc_bounds = [
+                        [min(p[1] for p in wgs_pts), min(p[0] for p in wgs_pts)],
+                        [max(p[1] for p in wgs_pts), max(p[0] for p in wgs_pts)],
+                    ]
+    except Exception:
+        pass
+
+    # 3. Copernicus DEM 30 m
+    _prog(0.60, "Pridobivam Copernicus DEM 30 m (višina in naklon)..." if lang == "sl" else "Fetching Copernicus DEM 30 m (elevation & slope)...")
+    try:
+        dem_da = load_copernicus_dem(bbox_4326=bbox_4326, target_epsg=target_epsg, resolution=30.0)
+        deriv = compute_terrain_derivatives(dem_da)
+        dx_d = np.asarray(deriv["elevation"].coords["x"].values, dtype=np.float64)
+        dy_d = np.asarray(deriv["elevation"].coords["y"].values, dtype=np.float64)
+        h_pt, _ = _sample_point_and_3x3(deriv["elevation"].values, dx_d, dy_d, pt_x, pt_y)
+        sl_pt, _ = _sample_point_and_3x3(deriv["slope_deg"].values, dx_d, dy_d, pt_x, pt_y)
+        as_pt, _ = _sample_point_and_3x3(deriv["aspect"].values, dx_d, dy_d, pt_x, pt_y)
+        metrics["dem_elevation_m"] = round(float(h_pt), 1) if h_pt is not None else None
+        metrics["dem_slope_deg"] = round(float(sl_pt), 1) if sl_pt is not None else None
+        metrics["dem_aspect_deg"] = round(float(as_pt), 1) if (as_pt is not None and float(as_pt) >= 0.0) else None
+    except Exception:
+        pass
+
+    return {
+        "lat": round(lat_f, 6),
+        "lon": round(lon_f, 6),
+        "crs": str(target_epsg),
+        "d96_e": d96_e_val,
+        "d96_n": d96_n_val,
+        "bbox_4326": list(bbox_4326),
+        "metrics": metrics,
+        "s2_rgb_overlay_uri": s2_rgb_uri,
+        "s2_rgb_bounds": s2_rgb_bounds,
+        "wc_overlay_uri": wc_overlay_uri,
+        "wc_bounds": wc_bounds,
+    }
+
+
+def _build_offline_ground_truthing_report(
+    *,
+    lat: float,
+    lon: float,
+    d96_e: float | None,
+    d96_n: float | None,
+    heading_deg: float | None,
+    exif: dict[str, Any],
+    coord_source: str,
+    metrics: dict[str, Any],
+    lang: str = "sl",
+) -> str:
+    """Deterministic fallback Ground-Truthing report when Gemini Vision key is missing or unavailable."""
+    ndvi_pt = metrics.get("ndvi_pt")
+    ndvi_3 = metrics.get("ndvi_3x3")
+    ndwi_pt = metrics.get("ndwi_pt")
+    ndbi_pt = metrics.get("ndbi_pt")
+    wc_lbl = str(metrics.get("worldcover_label") or "—")
+    h_dem = metrics.get("dem_elevation_m")
+    sl_dem = metrics.get("dem_slope_deg")
+    s2_dt = str(metrics.get("s2_date") or "—")
+    cap_dt = str(exif.get("captured_at") or "—")
+    cam_m = str(exif.get("camera_model") or "—")
+    az_txt = f"{heading_deg:.1f}°" if heading_deg is not None else "—"
+    d96_txt = f"E {d96_e:,.1f} m, N {d96_n:,.1f} m" if (d96_e is not None and d96_n is not None) else "—"
+    ndvi_txt = f"{ndvi_pt:+.3f}" if ndvi_pt is not None else "—"
+    ndvi3_txt = f"{ndvi_3:+.3f}" if ndvi_3 is not None else "—"
+    ndwi_txt = f"{ndwi_pt:+.3f}" if ndwi_pt is not None else "—"
+    ndbi_txt = f"{ndbi_pt:+.3f}" if ndbi_pt is not None else "—"
+    dem_txt = f"{h_dem:.1f} m" if h_dem is not None else "—"
+    sl_txt = f"{sl_dem:.1f}°" if sl_dem is not None else "—"
+
+    wc_code = metrics.get("worldcover_code")
+    if wc_code == 10 and ndvi_pt is not None:
+        match_note_sl = (
+            "**Ujemanje** — ESA WorldCover označuje gozd/drevesno pokrovnost (10), kar potrjuje tudi visok Sentinel-2 NDVI."
+            if ndvi_pt >= 0.40
+            else "**Delno ujemanje** — ESA WorldCover navaja gozd (10), vendar je aktualni NDVI nižji (možna sezonska fenologija brez listja, mešani piksel na robu ali sečnja)."
+        )
+        match_note_en = (
+            "**Match** — ESA WorldCover classifies Tree cover (10), supported by strong Sentinel-2 NDVI."
+            if ndvi_pt >= 0.40
+            else "**Partial match** — ESA WorldCover shows Tree cover (10), while current NDVI is lower (possible dormant/leaf-off season, forest-edge mixed pixel, or clearing)."
+        )
+    elif wc_code in (30, 40) and ndvi_pt is not None:
+        match_note_sl = f"**Ujemanje / Sezonski odraz** — ESA WorldCover razvršča piko kot `{wc_lbl}`; izmerjeni NDVI ({ndvi_txt}) odraža aktualno vegetacijsko stanje."
+        match_note_en = f"**Match / Seasonal signal** — ESA WorldCover classifies the point as `{wc_lbl}`, and measured NDVI ({ndvi_txt}) reflects current crop/grass vigor."
+    elif wc_code == 50:
+        match_note_sl = f"**Pozidana / antropogena površina** — ESA WorldCover označuje pozidano območje (50), s spektralnim odzivom NDVI={ndvi_txt}, NDBI={ndbi_txt}."
+        match_note_en = f"**Built-up surface** — ESA WorldCover classifies Built-up (50), with Sentinel-2 NDVI={ndvi_txt}, NDBI={ndbi_txt}."
+    elif wc_code == 80:
+        match_note_sl = f"**Vodna površina** — ESA WorldCover označuje vodo (80), Sentinel-2 NDWI={ndwi_txt}."
+        match_note_en = f"**Water surface** — ESA WorldCover classifies Water (80), Sentinel-2 NDWI={ndwi_txt}."
+    else:
+        match_note_sl = f"Satelitski sloji za točko poročajo: ESA WorldCover `{wc_lbl}`, Sentinel-2 NDVI `{ndvi_txt}` (3×3 povp. `{ndvi3_txt}`)."
+        match_note_en = f"Satellite layers at this point report: ESA WorldCover `{wc_lbl}`, Sentinel-2 NDVI `{ndvi_txt}` (3×3 mean `{ndvi3_txt}`)."
+
+    if lang == "en":
+        return (
+            "### 1. Photo and Satellite Metadata\n"
+            "| Parameter | Field Photo (EXIF) | Satellite Context (Point ±500 m) |\n"
+            "| :--- | :--- | :--- |\n"
+            f"| Coordinates (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) / {d96_txt} | Same point (±500 m context) |\n"
+            f"| Timestamp / Scene date | {cap_dt} | Sentinel-2 L2A: {s2_dt} |\n"
+            f"| Camera / Azimuth | {cam_m} · Az {az_txt} | ESA WorldCover 10 m: {wc_lbl} |\n"
+            f"| Spectral indices / DEM | — | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, Slope={sl_txt} |\n\n"
+            "### 2. Land-Cover & Field Validation (In-Situ vs. Satellite)\n"
+            f"{match_note_en} Compare what is visible along camera azimuth ({az_txt}) on the photo against the 10 m WorldCover pixel and 3×3 neighborhood mean.\n\n"
+            "### 3. Local Obstructions & Remote Sensing / GNSS Usability\n"
+            f"Copernicus DEM terrain elevation is {dem_txt} with a local slope of {sl_txt}. Inspect the attached photo for overhead tree canopy, nearby buildings, shadows, or reflective facades affecting GNSS multipath and optical ground-truthing."
+        )
+
+    return (
+        "### 1. Metapodatki fotografije in satelita\n"
+        "| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (točka ±500 m) |\n"
+        "| :--- | :--- | :--- |\n"
+        f"| Koordinate (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) / {d96_txt} | Ista referenčna točka (±500 m) |\n"
+        f"| Čas zajema / Posnetek | {cap_dt} | Sentinel-2 L2A: {s2_dt} |\n"
+        f"| Kamera / Smer pogleda | {cam_m} · Az {az_txt} | ESA WorldCover 10 m: {wc_lbl} |\n"
+        f"| Indeksi / Copernicus DEM | — | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, naklon={sl_txt} |\n\n"
+        "### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n"
+        f"{match_note_sl} Pri primerjavi s fotografijo upoštevajte 10 m ločljivost piksla (mešani piksli na mejah objektov/krošenj) ter smer pogleda kamere ({az_txt}).\n\n"
+        "### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n"
+        f"Nadmorska višina po Copernicus DEM znaša {dem_txt}, lokalni naklon pa {sl_txt}. Na priloženi fotografiji preverite gostoto krošenj, bližnje objekte ali odbojne površine za oceno GNSS večpotnosti (multipath) in vidljivosti terena."
+    )
+
+
+def run_photo_ground_truthing(
+    image_bytes: bytes | None,
+    *,
+    exif: dict[str, Any] | None = None,
+    fallback_lat: float = 46.0569,
+    fallback_lon: float = 14.5058,
+    fallback_place: str = "",
+    user_prompt: str = "",
+    compass_override: str = "unknown",
+    api_key: str | None = None,
+    model: str = DEFAULT_GEMINI_MODEL,
+    lang: str = "sl",
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> dict[str, Any]:
+    """Run In-Situ Satellite Ground-Truthing for a field photo (EXIF + Sentinel-2 + WorldCover + DEM + single Gemini call)."""
+    def _prog(frac: float, msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(frac, msg)
+            except Exception:
+                pass
+
+    _prog(0.08, "Berem EXIF GPS in kompas metapodatke fotografije..." if lang == "sl" else "Extracting photo EXIF GPS & compass metadata...")
+    exif_data = dict(exif) if isinstance(exif, dict) else extract_photo_exif(image_bytes)
+
+    # Coordinate priority: explicit coords in prompt > EXIF GPS > active map fallback
+    prompt_coords = extract_explicit_prompt_coords(user_prompt)
+    no_exif_note = ""
+    if prompt_coords is not None:
+        eff_lat, eff_lon = prompt_coords
+        coord_source = "prompt"
+    elif exif_data.get("has_gps") and exif_data.get("lat") is not None and exif_data.get("lon") is not None:
+        eff_lat = float(exif_data["lat"])
+        eff_lon = float(exif_data["lon"])
+        coord_source = "exif"
+    else:
+        eff_lat = float(fallback_lat)
+        eff_lon = float(fallback_lon)
+        coord_source = "fallback"
+        no_exif_note = (
+            "Fotografija ne vsebuje EXIF GPS lokacije — uporabljene so aktivne koordinate z zemljevida; za samodejno geolokacijo naložite izvirno fotografijo iz galerije telefona."
+            if lang == "sl"
+            else "Photo does not contain EXIF GPS coordinates — using active map coordinates; upload the original photo from your phone gallery for automatic geolocation."
+        )
+
+    compass_deg_map = {"N": 0.0, "E": 90.0, "S": 180.0, "W": 270.0}
+    heading_deg: float | None = exif_data.get("heading_deg")
+    if heading_deg is None and str(compass_override or "") in compass_deg_map:
+        heading_deg = float(compass_deg_map[str(compass_override)])
+
+    sat_ctx = fetch_ground_truth_satellite_context(
+        eff_lat,
+        eff_lon,
+        lang=lang,
+        progress_cb=progress_cb,
+    )
+    metrics = sat_ctx["metrics"]
+    target_crs = str(sat_ctx["crs"])
+    d96_e = sat_ctx.get("d96_e")
+    d96_n = sat_ctx.get("d96_n")
+
+    place_lbl = (
+        fallback_place.strip()
+        if (coord_source == "fallback" and fallback_place and fallback_place.strip())
+        else (
+            f"EXIF ({eff_lat:.5f}°, {eff_lon:.5f}°)"
+            if coord_source == "exif"
+            else f"{eff_lat:.5f}°, {eff_lon:.5f}°"
+        )
+    )
+
+    _prog(0.78, "Pripravljam kombinirano vizualno in satelitsko validacijo..." if lang == "sl" else "Running combined visual & satellite Ground-Truthing validation...")
+
+    resolved_key, _ = get_active_gemini_api_key(api_key)
+    jpeg_b64: str | None = None
+    if image_bytes and isinstance(image_bytes, (bytes, bytearray, memoryview)):
+        try:
+            import base64
+            import io
+            from PIL import Image
+
+            with Image.open(io.BytesIO(bytes(image_bytes))) as im:
+                im_rgb = im.convert("RGB")
+                im_rgb.thumbnail((1024, 1024))
+                buf = io.BytesIO()
+                im_rgb.save(buf, format="JPEG", quality=82, optimize=True)
+                jpeg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            jpeg_b64 = None
+
+    used_model = "offline_ground_truth"
+    api_tier = "local"
+    fb_sl = ""
+    fb_en = ""
+    report_text = ""
+
+    if resolved_key and jpeg_b64:
+        lang_lbl = "Slovenian" if lang == "sl" else "English"
+        h_heading = (
+            f"{heading_deg:.1f}° (from EXIF)"
+            if exif_data.get("heading_deg") is not None and heading_deg is not None
+            else (f"{heading_deg:.0f}° (manual selector)" if heading_deg is not None else "unknown")
+        )
+        d96_str = f"E={d96_e:.1f} m, N={d96_n:.1f} m" if (d96_e is not None and d96_n is not None) else "outside Slovenia / unavailable"
+        s2_str = (
+            f"date={metrics.get('s2_date') or 'N/A'}, cloud={metrics.get('s2_cloud_pct') if metrics.get('s2_cloud_pct') is not None else 'N/A'}%, "
+            f"NDVI(pt={metrics.get('ndvi_pt')}, 3x3={metrics.get('ndvi_3x3')}), "
+            f"NDWI(pt={metrics.get('ndwi_pt')}, 3x3={metrics.get('ndwi_3x3')}), "
+            f"NDBI(pt={metrics.get('ndbi_pt')}, 3x3={metrics.get('ndbi_3x3')})"
+        )
+        dem_str = (
+            f"elevation={metrics.get('dem_elevation_m')} m, "
+            f"slope={metrics.get('dem_slope_deg')} deg, aspect={metrics.get('dem_aspect_deg')} deg"
+        )
+        h_h1 = "Metapodatki fotografije in satelita" if lang == "sl" else "Photo and Satellite Metadata"
+        h_h2 = "Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)" if lang == "sl" else "Land-Cover and Field Condition Validation (In-Situ vs. Satellite)"
+        h_h3 = "Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS" if lang == "sl" else "Local Obstructions & Remote Sensing / GNSS Usability"
+
+        gt_prompt = (
+            "You are a senior Remote Sensing & Geodesy engineer performing In-Situ Ground-Truthing by comparing an attached field photograph against exact multi-source satellite measurements.\n"
+            f"Respond in {lang_lbl}.\n\n"
+            "EXACT TELEMETRY:\n"
+            f"- Coordinate source: {coord_source}\n"
+            f"- Photo coordinates: WGS84 lat={eff_lat:.5f}°, lon={eff_lon:.5f}° | D96/TM {d96_str} | Alt={exif_data.get('altitude_m')} m\n"
+            f"- EXIF timestamp: {exif_data.get('captured_at') or 'missing'} | Camera: {exif_data.get('camera_model') or 'unknown'} | Camera Azimuth: {h_heading}\n"
+            f"- Sentinel-2 L2A (10 m): {s2_str}\n"
+            f"- ESA WorldCover 10 m: pixel={metrics.get('worldcover_label')}, 3x3 dominant={metrics.get('worldcover_label_3x3')}\n"
+            f"- Copernicus DEM 30 m: {dem_str}\n"
+            f"- User note: {str(user_prompt or '')[:350]}\n\n"
+            "STRICT OUTPUT STRUCTURE (use these exact 3 numbered Markdown section headings):\n"
+            f"### 1. {h_h1}\n"
+            "Compact Markdown comparison table of EXIF (WGS84, D96/TM, timestamp, azimuth Az, altitude) vs. Satellite (Sentinel-2 date, NDVI/NDWI/NDBI, ESA WorldCover class, Copernicus DEM elevation/slope).\n\n"
+            f"### 2. {h_h2}\n"
+            "Start with a bold verdict (*Ujemanje* / *Delno ujemanje* / *Odstopanje* in Slovenian, or *Match* / *Partial match* / *Discrepancy* in English). Explain specifically what is visible in the photo along camera azimuth vs. what the 10 m satellite pixel & WorldCover classified (addressing mixed pixels, canopy/building shadows, seasonal phenology, or recent change).\n\n"
+            f"### 3. {h_h3}\n"
+            "Concise practical assessment of canopy density, terrain slope, reflective surfaces/facades, sky openness / multipath risk, and ground-truthing visibility visible in the photo.\n"
+            "Do NOT invent coordinates or numbers that contradict the telemetry above."
+        )
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": gt_prompt},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64}},
+                    ],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.2,
+                "maxOutputTokens": 2048,
+                "thinkingConfig": {"thinkingBudget": 256},
+            },
+        }
+        try:
+            res_call = _call_gemini_with_failover(
+                payload,
+                free_api_key=resolved_key,
+                model=model,
+                timeout=35,
+            )
+            report_text = str(res_call["text"]).strip()
+            used_model = str(res_call["used_model"])
+            api_tier = str(res_call.get("api_tier") or "free")
+            fb_sl = str(res_call.get("failover_note_sl") or "")
+            fb_en = str(res_call.get("failover_note_en") or "")
+        except Exception as exc_gt:
+            err_tag = f"Gemini Ground-Truthing fallback ({type(exc_gt).__name__})"
+            fb_sl = f"{err_tag} — prikazano deterministično poročilo."
+            fb_en = f"{err_tag} — showing deterministic report."
+            report_text = ""
+
+    if not report_text:
+        report_text = _build_offline_ground_truthing_report(
+            lat=eff_lat,
+            lon=eff_lon,
+            d96_e=d96_e,
+            d96_n=d96_n,
+            heading_deg=heading_deg,
+            exif=exif_data,
+            coord_source=coord_source,
+            metrics=metrics,
+            lang=lang,
+        )
+
+    plan_gt = {
+        "task_type": "ground_truthing",
+        "action": "ground_truthing",
+        "place_name": place_lbl,
+        "location": place_lbl,
+        "lat": round(eff_lat, 6),
+        "lon": round(eff_lon, 6),
+        "radius_m": 500,
+        "heading_deg": heading_deg,
+        "coord_source": coord_source,
+        "sensor": SENSOR_S2,
+        "sensors": [SENSOR_S2, "esa-worldcover", "cop-dem-glo-30"],
+        "resolution_m": 10,
+        "start_date": "",
+        "end_date": "",
+        "event_date": str(metrics.get("s2_date") or exif_data.get("captured_at") or date.today().isoformat())[:10],
+        "engine": "stac",
+        "parser_engine": "gemini" if api_tier != "local" else "local",
+        "gemini_model": used_model,
+        "fallback_note_sl": fb_sl,
+        "fallback_note_en": fb_en,
+        "user_query": str(user_prompt or ""),
+    }
+
+    _prog(1.0, "Validacija fotografije s satelitom zaključena." if lang == "sl" else "Satellite ground-truthing completed.")
+    return {
+        "kind": "ground_truthing",
+        "plan": plan_gt,
+        "lat": sat_ctx["lat"],
+        "lon": sat_ctx["lon"],
+        "resolved_place": place_lbl,
+        "crs": target_crs,
+        "bbox_4326": sat_ctx["bbox_4326"],
+        "exif": exif_data,
+        "coord_source": coord_source,
+        "no_exif_note": no_exif_note,
+        "heading_deg": heading_deg,
+        "satellite_metrics": metrics,
+        "s2_rgb_overlay_uri": sat_ctx.get("s2_rgb_overlay_uri"),
+        "s2_rgb_bounds": sat_ctx.get("s2_rgb_bounds"),
+        "wc_overlay_uri": sat_ctx.get("wc_overlay_uri"),
+        "wc_bounds": sat_ctx.get("wc_bounds"),
+        "report_text": report_text,
+        "used_model": used_model,
+        "api_tier": api_tier,
+        "fallback_note_sl": fb_sl,
+        "fallback_note_en": fb_en,
+        "analysis_context": {
+            "kind": "ground_truthing",
+            "lat": sat_ctx["lat"],
+            "lon": sat_ctx["lon"],
+            "crs": target_crs,
+            "coord_source": coord_source,
+            "heading_deg": heading_deg,
+            "satellite_metrics": metrics,
+        },
+    }
 
 
 def _build_continental_gee_override_route(
@@ -7744,6 +8626,23 @@ def build_replay_spec(
     resolved_season = str(plan.get("target_season") or _resolve_ai_target_season(plan))
 
     task_raw = str(plan.get("task_type") or ai_out.get("kind") or "spectral_index").strip().lower()
+    if task_raw == "ground_truthing":
+        exif_m = ai_out.get("exif") if isinstance(ai_out.get("exif"), dict) else {}
+        return {
+            "version": 1,
+            "action": "ground_truthing",
+            "location_name": str(ai_out.get("resolved_place") or plan.get("place_name") or ""),
+            "lat": round(float(resolved_lat), 6),
+            "lon": round(float(resolved_lon), 6),
+            "coords_locked": True,
+            "heading_deg": ai_out.get("heading_deg") if ai_out.get("heading_deg") is not None else exif_m.get("heading_deg"),
+            "coord_source": str(ai_out.get("coord_source") or plan.get("coord_source") or "exif"),
+            "exif_captured_at": exif_m.get("captured_at"),
+            "exif_camera_model": exif_m.get("camera_model"),
+            "target_epsg": int(resolved_epsg),
+            "engine": "stac",
+            "user_prompt": str(user_prompt or plan.get("user_query") or ""),
+        }
     if task_raw == "gnss_ephemeris_download":
         er = ai_out.get("ephemeris_result") or {}
         return {
@@ -7911,6 +8810,32 @@ def reconstruct_plan_without_llm(
         lat_v = float(spec["lat"])
         lon_v = float(spec["lon"])
         task_t = str(spec.get("action") or spec.get("task_type") or "spectral_index").strip().lower()
+        if task_t == "ground_truthing":
+            prompt_for_spec = str(user_prompt or spec.get("user_prompt") or spec.get("location_name") or "").strip()
+            epsg_gt = int(_parse_epsg_int(spec.get("target_epsg"), default=3794 if is_in_slovenia(lat_v, lon_v) else 32633))
+            return {
+                "task_type": "ground_truthing",
+                "action": "ground_truthing",
+                "place_name": str(spec.get("location_name") or f"{lat_v:.5f}°, {lon_v:.5f}°"),
+                "location": str(spec.get("location_name") or f"{lat_v:.5f}°, {lon_v:.5f}°"),
+                "lat": lat_v,
+                "lon": lon_v,
+                "radius_m": 500,
+                "heading_deg": spec.get("heading_deg"),
+                "coord_source": str(spec.get("coord_source") or "exif"),
+                "exif_captured_at": spec.get("exif_captured_at"),
+                "exif_camera_model": spec.get("exif_camera_model"),
+                "target_epsg": epsg_gt,
+                "resolution_m": 10,
+                "sensor": SENSOR_S2,
+                "sensors": [SENSOR_S2, "esa-worldcover", "cop-dem-glo-30"],
+                "start_date": "",
+                "end_date": "",
+                "event_date": str(spec.get("exif_captured_at") or "")[:10],
+                "engine": "stac",
+                "user_query": prompt_for_spec,
+                "user_prompt": prompt_for_spec,
+            }
         if task_t in ("gnss_planning", "gnss_plan"):
             s_date = str(spec.get("survey_date") or spec.get("event_date") or (date.today() + timedelta(days=1)).isoformat())
             prompt_for_spec = str(user_prompt or spec.get("user_prompt") or spec.get("location_name") or "").strip()
@@ -8087,6 +9012,60 @@ def replay_visual_analysis_no_llm(
     while keeping the original saved assistant text untouched.
     """
     plan = reconstruct_plan_without_llm(assistant_msg, user_prompt=user_prompt, lang=lang)
+    if str(plan.get("task_type") or "").strip().lower() == "ground_truthing":
+        gt_lat = _sfloat(plan.get("lat"), 46.0569)
+        gt_lon = _sfloat(plan.get("lon"), 14.5058)
+        sat_ctx = fetch_ground_truth_satellite_context(
+            gt_lat,
+            gt_lon,
+            lang=lang,
+            progress_cb=progress_cb,
+        )
+        coord_src = str(plan.get("coord_source") or "exif")
+        no_exif_note = (
+            ""
+            if coord_src != "fallback"
+            else (
+                "Fotografija ne vsebuje EXIF GPS lokacije — uporabljene so aktivne koordinate z zemljevida; za samodejno geolokacijo naložite izvirno fotografijo iz galerije telefona."
+                if lang == "sl"
+                else "Photo does not contain EXIF GPS coordinates — using active map coordinates; upload the original photo from your phone gallery for automatic geolocation."
+            )
+        )
+        return {
+            "kind": "ground_truthing",
+            "plan": plan,
+            "lat": sat_ctx["lat"],
+            "lon": sat_ctx["lon"],
+            "resolved_place": str(plan.get("place_name") or f"{gt_lat:.4f}°, {gt_lon:.4f}°"),
+            "crs": sat_ctx["crs"],
+            "bbox_4326": sat_ctx["bbox_4326"],
+            "exif": {
+                "has_gps": coord_src == "exif",
+                "lat": sat_ctx["lat"],
+                "lon": sat_ctx["lon"],
+                "d96_e": sat_ctx.get("d96_e"),
+                "d96_n": sat_ctx.get("d96_n"),
+                "heading_deg": plan.get("heading_deg"),
+                "captured_at": plan.get("exif_captured_at"),
+                "camera_model": plan.get("exif_camera_model"),
+            },
+            "coord_source": coord_src,
+            "no_exif_note": no_exif_note,
+            "heading_deg": plan.get("heading_deg"),
+            "satellite_metrics": sat_ctx["metrics"],
+            "s2_rgb_overlay_uri": sat_ctx.get("s2_rgb_overlay_uri"),
+            "s2_rgb_bounds": sat_ctx.get("s2_rgb_bounds"),
+            "wc_overlay_uri": sat_ctx.get("wc_overlay_uri"),
+            "wc_bounds": sat_ctx.get("wc_bounds"),
+            "report_text": str(assistant_msg.get("content") or ""),
+            "analysis_context": {
+                "kind": "ground_truthing",
+                "lat": sat_ctx["lat"],
+                "lon": sat_ctx["lon"],
+                "crs": sat_ctx["crs"],
+                "satellite_metrics": sat_ctx["metrics"],
+            },
+        }
     explicit_epsg = f"EPSG:{_parse_epsg_int(plan['target_epsg'])}" if plan.get("target_epsg") else None
     return execute_ai_plan(plan, target_epsg=explicit_epsg, lang=lang, progress_cb=progress_cb)
 
