@@ -32,6 +32,12 @@ import pandas as pd
 import requests
 import xarray as xr
 
+try:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
+
 from analize import (
     SAR_METRICS,
     SPECTRAL_INDICES,
@@ -6570,15 +6576,16 @@ def analyze_field_photo_for_gnss(
     # Resize to max 1024 px JPEG (fast, low RAM)
     try:
         import base64
-        import io
-        from PIL import Image
 
-        with Image.open(io.BytesIO(bytes(image_bytes))) as im:
-            im_rgb = im.convert("RGB")
-            im_rgb.thumbnail((1024, 1024))
-            buf = io.BytesIO()
-            im_rgb.save(buf, format="JPEG", quality=82, optimize=True)
-            jpeg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        jpeg_bytes = convert_heif_to_jpeg_bytes(
+            image_bytes,
+            force_jpeg=True,
+            max_dim=1024,
+            quality=82,
+        )
+        if not jpeg_bytes:
+            raise ValueError("Empty JPEG conversion output")
+        jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     except Exception:
         return {
             "available": False,
@@ -6780,10 +6787,71 @@ def _exif_dms_to_decimal(dms: Any, ref: Any) -> float | None:
     return deg_val
 
 
+_HEIF_FTYP_BRANDS: tuple[bytes, ...] = (
+    b"heic",
+    b"heix",
+    b"hevc",
+    b"hevx",
+    b"mif1",
+    b"msf1",
+    b"heim",
+    b"heis",
+    b"hevm",
+    b"hevs",
+)
+
+
+def is_heif_image(image_bytes: bytes | None, filename: str = "") -> bool:
+    """Detect whether an uploaded image is HEIC/HEIF by extension or ISO-BMFF ftyp box."""
+    fname = str(filename or "").strip().lower()
+    if fname.endswith((".heic", ".heif")):
+        return True
+    if not image_bytes or not isinstance(image_bytes, (bytes, bytearray, memoryview)):
+        return False
+    head = bytes(image_bytes[:64])
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return any(brand in head[8:] for brand in _HEIF_FTYP_BRANDS)
+    return False
+
+
+def convert_heif_to_jpeg_bytes(
+    image_bytes: bytes | None,
+    filename: str = "",
+    *,
+    force_jpeg: bool = False,
+    max_dim: int | None = None,
+    quality: int = 88,
+) -> bytes | None:
+    """Convert HEIC/HEIF (or any image when force_jpeg=True) to EXIF-oriented RGB JPEG bytes.
+
+    When ``force_jpeg=False`` and the payload is not HEIC/HEIF, returns the original bytes
+    unchanged (preserving PNG alpha transparency and avoiding extra re-encoding).
+    """
+    if not image_bytes or not isinstance(image_bytes, (bytes, bytearray, memoryview)):
+        return None
+    raw = bytes(image_bytes)
+    if not raw:
+        return None
+    if not force_jpeg and not is_heif_image(raw, filename):
+        return raw
+
+    import io
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(raw)) as im:
+        im_oriented = ImageOps.exif_transpose(im)
+        im_rgb = im_oriented.convert("RGB")
+        if max_dim is not None and int(max_dim) > 0:
+            im_rgb.thumbnail((int(max_dim), int(max_dim)))
+        buf = io.BytesIO()
+        im_rgb.save(buf, format="JPEG", quality=int(quality), optimize=True)
+        return buf.getvalue()
+
+
 def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
     """Safely extract EXIF GPS, D96/TM, altitude, compass azimuth, timestamp, and camera model.
 
-    Never raises on stripped, WhatsApp-recompressed, PNG, WEBP, or invalid image bytes.
+    Never raises on stripped, WhatsApp-recompressed, PNG, WEBP, HEIC/HEIF, or invalid image bytes.
     """
     empty: dict[str, Any] = {
         "lat": None,
@@ -6806,6 +6874,19 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
 
         with Image.open(io.BytesIO(bytes(image_bytes))) as im:
             exif_obj = im.getexif()
+            raw_info_exif = im.info.get("exif") if isinstance(getattr(im, "info", None), dict) else None
+            info_exif_obj = None
+            if isinstance(raw_info_exif, (bytes, bytearray, memoryview)) and len(raw_info_exif) > 6:
+                try:
+                    ex_tmp = Image.Exif()
+                    ex_tmp.load(bytes(raw_info_exif))
+                    info_exif_obj = ex_tmp
+                except Exception:
+                    info_exif_obj = None
+
+            if (not exif_obj or len(exif_obj) == 0) and info_exif_obj is not None:
+                exif_obj = info_exif_obj
+
             legacy_exif: dict[Any, Any] = {}
             try:
                 raw_legacy = im._getexif()  # type: ignore[attr-defined]
@@ -6830,6 +6911,24 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
                 except Exception:
                     pass
 
+            if info_exif_obj is not None:
+                if not gps_ifd:
+                    try:
+                        gps_cand_2 = info_exif_obj.get_ifd(ExifTags.IFD.GPSInfo)
+                        if isinstance(gps_cand_2, dict):
+                            gps_ifd = dict(gps_cand_2)
+                    except Exception:
+                        pass
+                if not exif_sub:
+                    try:
+                        sub_cand_2 = info_exif_obj.get_ifd(ExifTags.IFD.Exif)
+                        if isinstance(sub_cand_2, dict):
+                            exif_sub = dict(sub_cand_2)
+                    except Exception:
+                        pass
+
+            if not gps_ifd and exif_obj and isinstance(exif_obj.get(34853), dict):
+                gps_ifd = dict(exif_obj[34853])
             if not gps_ifd and isinstance(legacy_exif.get(34853), dict):
                 gps_ifd = dict(legacy_exif[34853])
 
@@ -6838,6 +6937,8 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
                     return exif_sub[tag_id]
                 if exif_obj and tag_id in exif_obj:
                     return exif_obj[tag_id]
+                if info_exif_obj and tag_id in info_exif_obj:
+                    return info_exif_obj[tag_id]
                 return legacy_exif.get(tag_id)
 
             lat_raw = _exif_dms_to_decimal(gps_ifd.get(2), gps_ifd.get(1))
@@ -7366,15 +7467,15 @@ def run_photo_ground_truthing(
     if image_bytes and isinstance(image_bytes, (bytes, bytearray, memoryview)):
         try:
             import base64
-            import io
-            from PIL import Image
 
-            with Image.open(io.BytesIO(bytes(image_bytes))) as im:
-                im_rgb = im.convert("RGB")
-                im_rgb.thumbnail((1024, 1024))
-                buf = io.BytesIO()
-                im_rgb.save(buf, format="JPEG", quality=82, optimize=True)
-                jpeg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            jpeg_bytes = convert_heif_to_jpeg_bytes(
+                image_bytes,
+                force_jpeg=True,
+                max_dim=1024,
+                quality=82,
+            )
+            if jpeg_bytes:
+                jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
         except Exception:
             jpeg_b64 = None
 
@@ -9209,16 +9310,16 @@ def suggest_cartographic_style_with_gemini(
     if reference_image_bytes:
         try:
             import base64
-            import io
-            from PIL import Image
 
-            with Image.open(io.BytesIO(bytes(reference_image_bytes))) as im:
-                im_rgb = im.convert("RGB")
-                im_rgb.thumbnail((1024, 1024))
-                buf = io.BytesIO()
-                im_rgb.save(buf, format="JPEG", quality=82, optimize=True)
-                jpeg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64}})
+            jpeg_bytes = convert_heif_to_jpeg_bytes(
+                reference_image_bytes,
+                force_jpeg=True,
+                max_dim=1024,
+                quality=82,
+            )
+            if jpeg_bytes:
+                jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64}})
         except Exception:
             pass
 

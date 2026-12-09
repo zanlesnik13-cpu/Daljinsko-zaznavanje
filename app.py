@@ -47,6 +47,12 @@ try:
 except ImportError:
     st_searchbox = None  # type: ignore[assignment]
 
+try:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
+
 _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
@@ -132,6 +138,7 @@ from ai_pomocnik import (
     apply_incremental_layout_overrides,
     build_analysis_context_dict,
     build_replay_spec,
+    convert_heif_to_jpeg_bytes,
     execute_ai_plan,
     extract_explicit_prompt_coords,
     extract_photo_exif,
@@ -3460,7 +3467,7 @@ def _inject_tablet_no_keyboard_js() -> None:
         var acc = (inp.getAttribute('accept') || '').toLowerCase();
         if (
           acc &&
-          (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp')) &&
+          (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp') || acc.includes('.heic') || acc.includes('.heif')) &&
           !acc.includes('.geojson') &&
           !acc.includes('.json') &&
           !acc.includes('.csv')
@@ -9679,17 +9686,29 @@ def _render_cartography_fragment(
             # --- Custom Uploaded Symbol / Logo / North Arrow ---
             st.markdown(f"**{'🖼️ Lastni znak / logotip / severnica' if lang == 'sl' else '🖼️ Custom Emblem / Logo / North Arrow'}**")
             up_sym = st.file_uploader(
-                "Naložite PNG / JPG znak" if lang == "sl" else "Upload PNG / JPG symbol or logo",
-                type=["png", "jpg", "jpeg"],
+                "Naložite znak / logotip (JPG / PNG / WEBP / HEIC / HEIF)"
+                if lang == "sl"
+                else "Upload symbol or logo (JPG / PNG / WEBP / HEIC / HEIF)",
+                type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                 key="tab4_custom_sym_uploader",
             )
             if up_sym is not None:
                 _up_raw = up_sym.getvalue()
-                if _up_raw and _up_raw != st.session_state.get("tab4_custom_symbol_bytes"):
-                    st.session_state["tab4_custom_symbol_bytes"] = _up_raw
-                    st.session_state["tab4_custom_symbol_name"] = str(up_sym.name or "symbol.png")
-                    if st.session_state.get("karto_sym_mode", "none") == "none":
-                        st.session_state["karto_sym_mode"] = "logo"
+                if _up_raw:
+                    _up_sig = f"{up_sym.name}:{len(_up_raw)}:{hashlib.sha1(_up_raw).hexdigest()[:12]}"
+                    if _up_sig != st.session_state.get("tab4_custom_symbol_sig"):
+                        try:
+                            _conv_sym = convert_heif_to_jpeg_bytes(
+                                _up_raw,
+                                filename=str(up_sym.name or ""),
+                            )
+                        except Exception:
+                            _conv_sym = _up_raw
+                        st.session_state["tab4_custom_symbol_bytes"] = _conv_sym or _up_raw
+                        st.session_state["tab4_custom_symbol_name"] = str(up_sym.name or "symbol.png")
+                        st.session_state["tab4_custom_symbol_sig"] = _up_sig
+                        if st.session_state.get("karto_sym_mode", "none") == "none":
+                            st.session_state["karto_sym_mode"] = "logo"
 
             has_sym_bytes = bool(st.session_state.get("tab4_custom_symbol_bytes"))
             if has_sym_bytes:
@@ -9764,6 +9783,7 @@ def _render_cartography_fragment(
                     if st.button("🗑️ Odstrani znak" if lang == "sl" else "🗑️ Clear symbol", width="stretch", key="karto_sym_clear_btn"):
                         st.session_state["tab4_custom_symbol_bytes"] = None
                         st.session_state["tab4_custom_symbol_name"] = ""
+                        st.session_state["tab4_custom_symbol_sig"] = ""
                         _pcw = dict(st.session_state.get("_pending_carto_widget_state") or {})
                         _pcw["karto_sym_mode"] = "none"
                         st.session_state["_pending_carto_widget_state"] = _pcw
@@ -15197,7 +15217,7 @@ def _inject_tablet_readonly_dropdowns() -> None:
                         var acc = (inp.getAttribute('accept') || '').toLowerCase();
                         if (
                           acc &&
-                          (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp')) &&
+                          (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp') || acc.includes('.heic') || acc.includes('.heif')) &&
                           !acc.includes('.geojson') &&
                           !acc.includes('.json') &&
                           !acc.includes('.csv')
@@ -19167,7 +19187,7 @@ def main() -> None:
         with st.expander(t("ai_photo_expander"), expanded=False):
             up_photo = st.file_uploader(
                 t("ai_photo_upload_label"),
-                type=["jpg", "jpeg", "png", "webp"],
+                type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                 accept_multiple_files=False,
                 key=f"ws6_gnss_photo_up_{photo_nonce}",
             )
@@ -19180,11 +19200,19 @@ def main() -> None:
             )
             if up_photo is not None:
                 try:
-                    preview_photo_bytes = up_photo.getvalue()
+                    _raw_prev_photo = up_photo.getvalue()
                 except Exception:
-                    preview_photo_bytes = None
+                    _raw_prev_photo = None
+                if _raw_prev_photo:
+                    preview_exif = extract_photo_exif(_raw_prev_photo)
+                    try:
+                        preview_photo_bytes = convert_heif_to_jpeg_bytes(
+                            _raw_prev_photo,
+                            filename=str(up_photo.name or ""),
+                        )
+                    except Exception:
+                        preview_photo_bytes = _raw_prev_photo
                 if preview_photo_bytes:
-                    preview_exif = extract_photo_exif(preview_photo_bytes)
                     c_img, c_info = st.columns([0.85, 2.35], vertical_alignment="center")
                     with c_img:
                         st.image(preview_photo_bytes, width=160)
@@ -19265,7 +19293,16 @@ def main() -> None:
             if up_photo is not None:
                 try:
                     if attached_photo_bytes is None:
-                        attached_photo_bytes = up_photo.getvalue()
+                        _raw_sub_photo = up_photo.getvalue()
+                        if _raw_sub_photo:
+                            attached_photo_exif = extract_photo_exif(_raw_sub_photo)
+                            try:
+                                attached_photo_bytes = convert_heif_to_jpeg_bytes(
+                                    _raw_sub_photo,
+                                    filename=str(up_photo.name or "photo.jpg"),
+                                )
+                            except Exception:
+                                attached_photo_bytes = _raw_sub_photo
                     attached_photo_name = str(up_photo.name or "photo.jpg")
                 except Exception:
                     attached_photo_bytes = None
