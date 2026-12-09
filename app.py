@@ -133,6 +133,8 @@ from ai_pomocnik import (
     AI_EXAMPLE_PROMPTS,
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODEL_OPTIONS,
+    _deg_to_cardinal_code,
+    _deg_to_cardinal_sl,
     _is_gnss_planning_query,
     analyze_field_photo_for_gnss,
     apply_incremental_layout_overrides,
@@ -19184,6 +19186,10 @@ def main() -> None:
         gt_quick_clicked = False
         preview_photo_bytes: bytes | None = None
         preview_exif: dict[str, Any] | None = None
+        _compass_key = f"ws6_gnss_photo_compass_{photo_nonce}"
+        if _compass_key not in st.session_state:
+            st.session_state[_compass_key] = "unknown"
+
         with st.expander(t("ai_photo_expander"), expanded=False):
             up_photo = st.file_uploader(
                 t("ai_photo_upload_label"),
@@ -19191,13 +19197,7 @@ def main() -> None:
                 accept_multiple_files=False,
                 key=f"ws6_gnss_photo_up_{photo_nonce}",
             )
-            photo_compass = st.pills(
-                t("ai_photo_compass_label"),
-                options=_compass_codes,
-                default="unknown",
-                format_func=lambda code: _compass_labels.get(code, code),
-                key=f"ws6_gnss_photo_compass_{photo_nonce}",
-            )
+            _raw_prev_photo: bytes | None = None
             if up_photo is not None:
                 try:
                     _raw_prev_photo = up_photo.getvalue()
@@ -19212,41 +19212,104 @@ def main() -> None:
                         )
                     except Exception:
                         preview_photo_bytes = _raw_prev_photo
+                _cur_photo_sig = (
+                    str(up_photo.name or ""),
+                    int(getattr(up_photo, "size", len(_raw_prev_photo or b""))),
+                )
+                if _cur_photo_sig != st.session_state.get("_last_photo_sig"):
+                    st.session_state["_last_photo_sig"] = _cur_photo_sig
+                    if (
+                        isinstance(preview_exif, dict)
+                        and preview_exif.get("has_heading")
+                        and preview_exif.get("heading_deg") is not None
+                    ):
+                        _ex_hd_val = float(preview_exif["heading_deg"])
+                        st.session_state["_ws6_photo_heading_deg"] = _ex_hd_val
+                        st.session_state[_compass_key] = _deg_to_cardinal_code(_ex_hd_val)
+                    else:
+                        st.session_state["_ws6_photo_heading_deg"] = None
+                        st.session_state[_compass_key] = "unknown"
+            else:
+                st.session_state.pop("_last_photo_sig", None)
+                st.session_state.pop("_ws6_photo_heading_deg", None)
+
+            photo_compass = st.pills(
+                t("ai_photo_compass_label"),
+                options=_compass_codes,
+                format_func=lambda code: _compass_labels.get(code, code),
+                key=_compass_key,
+            ) or "unknown"
+
+            if up_photo is not None:
                 if preview_photo_bytes:
                     c_img, c_info = st.columns([0.85, 2.35], vertical_alignment="center")
                     with c_img:
                         st.image(preview_photo_bytes, width=160)
                     with c_info:
-                        if isinstance(preview_exif, dict) and preview_exif.get("has_gps"):
+                        _has_gps = bool(isinstance(preview_exif, dict) and preview_exif.get("has_gps"))
+                        _has_hd = bool(
+                            isinstance(preview_exif, dict)
+                            and preview_exif.get("has_heading")
+                            and preview_exif.get("heading_deg") is not None
+                        )
+                        _dt_s = str(preview_exif.get("captured_at") or "").strip() if isinstance(preview_exif, dict) else ""
+                        _dt_part = (
+                            (f" · Datum: {_dt_s}" if lang == "sl" else f" · Date: {_dt_s}")
+                            if _dt_s
+                            else ""
+                        )
+                        _hd_deg_f = float(preview_exif["heading_deg"]) if (_has_hd and preview_exif is not None) else 0.0
+                        _hd_short = (
+                            _deg_to_cardinal_sl(_hd_deg_f).split()[0]
+                            if lang == "sl"
+                            else _deg_to_cardinal_code(_hd_deg_f)
+                        )
+                        if _has_gps and preview_exif is not None:
                             _ex_lat = float(preview_exif["lat"])
                             _ex_lon = float(preview_exif["lon"])
                             _ex_e = preview_exif.get("d96_e")
                             _ex_n = preview_exif.get("d96_n")
-                            _badge_parts = [
-                                t(
-                                    "ai_gt_exif_detected",
-                                    lang=lang,
-                                    lat=_ex_lat,
-                                    lon=_ex_lon,
-                                    e=float(_ex_e),
-                                    n=float(_ex_n),
+                            if _ex_e is not None and _ex_n is not None:
+                                _loc_txt = (
+                                    f"📍 EXIF lokacija: {_ex_lat:.5f}°, {_ex_lon:.5f}° (D96/TM: E {float(_ex_e):.1f}, N {float(_ex_n):.1f})"
+                                    if lang == "sl"
+                                    else f"📍 EXIF location: {_ex_lat:.5f}°, {_ex_lon:.5f}° (D96/TM: E {float(_ex_e):.1f}, N {float(_ex_n):.1f})"
                                 )
-                                if (_ex_e is not None and _ex_n is not None)
-                                else t("ai_gt_exif_detected_no_d96", lang=lang, lat=_ex_lat, lon=_ex_lon)
-                            ]
-                            if preview_exif.get("heading_deg") is not None:
-                                _badge_parts.append(
-                                    t("ai_gt_exif_azimuth", lang=lang, az=float(preview_exif["heading_deg"]))
+                            else:
+                                _loc_txt = (
+                                    f"📍 EXIF lokacija: {_ex_lat:.5f}°, {_ex_lon:.5f}°"
+                                    if lang == "sl"
+                                    else f"📍 EXIF location: {_ex_lat:.5f}°, {_ex_lon:.5f}°"
                                 )
-                            if preview_exif.get("captured_at"):
-                                _badge_parts.append(
-                                    t("ai_gt_exif_date", lang=lang, dt=str(preview_exif["captured_at"]))
+                            if _has_hd:
+                                _hd_txt = (
+                                    f" · 🧭 Smer pogleda: {_hd_deg_f:.0f}° ({_hd_short})"
+                                    if lang == "sl"
+                                    else f" · 🧭 Camera heading: {_hd_deg_f:.0f}° ({_hd_short})"
                                 )
-                            st.success(" · ".join(_badge_parts))
+                            else:
+                                _hd_txt = (
+                                    " · Smer pogleda ni v EXIF"
+                                    if lang == "sl"
+                                    else " · Camera heading not in EXIF"
+                                )
+                            st.success(f"{_loc_txt}{_hd_txt}{_dt_part}")
+                        elif _has_hd:
+                            st.info(
+                                (
+                                    f"🧭 Smer pogleda zaznana iz EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ Brez EXIF GPS (uporabljena bo aktivna točka z zemljevida){_dt_part}"
+                                    if lang == "sl"
+                                    else f"🧭 Camera heading detected from EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ No EXIF GPS (active map point will be used){_dt_part}"
+                                )
+                            )
                         else:
-                            st.info(t("ai_gt_exif_missing_badge", lang=lang))
+                            st.info(
+                                "ℹ️ Brez EXIF GPS in smeri (uporabljena bo aktivna točka z zemljevida — za GPS naložite prek Datoteke ali vnesite točko na karti)"
+                                if lang == "sl"
+                                else "ℹ️ No EXIF GPS or heading (active map point will be used — upload via Files for GPS or pick a point on the map)"
+                            )
                         st.caption(
-                            f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass or 'unknown', '')})"
+                            f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass, '')})"
                         )
                         gt_quick_clicked = st.button(
                             t("ai_gt_btn_validate", lang=lang),
@@ -19255,7 +19318,7 @@ def main() -> None:
                             key=f"ws6_gt_validate_btn_{photo_nonce}",
                         )
                 else:
-                    st.caption(f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass or 'unknown', '')})")
+                    st.caption(f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass, '')})")
 
         typed_prompt = st.chat_input(
             t("ai_chat_input_placeholder"),
@@ -19310,15 +19373,36 @@ def main() -> None:
                     attached_photo_exif = extract_photo_exif(attached_photo_bytes)
                 # Reset uploader cleanly on next rerun via key nonce (never mutating active widget key!)
                 st.session_state["_ws6_photo_nonce"] = photo_nonce + 1
+                st.session_state.pop("_last_photo_sig", None)
+                st.session_state.pop("_ws6_photo_heading_deg", None)
 
             # Zapiši uporabnikovo sporočilo v zgodovino (BREZ surovih bajtov fotografije v JSON!)
             user_msg_entry: dict[str, Any] = {"role": "user", "content": incoming_prompt}
             if attached_photo_bytes:
-                if isinstance(attached_photo_exif, dict) and attached_photo_exif.get("has_gps"):
-                    user_msg_entry["photo_note"] = (
-                        f"📷 {attached_photo_name} (EXIF {float(attached_photo_exif['lat']):.5f}°, "
-                        f"{float(attached_photo_exif['lon']):.5f}°)"
+                _sub_has_gps = bool(isinstance(attached_photo_exif, dict) and attached_photo_exif.get("has_gps"))
+                _sub_hd = (
+                    float(attached_photo_exif["heading_deg"])
+                    if isinstance(attached_photo_exif, dict)
+                    and attached_photo_exif.get("heading_deg") is not None
+                    else None
+                )
+                _sub_hd_lbl = ""
+                if _sub_hd is not None and attached_compass in ("unknown", _deg_to_cardinal_code(_sub_hd)):
+                    _sub_c_short = (
+                        _deg_to_cardinal_sl(_sub_hd).split()[0]
+                        if lang == "sl"
+                        else _deg_to_cardinal_code(_sub_hd)
                     )
+                    _sub_hd_lbl = f"🧭 {_sub_hd:.0f}° ({_sub_c_short})"
+                if _sub_has_gps and attached_photo_exif is not None:
+                    _gps_part = f"EXIF {float(attached_photo_exif['lat']):.5f}°, {float(attached_photo_exif['lon']):.5f}°"
+                    user_msg_entry["photo_note"] = (
+                        f"📷 {attached_photo_name} ({_gps_part} · {_sub_hd_lbl})"
+                        if _sub_hd_lbl
+                        else f"📷 {attached_photo_name} ({_gps_part})"
+                    )
+                elif _sub_hd_lbl:
+                    user_msg_entry["photo_note"] = f"📷 {attached_photo_name} ({_sub_hd_lbl})"
                 else:
                     user_msg_entry["photo_note"] = f"📷 {attached_photo_name} ({_compass_labels.get(attached_compass, attached_compass)})"
             st.session_state["ai_chat_messages"] = prior_history + [user_msg_entry]
@@ -19604,8 +19688,12 @@ def main() -> None:
                                 parsed_plan["lat"] = float(attached_photo_exif["lat"])
                                 parsed_plan["lon"] = float(attached_photo_exif["lon"])
                                 parsed_plan["coords_locked"] = True
-                            if attached_compass == "unknown" and isinstance(attached_photo_exif, dict) and attached_photo_exif.get("heading_deg") is not None:
-                                attached_compass = f"{float(attached_photo_exif['heading_deg']):.0f}°"
+                            _gnss_compass_arg = attached_compass
+                            if isinstance(attached_photo_exif, dict) and attached_photo_exif.get("heading_deg") is not None:
+                                _ex_az_f = float(attached_photo_exif["heading_deg"])
+                                _ex_card = _deg_to_cardinal_code(_ex_az_f)
+                                if attached_compass in ("unknown", _ex_card):
+                                    _gnss_compass_arg = f"{_ex_az_f:.1f}° ({_deg_to_cardinal_sl(_ex_az_f)})"
                             _on_ai_prog(
                                 0.07,
                                 "Analiziram ovire iz priložene terenske fotografije (Gemini Vision)..."
@@ -19614,7 +19702,7 @@ def main() -> None:
                             )
                             parsed_plan["photo_obstruction"] = analyze_field_photo_for_gnss(
                                 attached_photo_bytes,
-                                compass_dir=attached_compass,
+                                compass_dir=_gnss_compass_arg,
                                 user_prompt=incoming_prompt,
                                 api_key=active_key_now,
                                 model=effective_gemini_model,

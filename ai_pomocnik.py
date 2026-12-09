@@ -6701,10 +6701,28 @@ def format_worldcover_class(code: int | None, lang: str = "sl") -> str:
 
 
 def _exif_rational_to_float(val: Any) -> float | None:
-    """Safely convert Pillow IFDRational, (num, den) tuple, or scalar to finite float."""
+    """Safely convert Pillow IFDRational, (num, den) tuple, rational string ('14523/100'), or scalar to finite float."""
     if val is None:
         return None
     try:
+        if isinstance(val, (bytes, bytearray, memoryview)):
+            val = bytes(val).decode("utf-8", errors="ignore").replace("\x00", "").strip()
+        if isinstance(val, str):
+            s = val.strip().rstrip("°").strip()
+            if not s:
+                return None
+            if "/" in s:
+                parts = s.split("/")
+                if len(parts) == 2:
+                    num = float(parts[0].strip())
+                    den = float(parts[1].strip())
+                    if den == 0.0:
+                        return None
+                    out = num / den
+                    return out if math.isfinite(out) else None
+                return None
+            out = float(s)
+            return out if math.isfinite(out) else None
         if isinstance(val, (tuple, list)):
             if len(val) >= 2:
                 num, den = float(val[0]), float(val[1])
@@ -6848,9 +6866,126 @@ def convert_heif_to_jpeg_bytes(
         return buf.getvalue()
 
 
-def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
-    """Safely extract EXIF GPS, D96/TM, altitude, compass azimuth, timestamp, and camera model.
+def _deg_to_cardinal_code(deg: float) -> str:
+    """Map compass azimuth degrees [0..360) to standard cardinal code ('N', 'E', 'S', 'W')."""
+    d = float(deg) % 360.0
+    if d >= 315.0 or d < 45.0:
+        return "N"
+    if d < 135.0:
+        return "E"
+    if d < 225.0:
+        return "S"
+    return "W"
 
+
+def _deg_to_cardinal_sl(deg: float) -> str:
+    """Map compass azimuth degrees [0..360) to bilingual Slovenian label ('S (N)', 'V (E)', 'J (S)', 'Z (W)')."""
+    code = _deg_to_cardinal_code(deg)
+    return {
+        "N": "S (N)",
+        "E": "V (E)",
+        "S": "J (S)",
+        "W": "Z (W)",
+    }[code]
+
+
+def _load_exif_from_bytes(raw_exif: bytes | bytearray | memoryview | None) -> Any | None:
+    """Safely parse raw EXIF/TIFF bytes (including ISO-BMFF 4-byte offset boxes) into PIL.Image.Exif."""
+    if not raw_exif or not isinstance(raw_exif, (bytes, bytearray, memoryview)):
+        return None
+    raw = bytes(raw_exif)
+    if len(raw) < 8:
+        return None
+    try:
+        from PIL import Image
+
+        candidates: list[bytes] = [raw]
+        for marker in (b"Exif\x00\x00", b"MM\x00*", b"II*\x00"):
+            idx = raw.find(marker, 0, min(len(raw), 32))
+            if idx > 0:
+                candidates.append(raw[idx:])
+        for cand in candidates:
+            try:
+                ex = Image.Exif()
+                ex.load(cand)
+                if len(ex) > 0:
+                    return ex
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
+
+
+def _extract_xmp_heading(xmp_blobs: Sequence[bytes | str]) -> tuple[float | None, str | None]:
+    """Extract compass azimuth (deg) and reference ('T'/'M') from XMP XML blocks."""
+    if not xmp_blobs:
+        return None, None
+    tag_priority = (
+        "exif:GPSImgDirection",
+        "GPSImgDirection",
+        "exif:GPSDestBearing",
+        "GPSDestBearing",
+        "GPano:PoseHeadingDegrees",
+        "PoseHeadingDegrees",
+        "GCamera:Direction",
+        "Camera:Direction",
+    )
+    ref_priority = (
+        "exif:GPSImgDirectionRef",
+        "GPSImgDirectionRef",
+        "exif:GPSDestBearingRef",
+        "GPSDestBearingRef",
+    )
+
+    decoded_texts: list[str] = []
+    for blob in xmp_blobs:
+        if not blob:
+            continue
+        if isinstance(blob, (bytes, bytearray, memoryview)):
+            txt = bytes(blob).decode("utf-8", errors="ignore")
+        else:
+            txt = str(blob)
+        if txt.strip():
+            decoded_texts.append(txt)
+
+    heading_deg: float | None = None
+    heading_ref: str | None = None
+
+    for txt in decoded_texts:
+        if heading_deg is None:
+            for tag in tag_priority:
+                esc = re.escape(tag)
+                attr_m = re.search(rf"(?<![A-Za-z0-9_:]){esc}\s*=\s*[\"']([^\"']+)[\"']", txt, flags=re.IGNORECASE)
+                elem_m = re.search(rf"<{esc}(?:\s+[^>]*)?>\s*([^<\s][^<]*?)\s*</{esc}>", txt, flags=re.IGNORECASE)
+                raw_val = attr_m.group(1) if attr_m else (elem_m.group(1) if elem_m else None)
+                if raw_val is not None:
+                    val_f = _exif_rational_to_float(raw_val)
+                    if val_f is not None:
+                        heading_deg = round(float(val_f) % 360.0, 1)
+                        break
+
+        if heading_ref is None:
+            for rtag in ref_priority:
+                resc = re.escape(rtag)
+                rattr = re.search(rf"(?<![A-Za-z0-9_:]){resc}\s*=\s*[\"']\s*([TM])\s*[\"']", txt, flags=re.IGNORECASE)
+                relem = re.search(rf"<{resc}(?:\s+[^>]*)?>\s*([TM])\s*</{resc}>", txt, flags=re.IGNORECASE)
+                rval = rattr.group(1) if rattr else (relem.group(1) if relem else None)
+                if rval:
+                    heading_ref = rval.upper()
+                    break
+
+        if heading_deg is not None and heading_ref is not None:
+            break
+
+    return heading_deg, heading_ref
+
+
+def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
+    """Safely extract EXIF/XMP GPS, D96/TM, altitude, compass azimuth, timestamp, and camera model.
+
+    Explicitly inspects Pillow GPS sub-IFD (``0x8825``), Exif sub-IFD (``0x8769``), raw ``pillow_heif``
+    metadata blocks, ``GPSImgDirection`` (tag 17), ``GPSDestBearing`` (tag 24), and XMP direction tags.
     Never raises on stripped, WhatsApp-recompressed, PNG, WEBP, HEIC/HEIF, or invalid image bytes.
     """
     empty: dict[str, Any] = {
@@ -6862,28 +6997,22 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
         "captured_at": None,
         "camera_model": None,
         "has_gps": False,
+        "has_heading": False,
         "d96_e": None,
         "d96_n": None,
     }
     if not image_bytes or not isinstance(image_bytes, (bytes, bytearray, memoryview)):
         return empty
 
+    raw_bytes = bytes(image_bytes)
     try:
         import io
-        from PIL import ExifTags, Image
+        from PIL import Image
 
-        with Image.open(io.BytesIO(bytes(image_bytes))) as im:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
             exif_obj = im.getexif()
-            raw_info_exif = im.info.get("exif") if isinstance(getattr(im, "info", None), dict) else None
-            info_exif_obj = None
-            if isinstance(raw_info_exif, (bytes, bytearray, memoryview)) and len(raw_info_exif) > 6:
-                try:
-                    ex_tmp = Image.Exif()
-                    ex_tmp.load(bytes(raw_info_exif))
-                    info_exif_obj = ex_tmp
-                except Exception:
-                    info_exif_obj = None
-
+            info_dict = dict(getattr(im, "info", {}) or {})
+            info_exif_obj = _load_exif_from_bytes(info_dict.get("exif"))
             if (not exif_obj or len(exif_obj) == 0) and info_exif_obj is not None:
                 exif_obj = info_exif_obj
 
@@ -6897,40 +7026,79 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
 
             gps_ifd: dict[Any, Any] = {}
             exif_sub: dict[Any, Any] = {}
-            if exif_obj:
-                try:
-                    gps_cand = exif_obj.get_ifd(ExifTags.IFD.GPSInfo)
-                    if isinstance(gps_cand, dict):
-                        gps_ifd = dict(gps_cand)
-                except Exception:
-                    pass
-                try:
-                    sub_cand = exif_obj.get_ifd(ExifTags.IFD.Exif)
-                    if isinstance(sub_cand, dict):
-                        exif_sub = dict(sub_cand)
-                except Exception:
-                    pass
 
-            if info_exif_obj is not None:
+            def _absorb_exif_container(cand_exif: Any) -> None:
+                nonlocal gps_ifd, exif_sub
+                if not cand_exif:
+                    return
                 if not gps_ifd:
                     try:
-                        gps_cand_2 = info_exif_obj.get_ifd(ExifTags.IFD.GPSInfo)
-                        if isinstance(gps_cand_2, dict):
-                            gps_ifd = dict(gps_cand_2)
+                        gps_cand = cand_exif.get_ifd(0x8825)
+                        if isinstance(gps_cand, dict) and gps_cand:
+                            gps_ifd = dict(gps_cand)
                     except Exception:
                         pass
                 if not exif_sub:
                     try:
-                        sub_cand_2 = info_exif_obj.get_ifd(ExifTags.IFD.Exif)
-                        if isinstance(sub_cand_2, dict):
-                            exif_sub = dict(sub_cand_2)
+                        sub_cand = cand_exif.get_ifd(0x8769)
+                        if isinstance(sub_cand, dict) and sub_cand:
+                            exif_sub = dict(sub_cand)
                     except Exception:
                         pass
+
+            _absorb_exif_container(exif_obj)
+            _absorb_exif_container(info_exif_obj)
+
+            xmp_blobs: list[bytes | str] = []
+            for xk in ("xmp", "XML:com.adobe.xmp"):
+                xv = info_dict.get(xk)
+                if xv:
+                    xmp_blobs.append(xv)
+
+            heif_extra_exif = None
+            if is_heif_image(raw_bytes) and (not gps_ifd or not exif_sub or not xmp_blobs):
+                try:
+                    import pillow_heif
+
+                    heif_img = pillow_heif.open_heif(io.BytesIO(raw_bytes))
+                    h_info = dict(getattr(heif_img, "info", {}) or {})
+                    if h_info.get("exif"):
+                        heif_extra_exif = _load_exif_from_bytes(h_info.get("exif"))
+                        _absorb_exif_container(heif_extra_exif)
+                    if h_info.get("xmp"):
+                        xmp_blobs.append(h_info["xmp"])
+                    for meta_item in (h_info.get("metadata") or []):
+                        if not isinstance(meta_item, dict):
+                            continue
+                        m_type = str(meta_item.get("type") or "").lower()
+                        m_data = meta_item.get("data")
+                        if not m_data:
+                            continue
+                        if "exif" in m_type and (not gps_ifd or not exif_sub):
+                            m_exif = _load_exif_from_bytes(m_data)
+                            if heif_extra_exif is None and m_exif is not None:
+                                heif_extra_exif = m_exif
+                            _absorb_exif_container(m_exif)
+                        elif "xmp" in m_type or (isinstance(m_data, (bytes, bytearray)) and (b"xmpmeta" in m_data or b"<rdf:RDF" in m_data)):
+                            xmp_blobs.append(m_data)
+                except Exception:
+                    pass
 
             if not gps_ifd and exif_obj and isinstance(exif_obj.get(34853), dict):
                 gps_ifd = dict(exif_obj[34853])
             if not gps_ifd and isinstance(legacy_exif.get(34853), dict):
                 gps_ifd = dict(legacy_exif[34853])
+
+            if not xmp_blobs:
+                for start_tag, end_tag in ((b"<x:xmpmeta", b"</x:xmpmeta>"), (b"<rdf:RDF", b"</rdf:RDF>")):
+                    s_idx = raw_bytes.find(start_tag)
+                    if s_idx != -1:
+                        e_idx = raw_bytes.find(end_tag, s_idx)
+                        if e_idx != -1:
+                            xmp_blobs.append(raw_bytes[s_idx : e_idx + len(end_tag)])
+                        else:
+                            xmp_blobs.append(raw_bytes[s_idx : s_idx + 16384])
+                        break
 
             def _get_tag(tag_id: int) -> Any:
                 if exif_sub and tag_id in exif_sub:
@@ -6939,6 +7107,8 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
                     return exif_obj[tag_id]
                 if info_exif_obj and tag_id in info_exif_obj:
                     return info_exif_obj[tag_id]
+                if heif_extra_exif and tag_id in heif_extra_exif:
+                    return heif_extra_exif[tag_id]
                 return legacy_exif.get(tag_id)
 
             lat_raw = _exif_dms_to_decimal(gps_ifd.get(2), gps_ifd.get(1))
@@ -6984,6 +7154,17 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
                 heading_out = round(float(hd_val) % 360.0, 1)
                 href_s = _exif_decode_str(gps_ifd.get(16)).upper()
                 heading_ref_out = href_s if href_s in ("T", "M") else None
+            else:
+                bearing_val = _exif_rational_to_float(gps_ifd.get(24))
+                if bearing_val is not None:
+                    heading_out = round(float(bearing_val) % 360.0, 1)
+                    bref_s = _exif_decode_str(gps_ifd.get(23)).upper()
+                    heading_ref_out = bref_s if bref_s in ("T", "M") else None
+                else:
+                    xmp_hd, xmp_ref = _extract_xmp_heading(xmp_blobs)
+                    if xmp_hd is not None:
+                        heading_out = xmp_hd
+                        heading_ref_out = xmp_ref
 
             captured_out: str | None = None
             for dt_tag in (36867, 36868, 306):
@@ -7019,6 +7200,7 @@ def extract_photo_exif(image_bytes: bytes | None) -> dict[str, Any]:
                 "captured_at": captured_out,
                 "camera_model": cam_out,
                 "has_gps": bool(has_gps),
+                "has_heading": bool(heading_out is not None),
                 "d96_e": d96_e_out,
                 "d96_n": d96_n_out,
             }
@@ -7435,9 +7617,17 @@ def run_photo_ground_truthing(
         )
 
     compass_deg_map = {"N": 0.0, "E": 90.0, "S": 180.0, "W": 270.0}
-    heading_deg: float | None = exif_data.get("heading_deg")
-    if heading_deg is None and str(compass_override or "") in compass_deg_map:
-        heading_deg = float(compass_deg_map[str(compass_override)])
+    raw_exif_heading = exif_data.get("heading_deg")
+    heading_deg: float | None = float(raw_exif_heading) if raw_exif_heading is not None else None
+    cov_s = str(compass_override or "unknown").strip()
+    if heading_deg is not None:
+        exif_card = _deg_to_cardinal_code(heading_deg)
+        if cov_s in compass_deg_map and cov_s != exif_card:
+            heading_deg = float(compass_deg_map[cov_s])
+        elif cov_s == "360":
+            heading_deg = None
+    elif cov_s in compass_deg_map:
+        heading_deg = float(compass_deg_map[cov_s])
 
     sat_ctx = fetch_ground_truth_satellite_context(
         eff_lat,
