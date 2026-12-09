@@ -3456,11 +3456,25 @@ def _inject_tablet_no_keyboard_js() -> None:
           el.setAttribute('inputmode', 'none');
         }
       });
+      doc.querySelectorAll('div[data-testid="stFileUploader"] input[type="file"], input[data-testid="stFileUploaderDropzoneInput"]').forEach((inp) => {
+        var acc = (inp.getAttribute('accept') || '').toLowerCase();
+        if (
+          acc &&
+          (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp')) &&
+          !acc.includes('.geojson') &&
+          !acc.includes('.json') &&
+          !acc.includes('.csv')
+        ) {
+          if (acc !== 'image/*') {
+            inp.setAttribute('accept', 'image/*');
+          }
+        }
+      });
     }
     lockSelectInputs();
     if (!window.parent.__dzNoKbdObserver) {
       const observer = new MutationObserver(lockSelectInputs);
-      observer.observe(doc.body, { childList: true, subtree: true });
+      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['readonly', 'inputmode', 'accept'] });
       window.parent.__dzNoKbdObserver = observer;
     }
   } catch (e) {}
@@ -15176,8 +15190,27 @@ def _inject_tablet_readonly_dropdowns() -> None:
                     el.style.userSelect = 'none';
                     el.style.webkitUserSelect = 'none';
                   }
+                  function fixImageUploaders(root) {
+                    (root || document)
+                      .querySelectorAll('div[data-testid="stFileUploader"] input[type="file"], input[data-testid="stFileUploaderDropzoneInput"]')
+                      .forEach(function (inp) {
+                        var acc = (inp.getAttribute('accept') || '').toLowerCase();
+                        if (
+                          acc &&
+                          (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp')) &&
+                          !acc.includes('.geojson') &&
+                          !acc.includes('.json') &&
+                          !acc.includes('.csv')
+                        ) {
+                          if (acc !== 'image/*') {
+                            inp.setAttribute('accept', 'image/*');
+                          }
+                        }
+                      });
+                  }
                   function lockAll(root) {
                     (root || document).querySelectorAll(SEL).forEach(lockOne);
+                    fixImageUploaders(root);
                   }
                   window.__dzLockSelectInputs = lockAll;
                   lockAll(document);
@@ -15186,7 +15219,7 @@ def _inject_tablet_readonly_dropdowns() -> None:
                     childList: true,
                     subtree: true,
                     attributes: true,
-                    attributeFilter: ['readonly', 'inputmode']
+                    attributeFilter: ['readonly', 'inputmode', 'accept']
                   });
                   document.addEventListener('focusin', function (ev) {
                     const t = ev.target;
