@@ -2914,12 +2914,12 @@ def render_geodetic_map(
                 row1_left = f"Koordinatni sistem: {crs_title}  |  Merilo: M ≈ 1 : {format_metric_number(scale_denom)}"
                 row1_right = f"Prostorska ločljivost: {resolution_m:.0f} m  |  Mreža: {format_metric_number(eff_grid_m)} m"
                 row2_left = f"Senzor in datum: {sensor_label}" + (f" ({date_label})" if date_label else "")
-                row2_right = f"Vir podatkov: {data_source}  |  Izdelano: {today_str}"
+                row2_right = f"Vir podatkov: {data_source}  |  GeoSat Plan  |  {today_str}"
             else:
                 row1_left = f"Coordinate System: {crs_title}  |  Scale: M ≈ 1 : {format_metric_number(scale_denom)}"
                 row1_right = f"Spatial Resolution: {resolution_m:.0f} m  |  Grid: {format_metric_number(eff_grid_m)} m"
                 row2_left = f"Sensor & Date: {sensor_label}" + (f" ({date_label})" if date_label else "")
-                row2_right = f"Data Source: {data_source}  |  Created: {today_str}"
+                row2_right = f"Data Source: {data_source}  |  GeoSat Plan  |  {today_str}"
 
             fig.text(0.036, footer_y + footer_h * 0.68, row1_left, fontsize=7.5, fontweight="bold", color=sty["text_primary"], ha="left", va="center")
             fig.text(0.964, footer_y + footer_h * 0.68, row1_right, fontsize=7.4, color=sty["text_secondary"], ha="right", va="center")
@@ -2952,7 +2952,7 @@ def render_geodetic_map(
                     "Title": eff_title,
                     "Author": eff_author,
                     "Subject": f"{sensor_label} | {crs_title}",
-                    "Creator": "Daljinsko zaznavanje — QGIS-Style Geodetic Composer",
+                    "Creator": "GeoSat Plan — QGIS-Style Geodetic Composer",
                 },
             )
             pdf_bytes = buf_pdf.getvalue()

@@ -2208,3 +2208,248 @@ def gee_fetch_print_raster(
     }
 
 
+# ---------------------------------------------------------------------------
+# 9. Meta / WRI Global Canopy Height (1 m) for 3D GNSS Obstruction Modeling
+# ---------------------------------------------------------------------------
+META_CANOPY_HEIGHT_COLLECTION: str = "projects/meta-forest-monitoring-okw37/assets/CanopyHeight"
+
+
+def _fetch_meta_canopy_height_grid_uncached(
+    lat: float,
+    lon: float,
+    radius_m: float = 350.0,
+    grid_res_m: float = 5.0,
+    target_epsg: str | None = None,
+    timeout_s: float = 8.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Fetch Meta/WRI 1 m Global Canopy Height mosaic max-reduced to a local ``grid_res_m`` grid.
+
+    Returns ``(height_m_2d, x_coords, y_coords)`` in ``target_epsg`` (float32, filtered `< 2.0 m -> 0.0`,
+    clamped `[2.0, 45.0]`), or ``None`` if GEE is unavailable or exceeds ``timeout_s``.
+    """
+    if not _EE_IMPORT_OK or ee is None:
+        return None
+    if not ensure_gee_initialized():
+        return None
+
+    t0 = time.monotonic()
+    eff_timeout = max(2.0, min(15.0, float(timeout_s)))
+    prev_deadline_ms = 90000
+    try:
+        from pyproj import Transformer
+
+        if not target_epsg:
+            zone = max(1, min(60, int(math.floor((float(lon) + 180.0) / 6.0)) + 1))
+            target_epsg = f"EPSG:{(32600 if float(lat) >= 0.0 else 32700) + zone}"
+        crs_str = str(target_epsg)
+        tr = Transformer.from_crs("EPSG:4326", crs_str, always_xy=True)
+        sta_e, sta_n = tr.transform(float(lon), float(lat))
+
+        r_f = max(50.0, float(radius_m))
+        res_f = max(1.0, float(grid_res_m))
+        x_coords = np.arange(float(sta_e) - r_f, float(sta_e) + r_f + 1e-6, res_f, dtype=np.float64)
+        y_coords = np.arange(float(sta_n) + r_f, float(sta_n) - r_f - 1e-6, -res_f, dtype=np.float64)
+        ny, nx = int(y_coords.size), int(x_coords.size)
+        if ny <= 0 or nx <= 0 or ny * nx > 160_000:
+            return None
+
+        _configure_ee_deadline(int(eff_timeout * 1000))
+
+        # Mosaic Meta/WRI 1 m canopy height and max-reduce onto the target 5 m grid
+        # so narrow 1–2 m roadside trees and avenues are preserved.
+        canopy_img = (
+            ee.ImageCollection(META_CANOPY_HEIGHT_COLLECTION)
+            .mosaic()
+            .select(0)
+            .unmask(0)
+            .toFloat()
+            .reduceResolution(reducer=ee.Reducer.max(), maxPixels=256)
+            .reproject(crs=crs_str, scale=res_f)
+        )
+
+        # Grid affine transform (north-up, pixel-center aligned with x_coords/y_coords)
+        x_origin = float(x_coords[0]) - 0.5 * res_f
+        y_origin = float(y_coords[0]) + 0.5 * res_f
+
+        raw_arr: np.ndarray | None = None
+        if hasattr(ee.data, "computePixels"):
+            try:
+                raw_bytes = ee.data.computePixels(
+                    {
+                        "expression": canopy_img,
+                        "fileFormat": "NPY",
+                        "grid": {
+                            "dimensions": {"width": nx, "height": ny},
+                            "affineTransform": {
+                                "scaleX": res_f,
+                                "shearX": 0.0,
+                                "translateX": x_origin,
+                                "shearY": 0.0,
+                                "scaleY": -res_f,
+                                "translateY": y_origin,
+                            },
+                            "crsCode": crs_str,
+                        },
+                    }
+                )
+                if raw_bytes:
+                    loaded = np.load(io.BytesIO(raw_bytes), allow_pickle=False)
+                    if loaded.dtype.names:
+                        raw_arr = np.asarray(loaded[loaded.dtype.names[0]], dtype=np.float32)
+                    else:
+                        raw_arr = np.asarray(loaded, dtype=np.float32)
+            except Exception as cp_exc:
+                logger.debug("Meta canopy computePixels failed, trying getDownloadURL: %s", cp_exc)
+                raw_arr = None
+
+        if raw_arr is None and (time.monotonic() - t0) < (eff_timeout - 1.0):
+            region_m = ee.Geometry.Rectangle(
+                [x_origin, y_origin - ny * res_f, x_origin + nx * res_f, y_origin],
+                proj=crs_str,
+                geodesic=False,
+            )
+            dl_url = canopy_img.getDownloadURL(
+                {
+                    "region": region_m,
+                    "dimensions": f"{nx}x{ny}",
+                    "crs": crs_str,
+                    "format": "NPY",
+                }
+            )
+            rem_t = max(1.5, eff_timeout - (time.monotonic() - t0))
+            resp = requests.get(dl_url, timeout=rem_t)
+            resp.raise_for_status()
+            loaded = np.load(io.BytesIO(resp.content), allow_pickle=False)
+            if loaded.dtype.names:
+                raw_arr = np.asarray(loaded[loaded.dtype.names[0]], dtype=np.float32)
+            else:
+                raw_arr = np.asarray(loaded, dtype=np.float32)
+
+        if raw_arr is None:
+            return None
+
+        arr_2d = np.squeeze(raw_arr)
+        if arr_2d.ndim != 2 or arr_2d.shape != (ny, nx):
+            if arr_2d.ndim == 2 and arr_2d.size > 0:
+                from PIL import Image
+
+                im_h = Image.fromarray(arr_2d.astype(np.float32), mode="F").resize(
+                    (nx, ny), resample=Image.Resampling.NEAREST
+                )
+                arr_2d = np.asarray(im_h, dtype=np.float32)
+            else:
+                return None
+
+        # Clean NaN/Inf, filter noise < 2.0 m (grass/low shrubs -> 0.0 m), clamp 2.0–45.0 m
+        arr_2d = np.where(np.isfinite(arr_2d), arr_2d, 0.0).astype(np.float32)
+        arr_2d = np.where(arr_2d >= 2.0, np.clip(arr_2d, 2.0, 45.0), 0.0).astype(np.float32)
+        return arr_2d, x_coords, y_coords
+    except Exception as exc:
+        logger.debug("Meta/WRI 1m Canopy Height fetch skipped/failed: %s", exc)
+        return None
+    finally:
+        try:
+            _configure_ee_deadline(prev_deadline_ms)
+        except Exception:
+            pass
+
+
+try:
+    import streamlit as _st_meta  # type: ignore
+except Exception:
+    _st_meta = None  # type: ignore
+
+if _st_meta is not None and hasattr(_st_meta, "cache_data"):
+
+    @_st_meta.cache_data(ttl=86400, show_spinner=False)
+    def _fetch_meta_canopy_height_cached(
+        lat_r: float,
+        lon_r: float,
+        radius_i: int,
+        res_i: int,
+        crs_str: str,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        return _fetch_meta_canopy_height_grid_uncached(
+            lat_r,
+            lon_r,
+            radius_m=float(radius_i),
+            grid_res_m=float(res_i),
+            target_epsg=crs_str,
+            timeout_s=8.0,
+        )
+
+else:
+
+    def _fetch_meta_canopy_height_cached(
+        lat_r: float,
+        lon_r: float,
+        radius_i: int,
+        res_i: int,
+        crs_str: str,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        return _fetch_meta_canopy_height_grid_uncached(
+            lat_r,
+            lon_r,
+            radius_m=float(radius_i),
+            grid_res_m=float(res_i),
+            target_epsg=crs_str,
+            timeout_s=8.0,
+        )
+
+
+def fetch_meta_canopy_height_grid(
+    lat: float,
+    lon: float,
+    radius_m: float = 350.0,
+    grid_res_m: float = 5.0,
+    *,
+    target_epsg: str | None = None,
+    x_coords: np.ndarray | None = None,
+    y_coords: np.ndarray | None = None,
+    timeout_s: float = 8.0,
+) -> np.ndarray | None:
+    """Fast cached Meta/WRI 1 m Global Canopy Height grid aligned to the local ``5 m`` GNSS grid.
+
+    Gracefully returns ``None`` if GEE is unavailable or times out within ``timeout_s`` (default 8 s).
+    """
+    if not _EE_IMPORT_OK or ee is None:
+        return None
+    if not ensure_gee_initialized():
+        return None
+
+    crs_str = str(target_epsg) if target_epsg else ""
+    if not crs_str:
+        zone = max(1, min(60, int(math.floor((float(lon) + 180.0) / 6.0)) + 1))
+        crs_str = f"EPSG:{(32600 if float(lat) >= 0.0 else 32700) + zone}"
+
+    lat_r = round(float(lat), 4)
+    lon_r = round(float(lon), 4)
+    r_i = int(round(max(50.0, float(radius_m))))
+    res_i = int(round(max(1.0, float(grid_res_m))))
+
+    try:
+        res_tup = _fetch_meta_canopy_height_cached(lat_r, lon_r, r_i, res_i, crs_str)
+    except Exception:
+        res_tup = _fetch_meta_canopy_height_grid_uncached(
+            float(lat),
+            float(lon),
+            radius_m=float(radius_m),
+            grid_res_m=float(grid_res_m),
+            target_epsg=crs_str,
+            timeout_s=timeout_s,
+        )
+    if res_tup is None:
+        return None
+
+    arr_2d, gx, gy = res_tup
+    if x_coords is not None and y_coords is not None:
+        xv = np.asarray(x_coords, dtype=np.float64)
+        yv = np.asarray(y_coords, dtype=np.float64)
+        if arr_2d.shape != (yv.size, xv.size) and gx.size > 0 and gy.size > 0:
+            ix = np.argmin(np.abs(gx[:, None] - xv[None, :]), axis=0)
+            iy = np.argmin(np.abs(gy[:, None] - yv[None, :]), axis=0)
+            arr_2d = arr_2d[np.ix_(iy, ix)].copy()
+    return arr_2d.astype(np.float32, copy=False)
+
+
+

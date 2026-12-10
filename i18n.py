@@ -7,8 +7,8 @@ from typing import Any
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "sl": {
         # App chrome & header
-        "page_title": "Daljinsko zaznavanje — Sentinel-2 / Landsat / SAR (SLO)",
-        "app_title": "Daljinsko zaznavanje",
+        "page_title": "GeoSat Plan",
+        "app_title": "GeoSat Plan",
         "app_subtitle": (
             "Geodetsko natančna obdelava posnetkov Sentinel-2 L2A, Landsat C2 L2 (1984–danes) in "
             "Sentinel-1 SAR RTC v D96/TM (EPSG:3794) ter UTM 33N (EPSG:32633)."
@@ -598,7 +598,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "carto_layer_tab6_ai": "Zavihek 6 (AI) · {title}",
         # Phase 4: Built-in AI EO Assistant (Tab 6)
         "tab6": "🤖 AI Pomočnik",
-        "ai_header": "🤖 AI Pomočnik za daljinsko zaznavanje",
+        "ai_header": "🤖 GeoSat Plan — AI Pomočnik",
         "ai_intro": (
             "Opišite želeno satelitsko analizo v naravnem jeziku (slovensko ali angleško). "
             "AI Pomočnik samodejno izbere ustrezen senzor (**Sentinel-2**, **Landsat 1984+**, **Sentinel-1 SAR**), "
@@ -637,7 +637,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_models_check_err": "Napaka pri preverjanju modelov na Gemini API: {err}",
         "ai_models_live_select_label": "Razpoložljivi modeli na vašem API ključu (kliknite za izbiro):",
         "ai_chat_new_btn": "🗑️ Nov pogovor",
-        "ai_chat_welcome_title": "Pozdravljeni! Sem vaš geodetski AI agent za daljinsko zaznavanje.",
+        "ai_chat_welcome_title": "Pozdravljeni! Sem vaš GeoSat Plan geodetski AI pomočnik.",
         "ai_chat_welcome_body": (
             "Opišite želeno satelitsko analizo v naravnem jeziku (poplave SAR, požarišča dNBR, NDVI/NDWI/NDSI/LST, "
             "večletne časovne vrste) ali pa mi postavite poljubno vprašanje o geodeziji, senzorjih in izračunanih rezultatih."
@@ -1143,8 +1143,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "en": {
         # App chrome & header
-        "page_title": "Remote Sensing — Sentinel-2 / Landsat / SAR (SLO)",
-        "app_title": "Remote Sensing",
+        "page_title": "GeoSat Plan",
+        "app_title": "GeoSat Plan",
         "app_subtitle": (
             "Geodetically accurate Sentinel-2 L2A, Landsat C2 L2 (1984–present), and Sentinel-1 SAR RTC "
             "processing in D96/TM (EPSG:3794) and UTM 33N (EPSG:32633)."
@@ -1734,7 +1734,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "carto_layer_tab6_ai": "Tab 6 (AI) · {title}",
         # Phase 4: Built-in AI EO Assistant (Tab 6)
         "tab6": "🤖 AI Assistant",
-        "ai_header": "🤖 AI Remote Sensing Assistant",
+        "ai_header": "🤖 GeoSat Plan — AI Assistant",
         "ai_intro": (
             "Describe your satellite analysis in natural language (Slovenian or English). "
             "The AI Assistant automatically selects the right sensor (**Sentinel-2**, **Landsat 1984+**, **Sentinel-1 SAR**), "
@@ -1773,7 +1773,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_models_check_err": "Failed to fetch available Gemini models: {err}",
         "ai_models_live_select_label": "Available models on your API key (click to select):",
         "ai_chat_new_btn": "🗑️ New Chat",
-        "ai_chat_welcome_title": "Welcome! I'm your Geodetic Earth Observation AI Agent.",
+        "ai_chat_welcome_title": "Welcome! I'm your GeoSat Plan Geodetic AI Assistant.",
         "ai_chat_welcome_body": (
             "Describe any satellite analysis in natural language (SAR floods, dNBR wildfires, NDVI/NDWI/NDSI/LST, "
             "multi-decade time series) or ask follow-up questions about geodesy, sensors, and your computed results."

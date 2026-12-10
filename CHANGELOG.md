@@ -22,7 +22,26 @@ NA VRH te datoteke (takoj pod črto `---`) v naslednji predlogi:
 
 # Dnevnik sprememb (`CHANGELOG.md`)
 
-Kronološki pregled razvoja geodetske spletne platforme **Daljinsko zaznavanje in GNSS planiranje**, urejen po datumih (najnovejše spremembe na vrhu) po zgledu standarda *Keep a Changelog*.
+Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen po datumih (najnovejše spremembe na vrhu) po zgledu standarda *Keep a Changelog*.
+
+---
+
+## [2026-12-10] — Preimenovanje v GeoSat Plan, 3D OSM drevesa + Meta/WRI 1 m Canopy in dinamična detekcija sprememb
+
+### Dodano (`Added`)
+- **Preimenovanje aplikacije v `GeoSat Plan`** v naslovu brskalnika (`st.set_page_config`), glavnem naslovu vmesnika (`SL`/`EN`), AI pomočniku, tehnični nogi tiskalnih kart (`kartografija.py`) in dokumentaciji (`README.md`).
+- **OSM posamezna drevesa in drevoredi v GNSS planiranju:** razširjena enojna poizvedba Overpass (`_fetch_osm_obstacles`) z `node["natural"="tree"]` (privzeto `9.5 m`, krog `3.5 m`) in `way["natural"="tree_row"]` (privzeto `11.0 m`, pas `4 m`) na `5 m` mreži (`_rasterize_osm_trees_5m`).
+- **Meta / WRI Global Canopy Height (1 m) preko Google Earth Engine:** nov predpomnjeni pomočnik `fetch_meta_canopy_height_grid` v `gee_engine.py` (`projects/meta-forest-monitoring-okw37/assets/CanopyHeight`, max-redukcija na `5 m` mrežo, filter `< 2.0 m → 0 m`, omejitev `2–45 m`, varna časovna omejitev `8 s`).
+- **Dinamična detekcija sprememb (`compute_dynamic_change_detection`):** navzkrižna preverba statičnih krošenj in OSM stavb proti zadnjemu jasnemu **Sentinel-2 L2A** (`NDVI` in `NDBI`) — zaznava verjetnega nedavnega poseka (`cleared_canopy_mask` z dinamičnim znižanjem višine krošenj na `0 m`) in možnih novogradenj izven OSM (`new_building_mask`), z oznako opozorila v okolju 4 in kontekstu AI pomočnika.
+
+### Izboljšano (`Changed / Improved`)
+- Združevanje virov krošenj v `classify_surface_obstruction_heights` z `np.maximum.reduce([meta_canopy_grid, osm_tree_grid, worldcover_tree_grid])` ter dinamični opis aktivnih virov modela ovir v okolju **GNSS planiranje** in kartici AI pomočnika.
+
+### Popravljeno (`Fixed`)
+- Preprečevanje lažnih ovir krošenj na območjih nedavnega poseka ter ohranjena polna odprtost stadionov, cest in trgov (`SVF ≥ 75 %`).
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `i18n.py`, `kartografija.py`, `gnss_plan.py`, `gee_engine.py`, `ai_pomocnik.py`, `README.md`, `CHANGELOG.md`
 
 ---
 

@@ -811,9 +811,28 @@ def _stitch_osm_segments(segments: list[list[tuple[float, float]]]) -> list[list
     return rings
 
 
-def _parse_overpass_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Extract building footprints (`outer` + optional `inner` rings) and heights from Overpass `out geom` JSON."""
+def _parse_osm_tree_height(tags: dict[str, Any] | None, default_m: float = 9.5) -> float:
+    """Estimate realistic tree height (m) from OSM ``height`` tag or sensible default."""
+    if not isinstance(tags, dict):
+        return float(default_m)
+    raw_h = tags.get("height") or tags.get("est_height")
+    if raw_h is not None:
+        m = re.search(r"(\d+(?:[.,]\d+)?)", str(raw_h))
+        if m:
+            try:
+                val = float(m.group(1).replace(",", "."))
+                if 2.0 <= val <= 45.0:
+                    return val
+            except ValueError:
+                pass
+    return float(default_m)
+
+
+def _parse_overpass_obstacles(elements: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Extract building footprints, individual trees, and tree rows from Overpass ``out geom`` JSON."""
     buildings: list[dict[str, Any]] = []
+    trees: list[dict[str, Any]] = []
+    tree_rows: list[dict[str, Any]] = []
     seen_ids: set[tuple[str, int]] = set()
 
     for el in elements:
@@ -822,9 +841,42 @@ def _parse_overpass_buildings(elements: list[dict[str, Any]]) -> list[dict[str, 
         el_type = str(el.get("type") or "")
         el_id = int(el.get("id") or 0)
         tags = el.get("tags") or {}
-        if not isinstance(tags, dict) or "building" not in tags:
+        if not isinstance(tags, dict):
             continue
         if (el_type, el_id) in seen_ids and el_id != 0:
+            continue
+
+        nat = str(tags.get("natural") or "").strip().lower()
+
+        if el_type == "node" and nat == "tree" and "lon" in el and "lat" in el:
+            seen_ids.add((el_type, el_id))
+            trees.append(
+                {
+                    "lon": float(el["lon"]),
+                    "lat": float(el["lat"]),
+                    "height_m": _parse_osm_tree_height(tags, default_m=9.5),
+                }
+            )
+            continue
+
+        if el_type == "way" and nat == "tree_row":
+            seen_ids.add((el_type, el_id))
+            geom = el.get("geometry") or []
+            pts = [
+                (float(pt["lon"]), float(pt["lat"]))
+                for pt in geom
+                if isinstance(pt, dict) and "lon" in pt and "lat" in pt
+            ]
+            if len(pts) >= 2:
+                tree_rows.append(
+                    {
+                        "coords_4326": pts,
+                        "height_m": _parse_osm_tree_height(tags, default_m=11.0),
+                    }
+                )
+            continue
+
+        if "building" not in tags:
             continue
         seen_ids.add((el_type, el_id))
 
@@ -881,27 +933,47 @@ def _parse_overpass_buildings(elements: list[dict[str, Any]]) -> list[dict[str, 
                         }
                     )
 
-    return buildings
+    return {"buildings": buildings, "trees": trees, "tree_rows": tree_rows}
 
 
-def _parse_osm_v06_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Extract building footprints from official OSM v0.6 `/api/0.6/map.json` response."""
+def _parse_overpass_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Backward-compatible wrapper returning building footprints from Overpass JSON."""
+    return _parse_overpass_obstacles(elements)["buildings"]
+
+
+def _parse_osm_v06_obstacles(elements: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Extract building footprints, individual trees, and tree rows from OSM v0.6 ``map.json``."""
     nodes_by_id: dict[int, tuple[float, float]] = {}
     ways_by_id: dict[int, list[int]] = {}
     way_elems: list[dict[str, Any]] = []
     rel_elems: list[dict[str, Any]] = []
+    tree_row_elems: list[dict[str, Any]] = []
+    trees: list[dict[str, Any]] = []
 
     for el in elements:
         if not isinstance(el, dict):
             continue
         et = el.get("type")
         if et == "node" and "id" in el and "lon" in el and "lat" in el:
-            nodes_by_id[int(el["id"])] = (float(el["lon"]), float(el["lat"]))
+            lon_v, lat_v = float(el["lon"]), float(el["lat"])
+            nodes_by_id[int(el["id"])] = (lon_v, lat_v)
+            tags = el.get("tags") or {}
+            if isinstance(tags, dict) and str(tags.get("natural") or "").strip().lower() == "tree":
+                trees.append(
+                    {
+                        "lon": lon_v,
+                        "lat": lat_v,
+                        "height_m": _parse_osm_tree_height(tags, default_m=9.5),
+                    }
+                )
         elif et == "way" and "id" in el:
             ways_by_id[int(el["id"])] = [int(nid) for nid in (el.get("nodes") or [])]
             tags = el.get("tags") or {}
-            if isinstance(tags, dict) and "building" in tags:
-                way_elems.append(el)
+            if isinstance(tags, dict):
+                if "building" in tags:
+                    way_elems.append(el)
+                elif str(tags.get("natural") or "").strip().lower() == "tree_row":
+                    tree_row_elems.append(el)
         elif et == "relation":
             tags = el.get("tags") or {}
             if isinstance(tags, dict) and "building" in tags:
@@ -920,6 +992,18 @@ def _parse_osm_v06_buildings(elements: list[dict[str, Any]]) -> list[dict[str, A
                     "inner_rings_4326": [],
                     "height_m": _parse_osm_building_height(tags),
                     "building_type": str(tags.get("building") or "yes").strip().lower(),
+                }
+            )
+
+    tree_rows: list[dict[str, Any]] = []
+    for tr_el in tree_row_elems:
+        tags = tr_el.get("tags") or {}
+        pts = [nodes_by_id[nid] for nid in ways_by_id.get(int(tr_el["id"]), []) if nid in nodes_by_id]
+        if len(pts) >= 2:
+            tree_rows.append(
+                {
+                    "coords_4326": pts,
+                    "height_m": _parse_osm_tree_height(tags, default_m=11.0),
                 }
             )
 
@@ -954,15 +1038,20 @@ def _parse_osm_v06_buildings(elements: list[dict[str, Any]]) -> list[dict[str, A
                     }
                 )
 
-    return buildings
+    return {"buildings": buildings, "trees": trees, "tree_rows": tree_rows}
 
 
-def _fetch_osm_buildings_uncached(
+def _parse_osm_v06_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Backward-compatible wrapper returning building footprints from OSM v0.6 JSON."""
+    return _parse_osm_v06_obstacles(elements)["buildings"]
+
+
+def _fetch_osm_obstacles_uncached(
     lat: float,
     lon: float,
     radius_m: float = 380.0,
 ) -> dict[str, Any]:
-    """Fetch real OSM building footprints + heights via Overpass mirrors or OSM v0.6 API fallback."""
+    """Fetch OSM buildings, individual trees (``natural=tree``), and tree rows (``natural=tree_row``) in one query."""
     lat_f = float(lat)
     lon_f = float(lon)
     r_m = max(100.0, float(radius_m))
@@ -978,10 +1067,12 @@ def _fetch_osm_buildings_uncached(
         "(\n"
         f'  way["building"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
         f'  relation["building"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
+        f'  node["natural"="tree"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
+        f'  way["natural"="tree_row"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
         ");\n"
         "out geom;"
     )
-    headers = {"User-Agent": "GeoSAT-GNSS-Planner/1.0"}
+    headers = {"User-Agent": "GeoSat-Plan-GNSS/1.0"}
 
     for ep_url in _OSM_OVERPASS_ENDPOINTS:
         try:
@@ -989,7 +1080,7 @@ def _fetch_osm_buildings_uncached(
                 ep_url,
                 data={"data": query},
                 headers=headers,
-                timeout=(2.5, 5.0),
+                timeout=(2.5, 6.0),
             )
             if resp.status_code != 200:
                 continue
@@ -999,8 +1090,14 @@ def _fetch_osm_buildings_uncached(
             remark = str(data.get("remark") or "").lower()
             if "runtime error" in remark or "timed out" in remark or "out of memory" in remark:
                 continue
-            buildings = _parse_overpass_buildings(data["elements"])
-            return {"ok": True, "buildings": buildings, "source": ep_url}
+            parsed = _parse_overpass_obstacles(data["elements"])
+            return {
+                "ok": True,
+                "buildings": parsed["buildings"],
+                "trees": parsed["trees"],
+                "tree_rows": parsed["tree_rows"],
+                "source": ep_url,
+            }
         except Exception:
             continue
 
@@ -1014,12 +1111,23 @@ def _fetch_osm_buildings_uncached(
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict) and isinstance(data.get("elements"), list):
-                buildings = _parse_osm_v06_buildings(data["elements"])
-                return {"ok": True, "buildings": buildings, "source": "openstreetmap.org/api/0.6"}
+                parsed = _parse_osm_v06_obstacles(data["elements"])
+                return {
+                    "ok": True,
+                    "buildings": parsed["buildings"],
+                    "trees": parsed["trees"],
+                    "tree_rows": parsed["tree_rows"],
+                    "source": "openstreetmap.org/api/0.6",
+                }
     except Exception:
         pass
 
-    return {"ok": False, "buildings": [], "source": "unavailable"}
+    return {"ok": False, "buildings": [], "trees": [], "tree_rows": [], "source": "unavailable"}
+
+
+def _fetch_osm_buildings_uncached(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
+    """Backward-compatible wrapper around ``_fetch_osm_obstacles_uncached``."""
+    return _fetch_osm_obstacles_uncached(lat, lon, radius_m=radius_m)
 
 
 try:
@@ -1030,24 +1138,29 @@ except Exception:
 if _st is not None and hasattr(_st, "cache_data"):
 
     @_st.cache_data(ttl=86400, show_spinner=False)
-    def _fetch_osm_buildings_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
-        return _fetch_osm_buildings_uncached(lat_r, lon_r, float(radius_int))
+    def _fetch_osm_obstacles_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
+        return _fetch_osm_obstacles_uncached(lat_r, lon_r, float(radius_int))
 
 else:
 
-    def _fetch_osm_buildings_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
-        return _fetch_osm_buildings_uncached(lat_r, lon_r, float(radius_int))
+    def _fetch_osm_obstacles_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
+        return _fetch_osm_obstacles_uncached(lat_r, lon_r, float(radius_int))
 
 
-def _fetch_osm_buildings(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
-    """Cached wrapper around OSM Overpass building footprint fetcher (24 h TTL, rounded coordinates)."""
+def _fetch_osm_obstacles(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
+    """Cached wrapper around OSM Overpass buildings + trees + tree_rows fetcher (24 h TTL)."""
     lat_r = round(float(lat), 4)
     lon_r = round(float(lon), 4)
     r_i = int(round(max(100.0, float(radius_m))))
     try:
-        return _fetch_osm_buildings_cached(lat_r, lon_r, r_i)
+        return _fetch_osm_obstacles_cached(lat_r, lon_r, r_i)
     except Exception:
-        return _fetch_osm_buildings_uncached(float(lat), float(lon), float(radius_m))
+        return _fetch_osm_obstacles_uncached(float(lat), float(lon), float(radius_m))
+
+
+def _fetch_osm_buildings(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
+    """Backward-compatible wrapper returning OSM buildings + trees + tree_rows."""
+    return _fetch_osm_obstacles(lat, lon, radius_m=radius_m)
 
 
 def _rasterize_osm_buildings_5m(
@@ -1174,6 +1287,268 @@ def _rasterize_osm_buildings_5m(
     return x_5m, y_5m, bldg_h_5m, polys_metric
 
 
+def _rasterize_osm_trees_5m(
+    trees: list[dict[str, Any]] | None,
+    tree_rows: list[dict[str, Any]] | None,
+    x_5m: np.ndarray,
+    y_5m: np.ndarray,
+    target_epsg: str,
+    *,
+    tree_radius_m: float = 3.5,
+    tree_row_buffer_m: float = 4.0,
+) -> np.ndarray:
+    """Rasterize OSM ``natural=tree`` nodes (~3.5 m radius) and ``natural=tree_row`` ways (~4 m strip) onto ``5 m`` grid."""
+    tree_h_5m = np.zeros((int(y_5m.size), int(x_5m.size)), dtype=np.float32)
+    if (not trees and not tree_rows) or x_5m.size == 0 or y_5m.size == 0:
+        return tree_h_5m
+
+    from pyproj import Transformer
+    from shapely.geometry import LineString, Point
+
+    tr = Transformer.from_crs(EPSG_WGS84, target_epsg, always_xy=True)
+    shapes_list: list[tuple[Any, float]] = []
+
+    if trees:
+        lons = [float(t["lon"]) for t in trees if "lon" in t and "lat" in t]
+        lats = [float(t["lat"]) for t in trees if "lon" in t and "lat" in t]
+        hs = [float(t.get("height_m") or 9.5) for t in trees if "lon" in t and "lat" in t]
+        if lons:
+            xs, ys = tr.transform(lons, lats)
+            for x_v, y_v, h_v in zip(xs, ys, hs):
+                try:
+                    shapes_list.append((Point(float(x_v), float(y_v)).buffer(float(tree_radius_m), resolution=6), float(h_v)))
+                except Exception:
+                    continue
+
+    if tree_rows:
+        for row in tree_rows:
+            coords = row.get("coords_4326") or []
+            if len(coords) < 2:
+                continue
+            try:
+                lons = [float(pt[0]) for pt in coords]
+                lats = [float(pt[1]) for pt in coords]
+                xs, ys = tr.transform(lons, lats)
+                line = LineString(list(zip(xs, ys)))
+                if not line.is_empty:
+                    buf = line.buffer(float(tree_row_buffer_m), cap_style=1, join_style=1)
+                    if not buf.is_empty:
+                        shapes_list.append((buf, float(row.get("height_m") or 11.0)))
+            except Exception:
+                continue
+
+    if not shapes_list:
+        return tree_h_5m
+
+    shapes_sorted = sorted(shapes_list, key=lambda item: float(item[1]))
+    res_x = abs(float(x_5m[1] - x_5m[0])) if x_5m.size > 1 else 5.0
+    res_y = abs(float(y_5m[1] - y_5m[0])) if y_5m.size > 1 else 5.0
+    try:
+        from rasterio.enums import MergeAlg
+        from rasterio.features import rasterize
+        from rasterio.transform import from_origin
+
+        transform = from_origin(
+            float(x_5m[0]) - 0.5 * res_x,
+            float(y_5m[0]) + 0.5 * res_y,
+            res_x,
+            res_y,
+        )
+        tree_h_5m = rasterize(
+            shapes_sorted,
+            out_shape=(int(y_5m.size), int(x_5m.size)),
+            transform=transform,
+            fill=0.0,
+            all_touched=True,
+            dtype=np.float32,
+            merge_alg=MergeAlg.replace,
+        )
+    except Exception:
+        xx, yy = np.meshgrid(x_5m, y_5m)
+        for geom, h_v in shapes_sorted:
+            minx, miny, maxx, maxy = geom.bounds
+            col_m = (x_5m >= minx - res_x) & (x_5m <= maxx + res_x)
+            row_m = (y_5m >= miny - res_y) & (y_5m <= maxy + res_y)
+            if not np.any(col_m) or not np.any(row_m):
+                continue
+            r_idx = np.flatnonzero(row_m)
+            c_idx = np.flatnonzero(col_m)
+            sub_x = xx[np.ix_(r_idx, c_idx)]
+            sub_y = yy[np.ix_(r_idx, c_idx)]
+            cx, cy = geom.centroid.x, geom.centroid.y
+            rad = max(float(tree_radius_m), float(tree_row_buffer_m), 0.5 * math.hypot(maxx - minx, maxy - miny))
+            inside = np.hypot(sub_x - cx, sub_y - cy) <= rad
+            sub_view = tree_h_5m[np.ix_(r_idx, c_idx)]
+            sub_view[inside] = np.maximum(sub_view[inside], np.float32(h_v))
+
+    return tree_h_5m
+
+
+def compute_dynamic_change_detection(
+    ndvi_arr: np.ndarray,
+    ndbi_arr: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    station_e: float,
+    station_n: float,
+    *,
+    osm_bldg_h_arr: np.ndarray | None = None,
+    osm_tree_h_arr: np.ndarray | None = None,
+    meta_canopy_h_arr: np.ndarray | None = None,
+    worldcover_arr: np.ndarray | None = None,
+    scene_date: str | None = None,
+    osm_available: bool = False,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Cross-check static canopy/OSM layers against latest Sentinel-2 NDVI & NDBI on the local grid.
+
+    Returns ``(cleared_canopy_mask, new_building_mask, summary_dict)``:
+    - ``cleared_canopy_mask``: static canopy (Meta/WRI >= 3 m or WorldCover 10) that is NOT an OSM building
+      and now shows bare ground/asphalt in Sentinel-2 (`NDVI < 0.22` in Apr–Oct growing season, or
+      `NDVI < 0.12` year-round).
+    - ``new_building_mask``: strong impervious/built-up signal (`NDBI > 0.12` & `NDVI < 0.18`) outside
+      existing OSM buildings where Meta canopy < 2.0 m.
+    """
+    ndvi = np.asarray(ndvi_arr, dtype=np.float32)
+    ndbi = np.asarray(ndbi_arr, dtype=np.float32)
+    shape = ndvi.shape
+
+    osm_bldg = (
+        np.asarray(osm_bldg_h_arr, dtype=np.float32)
+        if (osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == shape)
+        else np.zeros(shape, dtype=np.float32)
+    )
+    meta_h = (
+        np.asarray(meta_canopy_h_arr, dtype=np.float32)
+        if (meta_canopy_h_arr is not None and np.asarray(meta_canopy_h_arr).shape == shape)
+        else np.zeros(shape, dtype=np.float32)
+    )
+    has_meta = bool(meta_canopy_h_arr is not None and np.asarray(meta_canopy_h_arr).shape == shape)
+    has_osm_trees = bool(
+        osm_tree_h_arr is not None
+        and np.asarray(osm_tree_h_arr).shape == shape
+        and np.any(np.asarray(osm_tree_h_arr) > 0.0)
+    )
+    wc = (
+        np.asarray(worldcover_arr)
+        if (worldcover_arr is not None and np.asarray(worldcover_arr).shape == shape)
+        else None
+    )
+
+    is_growing_season = False
+    if scene_date:
+        try:
+            m_month = int(str(scene_date).strip().split("-")[1])
+            is_growing_season = 4 <= m_month <= 10
+        except Exception:
+            is_growing_season = False
+
+    ndvi_thresh = 0.22 if is_growing_season else 0.12
+    is_osm_bldg = np.isfinite(osm_bldg) & (osm_bldg > 0.0)
+
+    static_canopy = np.isfinite(meta_h) & (meta_h >= 3.0)
+    if wc is not None:
+        static_canopy = static_canopy | (wc == 10)
+
+    cleared_canopy_mask = (
+        static_canopy
+        & (~is_osm_bldg)
+        & np.isfinite(ndvi)
+        & (ndvi < np.float32(ndvi_thresh))
+    )
+
+    new_building_mask = (
+        np.isfinite(ndbi)
+        & np.isfinite(ndvi)
+        & (ndbi > np.float32(0.12))
+        & (ndvi < np.float32(0.18))
+        & (~is_osm_bldg)
+        & (~(np.isfinite(meta_h) & (meta_h >= 2.0)))
+    )
+
+    xv = np.asarray(x_coords, dtype=np.float64)
+    yv = np.asarray(y_coords, dtype=np.float64)
+    dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 5.0
+    dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 5.0
+    cell_area_m2 = max(1.0, dx_m * dy_m)
+
+    if xv.size == shape[1] and yv.size == shape[0]:
+        xx, yy = np.meshgrid(xv, yv)
+        near_mask = np.hypot(xx - float(station_e), yy - float(station_n)) <= 100.0
+    else:
+        near_mask = np.ones(shape, dtype=bool)
+
+    cleared_total_m2 = round(float(np.sum(cleared_canopy_mask)) * cell_area_m2, 1)
+    cleared_near_m2 = round(float(np.sum(cleared_canopy_mask & near_mask)) * cell_area_m2, 1)
+    new_bldg_total_m2 = round(float(np.sum(new_building_mask)) * cell_area_m2, 1)
+    new_bldg_near_m2 = round(float(np.sum(new_building_mask & near_mask)) * cell_area_m2, 1)
+
+    canopy_source = "Meta/WRI 1m + OSM + WorldCover" if has_meta else "OSM + WorldCover"
+    has_notable_change = (cleared_near_m2 >= 150.0) or (new_bldg_near_m2 >= 150.0)
+
+    warn_parts_sl: list[str] = []
+    warn_parts_en: list[str] = []
+    if cleared_near_m2 >= 150.0:
+        warn_parts_sl.append(
+            f"zaznan verjeten posek/čiščenje dreves (~{cleared_near_m2:.0f} m² znotraj ±100 m; višina krošenj dinamično znižana na 0 m)"
+        )
+        warn_parts_en.append(
+            f"probable recent tree clearing (~{cleared_near_m2:.0f} m² within ±100 m; canopy height dynamically discounted to 0 m)"
+        )
+    if new_bldg_near_m2 >= 150.0:
+        warn_parts_sl.append(
+            f"zaznana možna novogradnja/utrjena površina izven OSM (~{new_bldg_near_m2:.0f} m² znotraj ±100 m)"
+        )
+        warn_parts_en.append(
+            f"probable new built-up/impervious surface outside OSM (~{new_bldg_near_m2:.0f} m² within ±100 m)"
+        )
+
+    date_sfx = f" (Sentinel-2: {scene_date})" if scene_date else ""
+    warning_sl = (
+        f"Dinamična detekcija sprememb{date_sfx}: " + "; ".join(warn_parts_sl) + "."
+        if warn_parts_sl
+        else ""
+    )
+    warning_en = (
+        f"Dynamic change detection{date_sfx}: " + "; ".join(warn_parts_en) + "."
+        if warn_parts_en
+        else ""
+    )
+
+    src_sl_parts: list[str] = []
+    src_en_parts: list[str] = []
+    if osm_available:
+        src_sl_parts.append("OSM stavbe & drevesa (5 m)" if has_osm_trees else "OSM stavbe (5 m)")
+        src_en_parts.append("OSM buildings & trees (5 m)" if has_osm_trees else "OSM buildings (5 m)")
+    if has_meta:
+        src_sl_parts.append("Meta/WRI Canopy 1 m")
+        src_en_parts.append("Meta/WRI Canopy 1 m")
+    if wc is not None:
+        src_sl_parts.append("ESA WorldCover 10 m")
+        src_en_parts.append("ESA WorldCover 10 m")
+    src_sl_parts.append("Sentinel-2 dinamični filter")
+    src_en_parts.append("Sentinel-2 dynamic filter")
+    src_sl_parts.append("Copernicus DEM")
+    src_en_parts.append("Copernicus DEM")
+
+    summary: dict[str, Any] = {
+        "canopy_source": canopy_source,
+        "meta_canopy_available": has_meta,
+        "osm_trees_present": has_osm_trees,
+        "cleared_canopy_m2": cleared_total_m2,
+        "cleared_canopy_near_m2": cleared_near_m2,
+        "new_builtup_candidate_m2": new_bldg_total_m2,
+        "new_builtup_near_m2": new_bldg_near_m2,
+        "s2_ref_date": scene_date,
+        "growing_season": is_growing_season,
+        "has_notable_change": has_notable_change,
+        "warning_sl": warning_sl,
+        "warning_en": warning_en,
+        "model_caption_sl": "Model ovir: " + " + ".join(src_sl_parts),
+        "model_caption_en": "Obstacle model: " + " + ".join(src_en_parts),
+    }
+    return cleared_canopy_mask, new_building_mask, summary
+
+
 def _compute_osm_nearfield_and_dist(
     polys_metric: list[tuple[Any, float]] | None,
     sta_e: float,
@@ -1251,12 +1626,15 @@ def classify_surface_obstruction_heights(
     osm_bldg_h_arr: np.ndarray | None = None,
     osm_available: bool = False,
     station_idx: tuple[int, int] | None = None,
+    osm_tree_h_arr: np.ndarray | None = None,
+    meta_canopy_h_arr: np.ndarray | None = None,
+    cleared_canopy_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Compute unified obstacle heights (m) and class codes from real OSM buildings + ESA WorldCover or fallback.
+    """Compute unified obstacle heights (m) and class codes from OSM buildings/trees + Meta/WRI 1 m Canopy + WorldCover.
 
     Class codes:
     - ``0`` = Open ground / Meadow / Roads / Tracks / Plazas / Water (height ``0.0 m``)
-    - ``1`` = Forest / Tree cover (WorldCover class ``10`` -> ``12–15 m`` realistic canopy height)
+    - ``1`` = Forest / Trees (fused Meta/WRI 1 m Canopy + OSM trees/tree_rows + WorldCover 10, minus cleared canopy)
     - ``2`` = Real Buildings (OSM 5 m footprint + height; offline fallback: WorldCover ``50`` w/o dilation & ``NDVI <= 0.25``)
     - ``3`` = Shrubland / Low vegetation (WorldCover class ``20`` -> ``4.0 m``)
     """
@@ -1265,23 +1643,39 @@ def classify_surface_obstruction_heights(
     obs_h = np.zeros(ndvi.shape, dtype=np.float32)
     obs_cls = np.zeros(ndvi.shape, dtype=np.uint8)
 
-    # Path A: Primary 5 m Model — Real OpenStreetMap Buildings + ESA WorldCover 10 m Trees
+    meta_grid = (
+        np.where(np.isfinite(meta_canopy_h_arr), np.asarray(meta_canopy_h_arr, dtype=np.float32), 0.0).astype(np.float32)
+        if (meta_canopy_h_arr is not None and np.asarray(meta_canopy_h_arr).shape == ndvi.shape)
+        else np.zeros(ndvi.shape, dtype=np.float32)
+    )
+    osm_tree_grid = (
+        np.where(np.isfinite(osm_tree_h_arr), np.asarray(osm_tree_h_arr, dtype=np.float32), 0.0).astype(np.float32)
+        if (osm_tree_h_arr is not None and np.asarray(osm_tree_h_arr).shape == ndvi.shape)
+        else np.zeros(ndvi.shape, dtype=np.float32)
+    )
+    has_meta = bool(meta_canopy_h_arr is not None and np.asarray(meta_canopy_h_arr).shape == ndvi.shape)
+    cleared_m = (
+        np.asarray(cleared_canopy_mask, dtype=bool)
+        if (cleared_canopy_mask is not None and np.asarray(cleared_canopy_mask).shape == ndvi.shape)
+        else None
+    )
+
+    # Path A: Primary 5 m Model — Real OSM Buildings & Trees + Meta/WRI 1 m Canopy + ESA WorldCover 10 m
     if osm_available and osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == ndvi.shape:
         osm_h = np.asarray(osm_bldg_h_arr, dtype=np.float32)
+        wc_tree_grid = np.zeros(ndvi.shape, dtype=np.float32)
+        is_shrub = np.zeros(ndvi.shape, dtype=bool)
+
         if worldcover_arr is not None:
             wc = np.asarray(worldcover_arr)
             if wc.shape == ndvi.shape and np.any(wc > 0):
-                is_tree = wc == 10
+                is_tree_wc = wc == 10
                 is_shrub = wc == 20
-                if np.any(is_tree):
+                if np.any(is_tree_wc):
                     ndvi_clean = np.where(np.isfinite(ndvi), np.clip(ndvi, 0.25, 0.95), 0.70)
                     base_tree_h = 13.5 if abs(float(canopy_h_m) - 20.0) < 0.05 else float(canopy_h_m)
                     density_scale = np.clip(0.89 + 0.35 * (ndvi_clean - 0.35), 0.89, 1.11).astype(np.float32)
-                    obs_h[is_tree] = base_tree_h * density_scale[is_tree]
-                    obs_cls[is_tree] = 1
-                if np.any(is_shrub):
-                    obs_h[is_shrub] = 4.0
-                    obs_cls[is_shrub] = 3
+                    wc_tree_grid[is_tree_wc] = base_tree_h * density_scale[is_tree_wc]
         elif green_refl is not None and swir1_refl is not None:
             def _norm_r_osm(arr: np.ndarray) -> np.ndarray:
                 a = np.asarray(arr, dtype=np.float32)
@@ -1301,26 +1695,41 @@ def classify_surface_obstruction_heights(
                 )
                 if np.any(is_tree_sp):
                     base_tree_h = 13.5 if abs(float(canopy_h_m) - 20.0) < 0.05 else float(canopy_h_m)
-                    obs_h[is_tree_sp] = base_tree_h
-                    obs_cls[is_tree_sp] = 1
+                    wc_tree_grid[is_tree_sp] = base_tree_h
+
+        # Combine canopy sources cleanly: Meta/WRI 1 m + OSM trees/tree_rows + WorldCover Class 10
+        tree_height_grid = np.maximum.reduce([meta_grid, osm_tree_grid, wc_tree_grid]).astype(np.float32)
+        if cleared_m is not None and np.any(cleared_m):
+            tree_height_grid[cleared_m] = np.float32(0.0)
+
+        if np.any(is_shrub):
+            obs_h[is_shrub] = 4.0
+            obs_cls[is_shrub] = 3
+        is_any_tree = tree_height_grid > 0.0
+        if np.any(is_any_tree):
+            obs_h[is_any_tree] = tree_height_grid[is_any_tree]
+            obs_cls[is_any_tree] = 1
 
         is_osm_bldg = np.isfinite(osm_h) & (osm_h > 0.0)
         if np.any(is_osm_bldg):
             obs_h[is_osm_bldg] = np.maximum(obs_h[is_osm_bldg], osm_h[is_osm_bldg])
             obs_cls[is_osm_bldg] = 2
 
-        return obs_h, obs_cls, OSM_LC_SOURCE_LABEL
+        lc_lbl = (
+            "OSM stavbe & drevesa (5 m) + Meta/WRI Canopy 1 m + WorldCover"
+            if has_meta
+            else "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m"
+        )
+        return obs_h, obs_cls, lc_lbl
 
-    # Path B: Graceful Offline Fallback (ONLY if OSM/Overpass is unavailable) — ESA WorldCover 10 m without dilation
+    # Path B: Graceful Offline Fallback (ONLY if OSM/Overpass is unavailable) — ESA WorldCover 10 m (+ Meta Canopy)
     if worldcover_arr is not None:
         wc = np.asarray(worldcover_arr)
         if wc.shape == ndvi.shape and np.any(wc > 0):
             is_tree = wc == 10
             is_shrub = wc == 20
-            # Exclude green pitches/parks (NDVI > 0.25) mislabeled inside built-up blocks; NO 10 m dilation
             is_built = (wc == 50) & (~(np.isfinite(ndvi) & (ndvi > 0.25)))
 
-            # Never assign a fallback building wall directly on top of an open flat station cell
             if station_idx is not None:
                 iy0, ix0 = int(station_idx[0]), int(station_idx[1])
                 ny, nx = wc.shape
@@ -1334,21 +1743,27 @@ def classify_surface_obstruction_heights(
                     if sta_ndvi > 0.20 or med_ndbi <= 0.05:
                         is_built[iy0, ix0] = False
 
+            wc_tree_grid = np.zeros(ndvi.shape, dtype=np.float32)
             if np.any(is_tree):
                 ndvi_clean = np.where(np.isfinite(ndvi), np.clip(ndvi, 0.25, 0.95), 0.70)
                 density_scale = np.clip(0.85 + 0.40 * (ndvi_clean - 0.35), 0.85, 1.15).astype(np.float32)
-                obs_h[is_tree] = float(canopy_h_m) * density_scale[is_tree]
-                obs_cls[is_tree] = 1
+                wc_tree_grid[is_tree] = float(canopy_h_m) * density_scale[is_tree]
 
-            if np.any(is_built):
-                obs_h[is_built] = float(building_h_m)
-                obs_cls[is_built] = 2
+            tree_height_grid = np.maximum.reduce([meta_grid, osm_tree_grid, wc_tree_grid]).astype(np.float32)
+            if cleared_m is not None and np.any(cleared_m):
+                tree_height_grid[cleared_m] = np.float32(0.0)
 
             if np.any(is_shrub):
                 obs_h[is_shrub] = 4.0
                 obs_cls[is_shrub] = 3
+            if np.any(tree_height_grid > 0.0):
+                obs_h[tree_height_grid > 0.0] = tree_height_grid[tree_height_grid > 0.0]
+                obs_cls[tree_height_grid > 0.0] = 1
+            if np.any(is_built):
+                obs_h[is_built] = float(building_h_m)
+                obs_cls[is_built] = 2
 
-            return obs_h, obs_cls, "ESA WorldCover 10 m"
+            return obs_h, obs_cls, ("Meta/WRI Canopy 1 m + ESA WorldCover 10 m" if has_meta else "ESA WorldCover 10 m")
 
     # Path C: Spectral Fallback (ONLY if both OSM and ESA WorldCover are unavailable)
     valid_px = np.isfinite(ndvi) & np.isfinite(ndbi)
@@ -1379,8 +1794,12 @@ def classify_surface_obstruction_heights(
         is_dense_forest = valid_px & (ndvi > 0.66)
 
     is_building = valid_px & (ndbi > 0.05) & (ndvi < 0.35)
-    obs_h[is_dense_forest] = float(canopy_h_m)
-    obs_cls[is_dense_forest] = 1
+    sp_tree_grid = np.where(is_dense_forest, np.float32(canopy_h_m), np.float32(0.0))
+    tree_height_grid = np.maximum.reduce([meta_grid, osm_tree_grid, sp_tree_grid]).astype(np.float32)
+    if cleared_m is not None and np.any(cleared_m):
+        tree_height_grid[cleared_m] = np.float32(0.0)
+    obs_h[tree_height_grid > 0.0] = tree_height_grid[tree_height_grid > 0.0]
+    obs_cls[tree_height_grid > 0.0] = 1
     obs_h[is_building] = float(building_h_m)
     obs_cls[is_building] = 2
     return obs_h, obs_cls, "Sentinel-2 spektralni model (rezerva)"
@@ -1405,8 +1824,11 @@ def compute_obstacle_mask_from_s2_indices(
     osm_bldg_h_arr: np.ndarray | None = None,
     osm_available: bool = False,
     osm_polys_metric: list[tuple[Any, float]] | None = None,
+    osm_tree_h_arr: np.ndarray | None = None,
+    meta_canopy_h_arr: np.ndarray | None = None,
+    cleared_canopy_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Classify local 5 m / 10 m obstacles (OSM buildings + ESA WorldCover or fallback) and compute 72-sector horizon mask."""
+    """Classify local 5 m / 10 m obstacles (OSM buildings & trees + Meta/WRI 1 m Canopy + WorldCover) and compute 72-sector mask."""
     mask_deg = np.zeros(N_AZ_SECTORS, dtype=np.float64)
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
@@ -1425,6 +1847,9 @@ def compute_obstacle_mask_from_s2_indices(
         osm_bldg_h_arr=osm_bldg_h_arr,
         osm_available=osm_available,
         station_idx=(iy0, ix0),
+        osm_tree_h_arr=osm_tree_h_arr,
+        meta_canopy_h_arr=meta_canopy_h_arr,
+        cleared_canopy_mask=cleared_canopy_mask,
     )
     if obs_h.size == 0 or xv.size == 0 or yv.size == 0:
         return mask_deg, obs_cls
@@ -1974,8 +2399,16 @@ def fetch_sentinel2_obstacle_mask(
         "x_coords": None,
         "y_coords": None,
         "osm_bldg_h_arr": None,
+        "osm_tree_h_arr": None,
+        "meta_canopy_h_arr": None,
+        "meta_canopy_available": False,
+        "cleared_canopy_mask": None,
+        "new_building_mask": None,
+        "change_detection": None,
         "osm_available": False,
         "osm_buildings_count": 0,
+        "osm_trees_count": 0,
+        "osm_tree_rows_count": 0,
         "osm_source": None,
         "dist_to_building_m_exact": None,
         "station_e": sta_e,
@@ -1984,7 +2417,7 @@ def fetch_sentinel2_obstacle_mask(
         "error": None,
     }
     try:
-        osm_res = _fetch_osm_buildings(
+        osm_res = _fetch_osm_obstacles(
             lat_deg,
             lon_deg,
             radius_m=max(380.0, float(radius_m) + 30.0),
@@ -2195,6 +2628,8 @@ def fetch_sentinel2_obstacle_mask(
                     wide_ndvi_bounds_4326 = inner_bounds_4326
 
                 osm_ok = bool(isinstance(osm_res, dict) and osm_res.get("ok"))
+                osm_trees_list = (osm_res.get("trees") or []) if osm_ok else []
+                osm_tree_rows_list = (osm_res.get("tree_rows") or []) if osm_ok else []
                 if osm_ok:
                     x_5m, y_5m, osm_bldg_h_5m, osm_polys_metric = _rasterize_osm_buildings_5m(
                         osm_res.get("buildings") or [],
@@ -2203,6 +2638,13 @@ def fetch_sentinel2_obstacle_mask(
                         target_epsg,
                         radius_m=float(radius_m),
                         res_m=5.0,
+                    )
+                    osm_tree_h_5m = _rasterize_osm_trees_5m(
+                        osm_trees_list,
+                        osm_tree_rows_list,
+                        x_5m,
+                        y_5m,
+                        target_epsg,
                     )
                     ix_5 = np.argmin(np.abs(x_vals[:, None] - x_5m[None, :]), axis=0)
                     iy_5 = np.argmin(np.abs(y_vals[:, None] - y_5m[None, :]), axis=0)
@@ -2225,6 +2667,7 @@ def fetch_sentinel2_obstacle_mask(
                     open_sky_bounds_eff = [[float(sw_lat5), float(sw_lon5)], [float(ne_lat5), float(ne_lon5)]]
                 else:
                     osm_bldg_h_5m = None
+                    osm_tree_h_5m = None
                     osm_polys_metric = None
                     ndvi_eff, ndbi_eff = ndvi_np, ndbi_np
                     wc_eff, green_eff, swir1_eff = wc_np, green_np, swir1_np
@@ -2232,6 +2675,41 @@ def fetch_sentinel2_obstacle_mask(
                     exact_bldg_dist = None
                     min_dist_eff = 10.0
                     open_sky_bounds_eff = inner_bounds_4326
+
+                # Optional Meta / WRI Global Canopy Height (1 m -> max-reduced onto 5 m local grid via GEE, 8 s timeout)
+                meta_canopy_eff: np.ndarray | None = None
+                try:
+                    from gee_engine import fetch_meta_canopy_height_grid
+
+                    meta_canopy_eff = fetch_meta_canopy_height_grid(
+                        lat_deg,
+                        lon_deg,
+                        radius_m=float(radius_m),
+                        grid_res_m=5.0 if osm_ok else float(load_res),
+                        target_epsg=target_epsg,
+                        x_coords=x_eff,
+                        y_coords=y_eff,
+                        timeout_s=8.0,
+                    )
+                except Exception as meta_exc:
+                    logger.debug("Meta/WRI 1m Canopy Height unavailable: %s", meta_exc)
+                    meta_canopy_eff = None
+
+                # Dynamic Change Cross-Check against latest Sentinel-2 NDVI & NDBI
+                cleared_canopy_mask, new_building_mask, change_det = compute_dynamic_change_detection(
+                    ndvi_eff,
+                    ndbi_eff,
+                    x_eff,
+                    y_eff,
+                    sta_e,
+                    sta_n,
+                    osm_bldg_h_arr=osm_bldg_h_5m,
+                    osm_tree_h_arr=osm_tree_h_5m,
+                    meta_canopy_h_arr=meta_canopy_eff,
+                    worldcover_arr=wc_eff,
+                    scene_date=scene_date,
+                    osm_available=osm_ok,
+                )
 
                 ix0_eff = int(np.argmin(np.abs(x_eff - float(sta_e)))) if x_eff.size else 0
                 iy0_eff = int(np.argmin(np.abs(y_eff - float(sta_n)))) if y_eff.size else 0
@@ -2247,6 +2725,9 @@ def fetch_sentinel2_obstacle_mask(
                     osm_bldg_h_arr=osm_bldg_h_5m,
                     osm_available=osm_ok,
                     station_idx=(iy0_eff, ix0_eff),
+                    osm_tree_h_arr=osm_tree_h_5m,
+                    meta_canopy_h_arr=meta_canopy_eff,
+                    cleared_canopy_mask=cleared_canopy_mask,
                 )
                 obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
                     ndvi_eff,
@@ -2266,6 +2747,9 @@ def fetch_sentinel2_obstacle_mask(
                     osm_bldg_h_arr=osm_bldg_h_5m,
                     osm_available=osm_ok,
                     osm_polys_metric=osm_polys_metric,
+                    osm_tree_h_arr=osm_tree_h_5m,
+                    meta_canopy_h_arr=meta_canopy_eff,
+                    cleared_canopy_mask=cleared_canopy_mask,
                 )
 
                 del ds, ds_m, ndvi_da, ndbi_da
@@ -2296,8 +2780,16 @@ def fetch_sentinel2_obstacle_mask(
                     "x_coords": x_eff,
                     "y_coords": y_eff,
                     "osm_bldg_h_arr": osm_bldg_h_5m,
+                    "osm_tree_h_arr": osm_tree_h_5m,
+                    "meta_canopy_h_arr": meta_canopy_eff,
+                    "meta_canopy_available": meta_canopy_eff is not None,
+                    "cleared_canopy_mask": cleared_canopy_mask,
+                    "new_building_mask": new_building_mask,
+                    "change_detection": change_det,
                     "osm_available": osm_ok,
                     "osm_buildings_count": len(osm_polys_metric) if osm_polys_metric else 0,
+                    "osm_trees_count": len(osm_trees_list),
+                    "osm_tree_rows_count": len(osm_tree_rows_list),
                     "osm_source": osm_res.get("source") if osm_ok else None,
                     "dist_to_building_m_exact": exact_bldg_dist,
                     "station_e": sta_e,
@@ -2727,6 +3219,9 @@ def run_gnss_mission_plan(
                 station_svf_override=svf_pct,
                 osm_bldg_h_arr=s2_info.get("osm_bldg_h_arr"),
                 osm_available=bool(s2_info.get("osm_available", False)),
+                osm_tree_h_arr=s2_info.get("osm_tree_h_arr"),
+                meta_canopy_h_arr=s2_info.get("meta_canopy_h_arr"),
+                cleared_canopy_mask=s2_info.get("cleared_canopy_mask"),
             )
         except Exception:
             open_sky_info = None
@@ -3023,6 +3518,7 @@ def run_gnss_mission_plan(
         ),
         "open_sky_bounds_4326": open_sky_info.get("open_sky_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("open_sky_bounds_4326"),
         "suggested_open_point": open_sky_info.get("nearest_open_point") if isinstance(open_sky_info, dict) else None,
+        "change_detection": s2_info.get("change_detection"),
         "s2_info": s2_info,
         "open_sky_info": open_sky_info,
         "az_centers_deg": AZ_SECTOR_CENTERS_DEG,
@@ -3157,8 +3653,11 @@ def compute_open_sky_suitability_grid(
     station_svf_override: float | None = None,
     osm_bldg_h_arr: np.ndarray | None = None,
     osm_available: bool = False,
+    osm_tree_h_arr: np.ndarray | None = None,
+    meta_canopy_h_arr: np.ndarray | None = None,
+    cleared_canopy_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Fuse terrain horizon + 5 m OSM buildings + ESA WorldCover trees into an Open-Sky GNSS Suitability grid.
+    """Fuse terrain horizon + 5 m OSM buildings/trees + Meta/WRI 1 m Canopy + ESA WorldCover into Open-Sky GNSS Suitability grid.
 
     Uses a fast vectorized 16-direction local horizon SVF out to 60 m so open ground 10–40 m from
     real buildings or forest edges naturally forms a realistic Yellow (45–75%) transition belt,
@@ -3188,6 +3687,9 @@ def compute_open_sky_suitability_grid(
         osm_bldg_h_arr=osm_bldg_h_arr,
         osm_available=osm_available,
         station_idx=(iy0, ix0),
+        osm_tree_h_arr=osm_tree_h_arr,
+        meta_canopy_h_arr=meta_canopy_h_arr,
+        cleared_canopy_mask=cleared_canopy_mask,
     )
     if osm_available and osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == ndvi.shape:
         valid = np.ones(obs_h.shape, dtype=bool)

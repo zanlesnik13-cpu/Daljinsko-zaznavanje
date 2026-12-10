@@ -371,7 +371,7 @@ matplotlib.use("Agg")
 # Konfiguracija strani (mora biti prvi Streamlit klic)
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Daljinsko zaznavanje · Multi-Sensor EO",
+    page_title="GeoSat Plan",
     page_icon="🛰️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -10789,10 +10789,16 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
 
     dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
 
-    # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + land-cover source badge
+    # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + dynamic model source badge
     near_pt = os_inf.get("nearest_open_point") if isinstance(os_inf, dict) else None
+    ch_det = gnss_res.get("change_detection") or (s2_inf.get("change_detection") if isinstance(s2_inf, dict) else None)
+    dyn_caption = ""
+    if isinstance(ch_det, dict):
+        dyn_caption = str(ch_det.get("model_caption_sl" if lang == "sl" else "model_caption_en") or "").strip()
+    if not dyn_caption and lc_src_lbl:
+        dyn_caption = f"{'Model ovir' if lang == 'sl' else 'Obstacle model'}: {lc_src_lbl}"
     if isinstance(os_inf, dict):
-        lc_badge = f" · <b>{'Model' if lang == 'sl' else 'Model'}:</b> {html.escape(lc_src_lbl)}" if lc_src_lbl else ""
+        lc_badge = f" · {html.escape(dyn_caption)}" if dyn_caption else ""
         st.markdown(
             f'<div style="font-size:12.5px;color:#334155;margin:4px 0 8px 0;line-height:1.5;">'
             f'<span style="{dot_style}background:#00D4FF;"></span>'
@@ -10804,6 +10810,10 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             f'{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
             unsafe_allow_html=True,
         )
+        if isinstance(ch_det, dict) and ch_det.get("has_notable_change"):
+            ch_msg = str(ch_det.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
+            if ch_msg:
+                st.info(f"🔄 {ch_msg}")
         if isinstance(near_pt, dict):
             st.info(
                 f"🎯 **{'Predlagana najbližja odprta točka' if lang == 'sl' else 'Nearest Optimal Open-Sky Point'}:** "
@@ -12597,12 +12607,14 @@ def _render_ai_chat_analysis_fragment(
         ai_sensor_short = " + ".join(_g_consts_pill) if _g_consts_pill else "GPS + GLONASS + Galileo + BeiDou"
         _g_os_c = _g_res_card.get("open_sky_info") if isinstance(_g_res_card.get("open_sky_info"), dict) else {}
         _g_s2_c = _g_res_card.get("s2_info") if isinstance(_g_res_card.get("s2_info"), dict) else {}
+        _g_cd_c = _g_res_card.get("change_detection") or _g_s2_c.get("change_detection")
         _g_lc_badge = str(
-            _g_os_c.get("landcover_source")
+            (_g_cd_c.get("model_caption_sl" if lang == "sl" else "model_caption_en") if isinstance(_g_cd_c, dict) else None)
+            or _g_os_c.get("landcover_source")
             or _g_s2_c.get("landcover_source")
-            or "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+            or "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m + Copernicus DEM"
         ).strip()
-        fusion_badge_txt = (
+        fusion_badge_txt = f"🛰️ {_g_lc_badge}" if _g_lc_badge.lower().startswith(("model ovir", "obstacle model")) else (
             f"🛰️ Ovire: {_g_lc_badge}"
             if lang == "sl"
             else f"🛰️ Obstructions: {_g_lc_badge}"

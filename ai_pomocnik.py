@@ -1988,13 +1988,13 @@ def build_technical_summary(
 
     lines: list[str] = []
     if lang == "sl":
-        lines.append("=== TEHNIČNI POVZETEK GEODETSKE ANALIZE (DALJINSKO ZAZNAVANJE) ===")
+        lines.append("=== TEHNIČNI POVZETEK GEODETSKE ANALIZE (GeoSat Plan) ===")
         area_s = f", pravokotni AOI≈{aoi_km2:,.1f} km²" if aoi_km2 else f", polovična stranica={plan['radius_m']} m"
         lines.append(f"Območje (AOI): {place} (φ={result['lat']:.5f}°, λ={result['lon']:.5f}°{area_s})")
         lines.append(f"Koordinatni sistem (CRS): {crs} | Prostorska ločljivost: {res_m} m")
         lines.append(f"Senzor: {sensor} | Analiza: {task} ({plan['index_name']})")
     else:
-        lines.append("=== GEODETIC REMOTE SENSING TECHNICAL SUMMARY ===")
+        lines.append("=== GEODETIC TECHNICAL SUMMARY (GeoSat Plan) ===")
         area_s = f", rectangular AOI≈{aoi_km2:,.1f} km²" if aoi_km2 else f", half-width={plan['radius_m']} m"
         lines.append(f"Area of Interest (AOI): {place} (φ={result['lat']:.5f}°, λ={result['lon']:.5f}°{area_s})")
         lines.append(f"Coordinate Reference System: {crs} | Spatial Resolution: {res_m} m")
@@ -2494,10 +2494,12 @@ def build_analysis_context_dict(
         )
         _g_os = g_res.get("open_sky_info") if isinstance(g_res.get("open_sky_info"), dict) else {}
         _g_s2 = g_res.get("s2_info") if isinstance(g_res.get("s2_info"), dict) else {}
+        _g_cd = g_res.get("change_detection") or _g_s2.get("change_detection")
         _lc_model = str(
-            _g_os.get("landcover_source")
+            (_g_cd.get("model_caption_sl" if lang == "sl" else "model_caption_en") if isinstance(_g_cd, dict) else None)
+            or _g_os.get("landcover_source")
             or _g_s2.get("landcover_source")
-            or "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+            or "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m + Copernicus DEM"
         ).strip()
         if _lc_model and "copernicus dem" not in _lc_model.lower():
             _lc_model = f"{_lc_model} + Copernicus DEM 30 m"
@@ -2510,6 +2512,7 @@ def build_analysis_context_dict(
                 "station_elev_m": g_sum.get("station_elev_m"),
                 "ant_height_m": float(g_res.get("ant_height_m", 2.0)),
                 "obstruction_model": _lc_model,
+                "change_detection": _g_cd if isinstance(_g_cd, dict) else None,
                 "orbit_source": str(g_res.get("orbit_source", "")),
                 "ephemeris_source": str(ep_m.get("source_name") or "CelesTrak / NORAD TLE (SGP4)"),
                 "ephemeris_epoch_utc": str(ep_m.get("ephemeris_epoch_utc") or ""),
@@ -8521,8 +8524,14 @@ def _generate_local_conversational_reply(
                 )
             _obs_model = str(
                 analysis_context.get("obstruction_model")
-                or "OSM stavbe (5 m) + ESA WorldCover 10 m (gozd) + Copernicus DEM"
+                or "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m + Copernicus DEM"
             )
+            _cd_ctx = analysis_context.get("change_detection")
+            _cd_line = ""
+            if isinstance(_cd_ctx, dict) and _cd_ctx.get("has_notable_change"):
+                _cd_txt = str(_cd_ctx.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
+                if _cd_txt:
+                    _cd_line = f"\n- 🔄 {_cd_txt}"
             if lang == "sl":
                 return (
                     f"### 1. Ocena primernosti stojišča\n"
@@ -8531,8 +8540,8 @@ def _generate_local_conversational_reply(
                     f"vidnih **`{gs.get('avg_vis_real', 0):.1f}`** satelitov iz 4 konstelacij `GPS + GLONASS + Galileo + BeiDou`, "
                     f"NOAA Kp **`{kp_i.get('kp', 2.0)}`**). Priporočena metoda: **{rec_method}**.\n\n"
                     f"### 2. Glavne ovire in tveganje večpotnosti (Multipath)\n"
-                    f"- **Tveganje večpotnosti:** **{mp_risk}** (model ovir: `{_obs_model}`).\n"
-                    f"- **Zastiranje neba:** **`{100.0 - svf_p:.1f} %`**; največji kot horizonta **`{analysis_context.get('max_horizon_deg', '—')}°`**.\n\n"
+                    f"- **Tveganje večpotnosti:** **{mp_risk}** (`{_obs_model}`).\n"
+                    f"- **Zastiranje neba:** **`{100.0 - svf_p:.1f} %`**; največji kot horizonta **`{analysis_context.get('max_horizon_deg', '—')}°`**.{_cd_line}\n\n"
                     f"### 3. Kako prilagoditi in izboljšati izmero na terenu\n"
                     f"- **Optimalna časovna okna:** **{wins}**.\n"
                     f"- **Nastavitve sprejemnika:** vklopite vse 4 sisteme (`GPS + GLONASS + Galileo + BeiDou`), "
