@@ -7622,34 +7622,90 @@ def _build_offline_ground_truthing_report(
         )
     exif_alt_txt = f"{float(exif_alt):.1f} m" if exif_alt is not None else "—"
 
+    _aspect_raw = metrics.get("dem_aspect_deg")
+    _flat_lbl = "ravnina" if lang == "sl" else "flat"
+    _aspect_txt = (
+        f"({_flat_lbl})"
+        if (_aspect_raw is None or (sl_dem is not None and float(sl_dem) < 1.0))
+        else f"({float(_aspect_raw):.0f}°)"
+    )
+
     if lang == "en":
         return (
             "### 1. Photo and Satellite Metadata\n"
             "| Parameter | Field Photo (EXIF) | Satellite Context (Point ±500 m) |\n"
             "| :--- | :--- | :--- |\n"
-            f"| Coordinates (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) / {d96_txt} | Same point (±500 m context) |\n"
+            f"| Coordinates (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) · {d96_txt} | Same point (±500 m context) |\n"
             f"| Timestamp / Scene date | {cap_dt} | Sentinel-2 L2A: {s2_dt} |\n"
             f"| Camera / Azimuth | {cam_m} · Az {az_txt} | ESA WorldCover 10 m: {wc_lbl} |\n"
-            f"| Altitude / DEM & Indices | {exif_alt_txt} | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, Slope={sl_txt} |{alt_note_en}\n\n"
-            "### 2. Land-Cover & Field Validation (In-Situ vs. Satellite)\n"
-            f"{match_note_en} Compare what is visible along camera azimuth ({az_txt}) on the photo against the 10 m WorldCover pixel and 3×3 neighborhood mean.\n\n"
+            f"| Altitude / DEM & Indices | {exif_alt_txt} | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}) · NDWI: {ndwi_txt} · NDBI: {ndbi_txt} · H={dem_txt}, Slope={sl_txt} {_aspect_txt} |{alt_note_en}\n\n"
+            "### 2. Land-Cover and Field Condition Validation (In-Situ vs. Satellite)\n"
+            f"**Verdict:** {match_note_en}\n\n"
+            f"Compare what is visible along camera azimuth ({az_txt}) on the photo against the 10 m WorldCover pixel and 3×3 neighborhood mean, accounting for mixed 10 m pixels and seasonal vegetation changes.\n\n"
             "### 3. Local Obstructions & Remote Sensing / GNSS Usability\n"
-            f"Copernicus DEM terrain elevation is {dem_txt} with a local slope of {sl_txt}. Inspect the attached photo for overhead tree canopy, nearby buildings, shadows, or reflective facades affecting GNSS multipath and optical ground-truthing."
+            f"- **Obstructions and sky visibility:** Copernicus DEM terrain elevation is {dem_txt} with a local slope of {sl_txt} {_aspect_txt}; check the field photo for nearby tree canopies, rooftops, or walls blocking the sky.\n"
+            "- **Multipath risk and GNSS recommendation:** Keep the GNSS antenna clear of reflective facades and dense canopy; use RTK in open sky or Static / offset positioning near buildings.\n"
+            f"- **Satellite validation usability:** Reference coordinates come from `{coord_source}` (camera azimuth {az_txt}) paired with the latest clear Sentinel-2 L2A scene ({s2_dt})."
         )
 
     return (
         "### 1. Metapodatki fotografije in satelita\n"
         "| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (točka ±500 m) |\n"
         "| :--- | :--- | :--- |\n"
-        f"| Koordinate (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) / {d96_txt} | Ista referenčna točka (±500 m) |\n"
+        f"| Koordinate (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) · {d96_txt} | Ista referenčna točka (±500 m) |\n"
         f"| Čas zajema / Posnetek | {cap_dt} | Sentinel-2 L2A: {s2_dt} |\n"
         f"| Kamera / Smer pogleda | {cam_m} · Az {az_txt} | ESA WorldCover 10 m: {wc_lbl} |\n"
-        f"| Višina / Copernicus DEM in indeksi | {exif_alt_txt} | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, naklon={sl_txt} |{alt_note_sl}\n\n"
+        f"| Višina / Copernicus DEM in indeksi | {exif_alt_txt} | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}) · NDWI: {ndwi_txt} · NDBI: {ndbi_txt} · H={dem_txt}, naklon={sl_txt} {_aspect_txt} |{alt_note_sl}\n\n"
         "### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n"
-        f"{match_note_sl} Pri primerjavi s fotografijo upoštevajte 10 m ločljivost piksla (mešani piksli na mejah objektov/krošenj) ter smer pogleda kamere ({az_txt}).\n\n"
+        f"**Verdict:** {match_note_sl}\n\n"
+        f"Pri primerjavi s fotografijo upoštevajte 10 m ločljivost piksla (mešani piksli na mejah objektov/krošenj), sezonsko fenologijo ter smer pogleda kamere ({az_txt}).\n\n"
         "### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n"
-        f"Nadmorska višina po Copernicus DEM znaša {dem_txt}, lokalni naklon pa {sl_txt}. Na priloženi fotografiji preverite gostoto krošenj, bližnje objekte ali odbojne površine za oceno GNSS večpotnosti (multipath) in vidljivosti terena."
+        f"- **Ovire in vidnost neba:** Nadmorska višina po Copernicus DEM znaša {dem_txt}, lokalni naklon pa {sl_txt} {_aspect_txt}; na fotografiji preverite bližnje krošnje, strehe in zidove.\n"
+        "- **Tveganje večpotnosti (multipath) in priporočilo za GNSS:** Izogibajte se odbojnim fasadam in gostim krošnjam; na odprtem uporabite RTK, ob ovirah pa statično izmero ali premik na odprto točko.\n"
+        f"- **Uporabnost za validacijo satelita:** Referenčne koordinate izvirajo iz `{coord_source}` (azimut kamere {az_txt}) v primerjavi z zadnjim jasnim posnetkom Sentinel-2 L2A ({s2_dt})."
     )
+
+
+def _sanitize_ground_truthing_markdown(text: str, *, lang: str = "sl") -> str:
+    """Clean raw HTML <br> tags and stray None aspect values from Ground-Truthing Markdown."""
+    if not text:
+        return ""
+    out = str(text).strip()
+    # Replace raw <br> tags with clean Markdown separator
+    out = re.sub(r"\s*<br\s*/?>\s*", " · ", out, flags=re.IGNORECASE)
+    flat_lbl = "ravnina" if lang == "sl" else "flat"
+    out = re.sub(
+        r"\(\s*(?:ekspozicija|aspect)\s*:\s*None(?:\s*(?:°|deg))?\s*\)",
+        f"({flat_lbl})",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        r"(?:ekspozicija|aspect)\s*[:=]\s*None(?:\s*(?:°|deg))?",
+        f"({flat_lbl})",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(r"\bNone\s*(?:°|deg)\b", flat_lbl, out, flags=re.IGNORECASE)
+    return out
+
+
+def _is_ground_truthing_report_complete(text: str) -> bool:
+    """Verify Ground-Truthing reply is not truncated mid-word and includes Section 3."""
+    clean = str(text or "").strip()
+    if len(clean) < 250:
+        return False
+    has_sec3 = bool(re.search(r"(?m)^\s*(?:#{1,4}\s*)?(?:\*\*)?3\.\s+", clean))
+    if not has_sec3:
+        return False
+    # Reject obvious mid-word / mid-markdown cutoffs
+    if clean.endswith(("**", "*", "_", ":", ",", "(", "[", "-", "/", "·")):
+        return False
+    if clean.count("**") % 2 != 0:
+        return False
+    if clean[-1] not in ".!?)*`\"'»”":
+        return False
+    return True
 
 
 def run_photo_ground_truthing(
@@ -7770,13 +7826,47 @@ def run_photo_ground_truthing(
             f"NDWI(pt={metrics.get('ndwi_pt')}, 3x3={metrics.get('ndwi_3x3')}), "
             f"NDBI(pt={metrics.get('ndbi_pt')}, 3x3={metrics.get('ndbi_3x3')})"
         )
+        _slope_v = metrics.get("dem_slope_deg")
+        _aspect_v = metrics.get("dem_aspect_deg")
+        _flat_lbl = "ravnina" if lang == "sl" else "flat"
+        _aspect_clean = (
+            _flat_lbl
+            if (_aspect_v is None or (_slope_v is not None and float(_slope_v) < 1.0))
+            else f"{float(_aspect_v):.0f}°"
+        )
         dem_str = (
             f"elevation={metrics.get('dem_elevation_m')} m, "
-            f"slope={metrics.get('dem_slope_deg')} deg, aspect={metrics.get('dem_aspect_deg')} deg"
+            f"slope={f'{float(_slope_v):.1f}°' if _slope_v is not None else 'N/A'}, "
+            f"aspect={_aspect_clean}"
         )
         h_h1 = "Metapodatki fotografije in satelita" if lang == "sl" else "Photo and Satellite Metadata"
         h_h2 = "Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)" if lang == "sl" else "Land-Cover and Field Condition Validation (In-Situ vs. Satellite)"
         h_h3 = "Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS" if lang == "sl" else "Local Obstructions & Remote Sensing / GNSS Usability"
+
+        if lang == "sl":
+            sec2_instr = (
+                "Začni z jasno krepko vrstico **Verdict: Ujemanje** ali **Verdict: Delno ujemanje** ali **Verdict: Odstopanje**, "
+                "nato napiši 1 jedrnat analitični odstavek, ki neposredno primerja videno na fotografiji v smeri pogleda kamere z razredom "
+                "ESA WorldCover 10 m in spektralnimi indeksi Sentinel-2 (NDVI, NDWI, NDBI), pri čemer izrecno pojasni vpliv mešanih 10 m pikslov ter sezonskih/fenoloških razlik."
+            )
+            sec3_instr = (
+                "VEDNO vključi natanko te 3 konkretne alineje:\n"
+                "- **Ovire in vidnost neba:** jedrnata ocena zgradb, dreves in odprtosti neba na fotografiji.\n"
+                "- **Tveganje večpotnosti (multipath) in priporočilo za GNSS:** konkretno praktično priporočilo (RTK vs. statična izmera / premik na odprto točko).\n"
+                "- **Uporabnost za validacijo satelita:** ocena natančnosti geolokacije, poravnave azimuta kamere in časovnega ujemanja s posnetkom Sentinel-2."
+            )
+        else:
+            sec2_instr = (
+                "Start with a clear bold line **Verdict: Match** or **Verdict: Partial match** or **Verdict: Discrepancy**, "
+                "followed by 1 concise analytical paragraph comparing what is visible in the photo along camera azimuth against ESA WorldCover 10 m "
+                "and Sentinel-2 indices (NDVI, NDWI, NDBI), explicitly noting 10 m mixed-pixel effects and seasonal/phenological differences."
+            )
+            sec3_instr = (
+                "ALWAYS include all 3 concrete bullet points:\n"
+                "- **Obstructions and sky visibility:** concise assessment of buildings, trees, and sky openness visible in the photo.\n"
+                "- **Multipath risk and GNSS recommendation:** concrete practical recommendation (RTK vs. Static survey / offset to open sky).\n"
+                "- **Satellite validation usability:** note on geolocation accuracy, camera azimuth alignment, and temporal match with the Sentinel-2 acquisition."
+            )
 
         gt_prompt = (
             "You are a senior Remote Sensing & Geodesy engineer performing In-Situ Ground-Truthing by comparing an attached field photograph against exact multi-source satellite measurements.\n"
@@ -7786,16 +7876,20 @@ def run_photo_ground_truthing(
             f"- Photo coordinates: WGS84 lat={eff_lat:.5f}°, lon={eff_lon:.5f}° | D96/TM {d96_str} | Alt={exif_data.get('altitude_m')} m\n"
             f"- EXIF timestamp: {exif_data.get('captured_at') or 'missing'} | Camera: {exif_data.get('camera_model') or 'unknown'} | Camera Azimuth: {h_heading}\n"
             f"- Sentinel-2 L2A (10 m): {s2_str}\n"
-            f"- ESA WorldCover 10 m: pixel={metrics.get('worldcover_label')}, 3x3 dominant={metrics.get('worldcover_label_3x3')}\n"
+            f"- ESA WorldCover 10 m: pixel={metrics.get('worldcover_label')} · 3x3 dominant={metrics.get('worldcover_label_3x3')}\n"
             f"- Copernicus DEM 30 m: {dem_str}\n"
             f"- User note: {str(user_prompt or '')[:350]}\n\n"
+            "FORMATTING RULES:\n"
+            "- NEVER use raw HTML tags such as <br> inside Markdown tables — separate values inside a table cell using ' · '.\n"
+            f"- NEVER print 'None' anywhere in the report (for flat terrain or missing aspect write '({_flat_lbl})').\n"
+            "- Output the COMPLETE report through the end of Section 3 without truncating.\n\n"
             "STRICT OUTPUT STRUCTURE (use these exact 3 numbered Markdown section headings):\n"
             f"### 1. {h_h1}\n"
             "Compact Markdown comparison table of EXIF (WGS84, D96/TM, timestamp, azimuth Az, altitude) vs. Satellite (Sentinel-2 date, NDVI/NDWI/NDBI, ESA WorldCover class, Copernicus DEM elevation/slope). Whenever BOTH EXIF GPS altitude and Copernicus DEM 30 m elevation are present, add a concise 1–2 sentence geodetic note directly under the table comparing the two heights (explaining typical WGS84 ellipsoid vs. EGM2008/geoid undulation offset and 30 m DEM slope smoothing).\n\n"
             f"### 2. {h_h2}\n"
-            "Start with a bold verdict (*Ujemanje* / *Delno ujemanje* / *Odstopanje* in Slovenian, or *Match* / *Partial match* / *Discrepancy* in English). Explain specifically what is visible in the photo along camera azimuth vs. what the 10 m satellite pixel & WorldCover classified (addressing mixed pixels, canopy/building shadows, seasonal phenology, or recent change).\n\n"
+            f"{sec2_instr}\n\n"
             f"### 3. {h_h3}\n"
-            "Concise practical assessment of canopy density, terrain slope, reflective surfaces/facades, sky openness / multipath risk, and ground-truthing visibility visible in the photo.\n"
+            f"{sec3_instr}\n"
             "Do NOT invent coordinates or numbers that contradict the telemetry above."
         )
         payload = {
@@ -7810,7 +7904,7 @@ def run_photo_ground_truthing(
             ],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": 2048,
+                "maxOutputTokens": 6144,
                 "thinkingConfig": {"thinkingBudget": 256},
             },
         }
@@ -7819,13 +7913,59 @@ def run_photo_ground_truthing(
                 payload,
                 free_api_key=resolved_key,
                 model=model,
-                timeout=35,
+                timeout=45,
             )
-            report_text = str(res_call["text"]).strip()
+            report_text = _sanitize_ground_truthing_markdown(str(res_call["text"]).strip(), lang=lang)
             used_model = str(res_call["used_model"])
             api_tier = str(res_call.get("api_tier") or "free")
             fb_sl = str(res_call.get("failover_note_sl") or "")
             fb_en = str(res_call.get("failover_note_en") or "")
+
+            # Completeness check: retry ONCE with higher output budget if truncated or missing Section 3
+            finish_r = str(res_call.get("finish_reason") or "").upper()
+            if finish_r == "MAX_TOKENS" or not _is_ground_truthing_report_complete(report_text):
+                retry_prompt = (
+                    gt_prompt
+                    + "\n\nCRITICAL: Your previous draft was truncated. Write the ENTIRE complete report "
+                    "(Sections 1, 2, and all 3 bullet points of Section 3) cleanly from start to finish."
+                )
+                retry_payload = {
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {"text": retry_prompt},
+                                {"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64}},
+                            ],
+                        }
+                    ],
+                    "generationConfig": {
+                        "temperature": 0.2,
+                        "maxOutputTokens": 8192,
+                        "thinkingConfig": {"thinkingBudget": 128},
+                    },
+                }
+                try:
+                    res_retry = _call_gemini_with_failover(
+                        retry_payload,
+                        free_api_key=resolved_key,
+                        model=model,
+                        timeout=45,
+                    )
+                    retry_txt = _sanitize_ground_truthing_markdown(str(res_retry["text"]).strip(), lang=lang)
+                    if _is_ground_truthing_report_complete(retry_txt) or len(retry_txt) > len(report_text):
+                        report_text = retry_txt
+                        used_model = str(res_retry["used_model"])
+                        api_tier = str(res_retry.get("api_tier") or api_tier)
+                        if res_retry.get("failover_note_sl"):
+                            fb_sl = str(res_retry["failover_note_sl"])
+                        if res_retry.get("failover_note_en"):
+                            fb_en = str(res_retry["failover_note_en"])
+                except Exception:
+                    pass
+
+            if not _is_ground_truthing_report_complete(report_text):
+                report_text = ""
         except Exception as exc_gt:
             err_tag = f"Gemini Ground-Truthing fallback ({type(exc_gt).__name__})"
             fb_sl = f"{err_tag} — prikazano deterministično poročilo."
@@ -7833,15 +7973,18 @@ def run_photo_ground_truthing(
             report_text = ""
 
     if not report_text:
-        report_text = _build_offline_ground_truthing_report(
-            lat=eff_lat,
-            lon=eff_lon,
-            d96_e=d96_e,
-            d96_n=d96_n,
-            heading_deg=heading_deg,
-            exif=exif_data,
-            coord_source=coord_source,
-            metrics=metrics,
+        report_text = _sanitize_ground_truthing_markdown(
+            _build_offline_ground_truthing_report(
+                lat=eff_lat,
+                lon=eff_lon,
+                d96_e=d96_e,
+                d96_n=d96_n,
+                heading_deg=heading_deg,
+                exif=exif_data,
+                coord_source=coord_source,
+                metrics=metrics,
+                lang=lang,
+            ),
             lang=lang,
         )
 
@@ -7996,7 +8139,7 @@ def route_user_message(
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "temperature": 0.1,
-                "maxOutputTokens": 4096,
+                "maxOutputTokens": 6144,
                 "thinkingConfig": {"thinkingBudget": 512},
             },
         }
@@ -8890,7 +9033,7 @@ def generate_conversational_reply(
                     ],
                     "generationConfig": {
                         "temperature": 0.35,
-                        "maxOutputTokens": 4096,
+                        "maxOutputTokens": 6144,
                         "thinkingConfig": {"thinkingBudget": 256},
                     },
                 }

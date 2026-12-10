@@ -200,13 +200,20 @@ def github_push_file(
     content_b64 = base64.b64encode(raw_bytes).decode("ascii")
     msg = commit_message or f"chore(sync): update {rel_posix}"
 
+    import time as _time
+
+    _transient_statuses = (409, 500, 502, 503, 504)
+    _backoff_s = (0.7, 1.4)
     last_err = ""
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             existing_sha = _fetch_remote_sha(url, headers, cfg["branch"])
         except Exception as exc:
-            _set_last_sync_error(f"GitHub GET error ({rel_posix}): {exc}")
-            return False
+            last_err = f"GitHub GET error ({rel_posix}): {exc}"
+            if attempt < 2:
+                _time.sleep(_backoff_s[attempt])
+                continue
+            break
 
         body: dict[str, Any] = {
             "message": msg,
@@ -223,17 +230,20 @@ def github_push_file(
                 if show_toast:
                     _notify_cloud_toast()
                 return True
-            if put_resp.status_code == 409 and attempt == 0:
-                # Stale SHA conflict -> re-fetch fresh SHA and retry once
-                continue
             try:
                 err_detail = str(put_resp.json().get("message") or "").strip()
             except Exception:
                 err_detail = (put_resp.text or "")[:160].strip()
             last_err = f"HTTP {put_resp.status_code} ({rel_posix}): {err_detail}"
+            if put_resp.status_code in _transient_statuses and attempt < 2:
+                _time.sleep(_backoff_s[attempt])
+                continue
             break
         except Exception as exc:
             last_err = f"Network error ({rel_posix}): {exc}"
+            if attempt < 2:
+                _time.sleep(_backoff_s[attempt])
+                continue
             break
 
     if last_err:

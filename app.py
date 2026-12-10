@@ -11778,6 +11778,9 @@ def _render_ai_chat_turn(
                         st.session_state["ai_pending_rerun_turn"] = {
                             "user_msg_idx": int(user_msg_idx),
                             "prompt": user_text,
+                            "prev_result_id": asst_msg.get("result_id") if has_asst else None,
+                            "prev_action": asst_msg.get("action") if has_asst else None,
+                            "prev_replay_spec": asst_msg.get("replay_spec") if has_asst else None,
                         }
                         st.rerun()
                 if col_tog is not None:
@@ -13434,6 +13437,7 @@ def _render_ai_chat_analysis_fragment(
         )
         components.html(gt_map.get_root().render(), height=430, scrolling=False)
         st.caption(t("ai_gt_map_hint", lang=lang))
+        st.caption(t("ai_gt_wc_legend", lang=lang))
 
         _gt_jump_lat = round(float(ai_res_show.get("lat", 46.0569)), 6)
         _gt_jump_lon = round(float(ai_res_show.get("lon", 14.5058)), 6)
@@ -19532,6 +19536,9 @@ def main() -> None:
         pending_rerun = st.session_state.pop("ai_pending_rerun_turn", None)
         pending_starter = st.session_state.pop("ai_pending_chat_prompt", None)
 
+        rerun_is_gt = False
+        rerun_gt_spec: dict[str, Any] = {}
+        rerun_cached_photo: dict[str, Any] | None = None
         if isinstance(pending_rerun, dict) and str(pending_rerun.get("prompt") or "").strip():
             incoming_prompt = str(pending_rerun["prompt"]).strip()
             cut_idx = max(0, int(pending_rerun.get("user_msg_idx", len(chat_messages))))
@@ -19546,6 +19553,16 @@ def main() -> None:
                         restored_ctx = p_obj["analysis_context"]
                         break
             st.session_state["ai_last_analysis_context"] = restored_ctx
+            if str(pending_rerun.get("prev_action") or "").strip().lower() == "ground_truthing":
+                rerun_is_gt = True
+                _gt_cache_cur = st.session_state.get("_gt_photo_cache") or {}
+                _prev_rid_r = str(pending_rerun.get("prev_result_id") or "")
+                if _prev_rid_r and isinstance(_gt_cache_cur.get(_prev_rid_r), dict):
+                    rerun_cached_photo = _gt_cache_cur[_prev_rid_r]
+                elif isinstance(_gt_cache_cur.get("__latest__"), dict):
+                    rerun_cached_photo = _gt_cache_cur["__latest__"]
+                if isinstance(pending_rerun.get("prev_replay_spec"), dict):
+                    rerun_gt_spec = dict(pending_rerun["prev_replay_spec"])
         elif gt_quick_clicked and preview_photo_bytes:
             incoming_prompt = t("ai_gt_default_prompt", lang=lang)
             prior_history = list(st.session_state.get("ai_chat_messages") or [])
@@ -19580,6 +19597,15 @@ def main() -> None:
                 st.session_state["_ws6_photo_nonce"] = photo_nonce + 1
                 st.session_state.pop("_last_photo_sig", None)
                 st.session_state.pop("_ws6_photo_heading_deg", None)
+            elif rerun_is_gt and isinstance(rerun_cached_photo, dict):
+                attached_photo_bytes = rerun_cached_photo.get("jpeg_bytes")
+                attached_photo_name = str(rerun_cached_photo.get("filename") or "photo.jpg")
+                attached_photo_exif = (
+                    dict(rerun_cached_photo["exif"])
+                    if isinstance(rerun_cached_photo.get("exif"), dict)
+                    else None
+                )
+                attached_compass = str(rerun_cached_photo.get("compass") or attached_compass or "unknown")
 
             # Zapiši uporabnikovo sporočilo v zgodovino (BREZ surovih bajtov fotografije v JSON!)
             user_msg_entry: dict[str, Any] = {"role": "user", "content": incoming_prompt}
@@ -19638,9 +19664,10 @@ def main() -> None:
                         k in _low_in
                         for k in ("efemerid", "ephemeri", "sp3", "rinex", "naredi karto", "izdelaj karto", "create map", "generate map")
                     )
-                    should_run_ground_truthing = bool(attached_photo_bytes) and (
-                        gt_quick_clicked or (not _is_gnss_req and not _is_ephem_or_map_req)
-                    )
+                    should_run_ground_truthing = (
+                        bool(attached_photo_bytes)
+                        and (gt_quick_clicked or rerun_is_gt or (not _is_gnss_req and not _is_ephem_or_map_req))
+                    ) or (rerun_is_gt and bool(rerun_gt_spec.get("lat") is not None))
                     if should_run_ground_truthing:
                         action_now = "ground_truthing"
                         route_res = {}
@@ -19672,9 +19699,22 @@ def main() -> None:
                         )
                         _ai_live_status.update(label=_gt_lbl, state="running", expanded=True)
                         _on_ai_prog(0.05, _gt_lbl)
-                        _gt_fb_lat = float(st.session_state.get("map_lat", st.session_state.get("gnss_sta_lat", 46.0569)))
-                        _gt_fb_lon = float(st.session_state.get("map_lon", st.session_state.get("gnss_sta_lon", 14.5058)))
-                        _gt_fb_place = str(st.session_state.get("active_location_label") or st.session_state.get("gnss_location_name") or "")
+                        _gt_fb_lat = float(
+                            rerun_gt_spec.get("lat")
+                            if (rerun_is_gt and rerun_gt_spec.get("lat") is not None)
+                            else st.session_state.get("map_lat", st.session_state.get("gnss_sta_lat", 46.0569))
+                        )
+                        _gt_fb_lon = float(
+                            rerun_gt_spec.get("lon")
+                            if (rerun_is_gt and rerun_gt_spec.get("lon") is not None)
+                            else st.session_state.get("map_lon", st.session_state.get("gnss_sta_lon", 14.5058))
+                        )
+                        _gt_fb_place = str(
+                            rerun_gt_spec.get("place_name")
+                            or st.session_state.get("active_location_label")
+                            or st.session_state.get("gnss_location_name")
+                            or ""
+                        )
                         gt_out = run_photo_ground_truthing(
                             attached_photo_bytes,
                             exif=attached_photo_exif,
@@ -19695,6 +19735,34 @@ def main() -> None:
                             oldest_k = next(iter(res_store))
                             res_store.pop(oldest_k, None)
                         st.session_state["ai_chat_results"] = res_store
+                        # Cache compact 900px JPEG + EXIF in memory only so Ponovi retry keeps the photo
+                        if attached_photo_bytes:
+                            try:
+                                _compact_gt_jpg = (
+                                    convert_heif_to_jpeg_bytes(
+                                        attached_photo_bytes,
+                                        filename=attached_photo_name or "photo.jpg",
+                                        force_jpeg=True,
+                                        max_dim=900,
+                                        quality=78,
+                                    )
+                                    or attached_photo_bytes
+                                )
+                            except Exception:
+                                _compact_gt_jpg = attached_photo_bytes
+                            _gt_cache = dict(st.session_state.get("_gt_photo_cache") or {})
+                            _gt_entry = {
+                                "jpeg_bytes": _compact_gt_jpg,
+                                "exif": dict(attached_photo_exif) if isinstance(attached_photo_exif, dict) else (dict(gt_out.get("exif") or {})),
+                                "filename": attached_photo_name or "photo.jpg",
+                                "compass": attached_compass,
+                            }
+                            _gt_cache[res_key] = _gt_entry
+                            _gt_cache["__latest__"] = _gt_entry
+                            _gt_keys = [k for k in _gt_cache.keys() if k != "__latest__"]
+                            while len(_gt_keys) > 4:
+                                _gt_cache.pop(_gt_keys.pop(0), None)
+                            st.session_state["_gt_photo_cache"] = _gt_cache
                         st.session_state["ai_last_analysis_context"] = gt_out.get("analysis_context")
                         st.session_state["ai_last_map_layout"] = None
                         st.session_state["tab6_ai_result"] = gt_out

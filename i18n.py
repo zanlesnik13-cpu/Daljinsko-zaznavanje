@@ -1139,6 +1139,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_gt_map_photo_marker": "📸 Lokacija fotografije",
         "ai_gt_map_fov_layer": "🧭 Smer pogleda kamere (Az {az:.0f}°)",
         "ai_gt_map_hint": "💡 V meniju slojev zgoraj desno preklapljajte med podlagami ter slojema Sentinel-2 RGB in ESA WorldCover 10 m.",
+        "ai_gt_wc_legend": "Legenda slojev: 🟩 Gozd (10) · 🟨 Travnik (30) · 🟪 Njiva (40) · 🟥 Pozidano (50) · 🟦 Voda (80) · 📐 Modri stožec = smer pogleda kamere (EXIF)",
     },
     "en": {
         # App chrome & header
@@ -2274,6 +2275,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_gt_map_photo_marker": "📸 Photo location",
         "ai_gt_map_fov_layer": "🧭 Camera FOV (Az {az:.0f}°)",
         "ai_gt_map_hint": "💡 Use the top-right layer menu to toggle basemaps, Sentinel-2 RGB, and ESA WorldCover 10 m.",
+        "ai_gt_wc_legend": "Layer legend: 🟩 Forest (10) · 🟨 Grassland (30) · 🟪 Cropland (40) · 🟥 Built-up (50) · 🟦 Water (80) · 📐 Blue cone = camera view direction (EXIF)",
     },
 }
 
