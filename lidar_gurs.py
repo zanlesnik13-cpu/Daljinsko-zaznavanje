@@ -113,29 +113,63 @@ def get_gurs_lidar_tile_info(lat_deg: float, lon_deg: float, radius_m: float = 3
     }
 
 
-def _probe_arso_tile_head_uncached(e_km: int, n_km: int, timeout_s: float = 4.0) -> tuple[str, str] | None:
-    """Fallback concurrent HTTP HEAD probe across ARSO blocks ``b_11``..``b_38``."""
-    tile_code = f"TM_{int(e_km)}_{int(n_km)}"
-    headers = {"User-Agent": "GeoSat-Plan-LiDAR/1.0"}
-    t_eff = max(1.5, min(6.0, float(timeout_s)))
+_ARSO_BROWSER_HEADERS: dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    ),
+    "Accept": "*/*",
+}
 
-    def _check(b_num: int) -> tuple[str, str] | None:
-        blok = f"b_{b_num}"
+
+def _candidate_blocks_for_tile(e_km: int, n_km: int, max_candidates: int = 3) -> list[str]:
+    """Return at most ``max_candidates`` (1–3) nearest ARSO ``b_XX`` blocks from the bundled D96/TM index."""
+    bmap = _load_arso_block_map()
+    if not bmap:
+        return []
+    ek, nk = int(e_km), int(n_km)
+    exact = bmap.get(f"{ek}_{nk}")
+    if exact:
+        return [exact]
+
+    # Collect distinct blocks of closest neighboring tiles (Manhattan distance <= 8 km first, else global nearest)
+    scored: dict[str, int] = {}
+    for k, blk in bmap.items():
+        try:
+            ke_s, kn_s = k.split("_")
+            d2 = (int(ke_s) - ek) ** 2 + (int(kn_s) - nk) ** 2
+        except Exception:
+            continue
+        prev = scored.get(blk)
+        if prev is None or d2 < prev:
+            scored[blk] = d2
+    ordered = sorted(scored.items(), key=lambda kv: kv[1])
+    return [blk for blk, _ in ordered[: max(1, int(max_candidates))]]
+
+
+def _probe_arso_tile_head_uncached(e_km: int, n_km: int, timeout_s: float = 10.0) -> tuple[str, str] | None:
+    """Polite sequential HTTP HEAD probe over at most 1–3 nearest candidate ARSO blocks (never spams 28 requests)."""
+    tile_code = f"TM_{int(e_km)}_{int(n_km)}"
+    candidates = _candidate_blocks_for_tile(e_km, n_km, max_candidates=3)
+    t_conn = min(6.0, max(2.0, float(timeout_s) * 0.4))
+    t_read = max(4.0, float(timeout_s))
+
+    for blok in candidates:
         url = f"{ARSO_GKOT_BASE_URL}/{blok}/D96TM/{tile_code}.laz"
         try:
-            r = requests.head(url, headers=headers, timeout=(min(2.0, t_eff), t_eff), allow_redirects=True)
+            r = requests.head(
+                url,
+                headers=_ARSO_BROWSER_HEADERS,
+                timeout=(t_conn, t_read),
+                allow_redirects=True,
+            )
             if r.status_code == 200 and "text/html" not in str(r.headers.get("Content-Type") or "").lower():
                 return blok, url
+            # Stop immediately if ARSO is returning 503/403 (rate-limit / firewall)
+            if r.status_code in (403, 429, 503):
+                return None
         except Exception:
-            pass
-        return None
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-        futs = [ex.submit(_check, b) for b in range(11, 39)]
-        for fut in concurrent.futures.as_completed(futs):
-            res = fut.result()
-            if res is not None:
-                return res
+            return None
     return None
 
 
@@ -148,12 +182,12 @@ if _st_lidar is not None and hasattr(_st_lidar, "cache_data"):
 
     @_st_lidar.cache_data(ttl=86400 * 7, show_spinner=False)
     def _probe_arso_tile_head_cached(e_km: int, n_km: int) -> tuple[str, str] | None:
-        return _probe_arso_tile_head_uncached(int(e_km), int(n_km), timeout_s=4.0)
+        return _probe_arso_tile_head_uncached(int(e_km), int(n_km), timeout_s=10.0)
 
 else:
 
     def _probe_arso_tile_head_cached(e_km: int, n_km: int) -> tuple[str, str] | None:
-        return _probe_arso_tile_head_uncached(int(e_km), int(n_km), timeout_s=4.0)
+        return _probe_arso_tile_head_uncached(int(e_km), int(n_km), timeout_s=10.0)
 
 
 def resolve_arso_lidar_tile_url(

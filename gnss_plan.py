@@ -3100,11 +3100,14 @@ def fetch_sentinel2_obstacle_mask(
                         min_dist_eff = 10.0
                         open_sky_bounds_eff = inner_bounds_4326
 
-                    # Optional Meta / WRI Global Canopy Height (1 m -> max-reduced onto 5 m local grid via GEE, 8 s timeout)
+                    # Optional Meta / WRI Global Canopy Height (1 m -> max-reduced onto 5 m local grid via GEE, 12 s timeout)
+                    meta_canopy_status = "GEE nedostopen"
+                    meta_canopy_overlay_uri: str | None = None
+                    meta_canopy_overlay_bounds: list[list[float]] | None = None
                     try:
                         from gee_engine import fetch_meta_canopy_height_grid
 
-                        meta_canopy_eff = fetch_meta_canopy_height_grid(
+                        meta_canopy_eff, meta_canopy_status = fetch_meta_canopy_height_grid(
                             lat_deg,
                             lon_deg,
                             radius_m=float(radius_m),
@@ -3112,11 +3115,36 @@ def fetch_sentinel2_obstacle_mask(
                             target_epsg=target_epsg,
                             x_coords=x_eff,
                             y_coords=y_eff,
-                            timeout_s=8.0,
+                            timeout_s=12.0,
                         )
                     except Exception as meta_exc:
                         logger.debug("Meta/WRI 1m Canopy Height unavailable: %s", meta_exc)
                         meta_canopy_eff = None
+                        meta_canopy_status = f"GEE nedostopen ({str(meta_exc)[:80]})"
+
+                    if meta_canopy_eff is not None and np.any(meta_canopy_eff >= 2.0):
+                        try:
+                            mh = np.asarray(meta_canopy_eff, dtype=np.float32)
+                            if y_eff.size >= 2 and float(y_eff[0]) < float(y_eff[-1]):
+                                mh = mh[::-1, :]
+                            rgba_m = np.zeros((mh.shape[0], mh.shape[1], 4), dtype=np.uint8)
+                            m_tree = np.isfinite(mh) & (mh >= 2.0)
+                            if np.any(m_tree):
+                                t_norm = np.clip((mh[m_tree] - 2.0) / 23.0, 0.0, 1.0)
+                                # Crisp emerald (#86EFAC) -> vibrant green (#22C55E) -> deep forest (#14532D)
+                                r_ch = np.where(t_norm < 0.4, 134.0 + (34.0 - 134.0) * (t_norm / 0.4), 34.0 + (20.0 - 34.0) * ((t_norm - 0.4) / 0.6))
+                                g_ch = np.where(t_norm < 0.4, 239.0 + (197.0 - 239.0) * (t_norm / 0.4), 197.0 + (83.0 - 197.0) * ((t_norm - 0.4) / 0.6))
+                                b_ch = np.where(t_norm < 0.4, 172.0 + (94.0 - 172.0) * (t_norm / 0.4), 94.0 + (45.0 - 94.0) * ((t_norm - 0.4) / 0.6))
+                                a_ch = 155.0 + 65.0 * t_norm
+                                rgba_m[m_tree, 0] = np.clip(r_ch, 0, 255).astype(np.uint8)
+                                rgba_m[m_tree, 1] = np.clip(g_ch, 0, 255).astype(np.uint8)
+                                rgba_m[m_tree, 2] = np.clip(b_ch, 0, 255).astype(np.uint8)
+                                rgba_m[m_tree, 3] = np.clip(a_ch, 0, 255).astype(np.uint8)
+                                meta_canopy_overlay_uri = _rgba_to_png_data_uri(rgba_m)
+                                meta_canopy_overlay_bounds = open_sky_bounds_eff
+                        except Exception:
+                            meta_canopy_overlay_uri = None
+                            meta_canopy_overlay_bounds = None
 
                     # Dynamic Change Cross-Check against latest Sentinel-2 NDVI & NDBI
                     cleared_canopy_mask, new_building_mask, change_det = compute_dynamic_change_detection(
@@ -3162,6 +3190,8 @@ def fetch_sentinel2_obstacle_mask(
                         meta_canopy_h_arr=meta_canopy_eff,
                         cleared_canopy_mask=cleared_canopy_mask,
                     )
+                    if meta_canopy_eff is None and "Meta/WRI" not in str(lc_source):
+                        lc_source = f"{lc_source} (Meta/WRI GEE nedostopen)"
                     obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
                         ndvi_eff,
                         ndbi_eff,
@@ -3220,6 +3250,9 @@ def fetch_sentinel2_obstacle_mask(
                     "osm_tree_h_arr": osm_tree_h_5m,
                     "meta_canopy_h_arr": meta_canopy_eff,
                     "meta_canopy_available": meta_canopy_eff is not None,
+                    "meta_canopy_status": meta_canopy_status,
+                    "meta_canopy_overlay_uri": meta_canopy_overlay_uri,
+                    "meta_canopy_bounds_4326": meta_canopy_overlay_bounds,
                     "cleared_canopy_mask": cleared_canopy_mask,
                     "new_building_mask": new_building_mask,
                     "change_detection": change_det,
@@ -4111,6 +4144,9 @@ def run_gnss_mission_plan(
         "lidar_fallback_note_en": lidar_fallback_note_en,
         "change_overlay_uri": s2_info.get("change_overlay_uri"),
         "change_overlay_bounds_4326": s2_info.get("change_overlay_bounds_4326"),
+        "meta_canopy_status": s2_info.get("meta_canopy_status"),
+        "meta_canopy_overlay_uri": s2_info.get("meta_canopy_overlay_uri"),
+        "meta_canopy_bounds_4326": s2_info.get("meta_canopy_bounds_4326"),
         "change_detection": s2_info.get("change_detection"),
         "s2_info": s2_info,
         "open_sky_info": open_sky_info,

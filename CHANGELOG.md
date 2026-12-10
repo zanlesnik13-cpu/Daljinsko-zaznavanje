@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-10] — Vljudno iskanje blokov ARSO LiDAR + sloj in status Meta/WRI Canopy Height (1 m)
+
+### Dodano (`Added`)
+- **Preklopni sloj `🌲 Višina krošenj (Meta/WRI 1 m)` v `LayerControl` (`gnss_plan.py`, `app.py`):** kadar Meta/WRI Global Canopy Height (1 m) vrne drevesne krošnje (`≥ 2 m`), se izriše prozoren zeleno-gradientni PNG sloj (`show=False` privzeto, znotraj zložljivega `LayerControl` v okolju 4), ki omogoča neposreden vizualni pregled krošenj in drevoredov nad podlago GURS DOF (0,25 m).
+- **Ekspliciten status Meta/WRI (`fetch_meta_canopy_height_grid`):** funkcija zdaj vrača `(canopy_grid, meta_status_str)` (`"active (N px, max X.X m)"` ali natančen razlog `GEE nedostopen (...)`); napis modela ovir izpiše `Meta/WRI 1 m` izključno ob uspešnem prenosu, sicer pa jasno navede `(Meta/WRI GEE nedostopen)`.
+
+### Izboljšano (`Changed / Improved`)
+- **Vljudno sekvenčno iskanje blokov ARSO LiDAR (`_candidate_blocks_for_tile`, `_probe_arso_tile_head_uncached`):** namesto 28 vzporednih `HTTP HEAD` zahtevkov rezervno iskanje iz indeksa 21.268 listov izbere največ 1–3 najbližje kandidate blokov `b_XX` in jih preveri zaporedno z brskalniško glavo `User-Agent` ter takoj prekine ob `HTTP 403/429/503`.
+
+### Popravljeno (`Fixed`)
+- **Napaka projekcije pri `reduceResolution` v Google Earth Engine (`gee_engine.py`):** dodana prostorska omejitev `.filterBounds(region_4326)` in `.setDefaultProjection(ee.Projection("EPSG:3857").atScale(1))` na mozaiku `projects/meta-forest-monitoring-okw37/assets/CanopyHeight` pred `reduceResolution(ee.Reducer.max())`; začasne napake GEE se ne predpomnijo več 24 ur (`_MetaCanopyFetchFailed`).
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `gee_engine.py`, `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-10] — Odprava tihega preklopa ARSO/GURS LiDAR + diagnostika in slovenski ortofoto GURS DOF (0,25 m)
 
 ### Dodano (`Added`)

@@ -10423,6 +10423,18 @@ def _build_gnss_open_sky_folium_map(
             interactive=False,
         ).add_to(m_sky)
 
+    meta_ov_uri = gnss_res.get("meta_canopy_overlay_uri") or (s2_inf.get("meta_canopy_overlay_uri") if isinstance(s2_inf, dict) else None)
+    meta_ov_bnds = gnss_res.get("meta_canopy_bounds_4326") or (s2_inf.get("meta_canopy_bounds_4326") if isinstance(s2_inf, dict) else None) or open_sky_bnds
+    if meta_ov_uri and meta_ov_bnds:
+        folium.raster_layers.ImageOverlay(
+            image=meta_ov_uri,
+            bounds=meta_ov_bnds,
+            opacity=0.78,
+            zindex=280,
+            show=False,
+            name="🌲 Višina krošenj (Meta/WRI 1 m)" if lang == "sl" else "🌲 Canopy Height (Meta/WRI 1 m)",
+        ).add_to(m_sky)
+
     ch_ov_uri = gnss_res.get("change_overlay_uri") or (s2_inf.get("change_overlay_uri") if isinstance(s2_inf, dict) else None)
     ch_ov_bnds = gnss_res.get("change_overlay_bounds_4326") or (s2_inf.get("change_overlay_bounds_4326") if isinstance(s2_inf, dict) else None) or open_sky_bnds
     if ch_ov_uri and ch_ov_bnds:

@@ -2214,26 +2214,34 @@ def gee_fetch_print_raster(
 META_CANOPY_HEIGHT_COLLECTION: str = "projects/meta-forest-monitoring-okw37/assets/CanopyHeight"
 
 
+class _MetaCanopyFetchFailed(Exception):
+    """Internal sentinel so @st.cache_data never caches transient Meta/WRI GEE failures."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _fetch_meta_canopy_height_grid_uncached(
     lat: float,
     lon: float,
     radius_m: float = 350.0,
     grid_res_m: float = 5.0,
     target_epsg: str | None = None,
-    timeout_s: float = 8.0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    timeout_s: float = 12.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     """Fetch Meta/WRI 1 m Global Canopy Height mosaic max-reduced to a local ``grid_res_m`` grid.
 
-    Returns ``(height_m_2d, x_coords, y_coords)`` in ``target_epsg`` (float32, filtered `< 2.0 m -> 0.0`,
-    clamped `[2.0, 45.0]`), or ``None`` if GEE is unavailable or exceeds ``timeout_s``.
+    Returns ``(height_m_2d, x_coords, y_coords, status_str)`` in ``target_epsg`` (float32,
+    filtered ``< 2.0 m -> 0.0``, clamped ``[2.0, 45.0]``). Raises ``_MetaCanopyFetchFailed`` on failure.
     """
     if not _EE_IMPORT_OK or ee is None:
-        return None
+        raise _MetaCanopyFetchFailed("earthengine-api ni nameščen")
     if not ensure_gee_initialized():
-        return None
+        raise _MetaCanopyFetchFailed("GEE ni inicializiran (manjka gee_service_account)")
 
     t0 = time.monotonic()
-    eff_timeout = max(2.0, min(15.0, float(timeout_s)))
+    eff_timeout = max(3.0, min(20.0, float(timeout_s)))
     prev_deadline_ms = 90000
     try:
         from pyproj import Transformer
@@ -2251,18 +2259,26 @@ def _fetch_meta_canopy_height_grid_uncached(
         y_coords = np.arange(float(sta_n) + r_f, float(sta_n) - r_f - 1e-6, -res_f, dtype=np.float64)
         ny, nx = int(y_coords.size), int(x_coords.size)
         if ny <= 0 or nx <= 0 or ny * nx > 160_000:
-            return None
+            raise _MetaCanopyFetchFailed("neveljavna velikost mreže")
 
         _configure_ee_deadline(int(eff_timeout * 1000))
 
-        # Mosaic Meta/WRI 1 m canopy height and max-reduce onto the target 5 m grid
-        # so narrow 1–2 m roadside trees and avenues are preserved.
+        # Bound the collection spatially & preserve native 1 m projection BEFORE reduceResolution!
+        # Without setDefaultProjection(), ee.ImageCollection.mosaic().reduceResolution() fails in GEE.
+        dlat = (r_f + 80.0) / 111_000.0
+        dlon = (r_f + 80.0) / (111_000.0 * max(0.2, math.cos(math.radians(float(lat)))))
+        region_4326 = ee.Geometry.Rectangle(
+            [float(lon) - dlon, float(lat) - dlat, float(lon) + dlon, float(lat) + dlat],
+            geodesic=False,
+        )
+        col = ee.ImageCollection(META_CANOPY_HEIGHT_COLLECTION).filterBounds(region_4326)
+        native_proj = ee.Projection("EPSG:3857").atScale(1)
         canopy_img = (
-            ee.ImageCollection(META_CANOPY_HEIGHT_COLLECTION)
-            .mosaic()
+            col.mosaic()
             .select(0)
             .unmask(0)
             .toFloat()
+            .setDefaultProjection(native_proj)
             .reduceResolution(reducer=ee.Reducer.max(), maxPixels=256)
             .reproject(crs=crs_str, scale=res_f)
         )
@@ -2272,6 +2288,7 @@ def _fetch_meta_canopy_height_grid_uncached(
         y_origin = float(y_coords[0]) + 0.5 * res_f
 
         raw_arr: np.ndarray | None = None
+        last_err: str = ""
         if hasattr(ee.data, "computePixels"):
             try:
                 raw_bytes = ee.data.computePixels(
@@ -2299,34 +2316,39 @@ def _fetch_meta_canopy_height_grid_uncached(
                     else:
                         raw_arr = np.asarray(loaded, dtype=np.float32)
             except Exception as cp_exc:
+                last_err = str(cp_exc)
                 logger.debug("Meta canopy computePixels failed, trying getDownloadURL: %s", cp_exc)
                 raw_arr = None
 
         if raw_arr is None and (time.monotonic() - t0) < (eff_timeout - 1.0):
-            region_m = ee.Geometry.Rectangle(
-                [x_origin, y_origin - ny * res_f, x_origin + nx * res_f, y_origin],
-                proj=crs_str,
-                geodesic=False,
-            )
-            dl_url = canopy_img.getDownloadURL(
-                {
-                    "region": region_m,
-                    "dimensions": f"{nx}x{ny}",
-                    "crs": crs_str,
-                    "format": "NPY",
-                }
-            )
-            rem_t = max(1.5, eff_timeout - (time.monotonic() - t0))
-            resp = requests.get(dl_url, timeout=rem_t)
-            resp.raise_for_status()
-            loaded = np.load(io.BytesIO(resp.content), allow_pickle=False)
-            if loaded.dtype.names:
-                raw_arr = np.asarray(loaded[loaded.dtype.names[0]], dtype=np.float32)
-            else:
-                raw_arr = np.asarray(loaded, dtype=np.float32)
+            try:
+                region_m = ee.Geometry.Rectangle(
+                    [x_origin, y_origin - ny * res_f, x_origin + nx * res_f, y_origin],
+                    proj=crs_str,
+                    geodesic=False,
+                )
+                dl_url = canopy_img.getDownloadURL(
+                    {
+                        "region": region_m,
+                        "dimensions": f"{nx}x{ny}",
+                        "crs": crs_str,
+                        "format": "NPY",
+                    }
+                )
+                rem_t = max(2.0, eff_timeout - (time.monotonic() - t0))
+                resp = requests.get(dl_url, timeout=rem_t)
+                resp.raise_for_status()
+                loaded = np.load(io.BytesIO(resp.content), allow_pickle=False)
+                if loaded.dtype.names:
+                    raw_arr = np.asarray(loaded[loaded.dtype.names[0]], dtype=np.float32)
+                else:
+                    raw_arr = np.asarray(loaded, dtype=np.float32)
+            except Exception as dl_exc:
+                last_err = str(dl_exc)
+                raw_arr = None
 
         if raw_arr is None:
-            return None
+            raise _MetaCanopyFetchFailed(last_err or "prazen odziv GEE")
 
         arr_2d = np.squeeze(raw_arr)
         if arr_2d.ndim != 2 or arr_2d.shape != (ny, nx):
@@ -2338,15 +2360,20 @@ def _fetch_meta_canopy_height_grid_uncached(
                 )
                 arr_2d = np.asarray(im_h, dtype=np.float32)
             else:
-                return None
+                raise _MetaCanopyFetchFailed("neveljavna oblika matrike GEE")
 
         # Clean NaN/Inf, filter noise < 2.0 m (grass/low shrubs -> 0.0 m), clamp 2.0–45.0 m
         arr_2d = np.where(np.isfinite(arr_2d), arr_2d, 0.0).astype(np.float32)
         arr_2d = np.where(arr_2d >= 2.0, np.clip(arr_2d, 2.0, 45.0), 0.0).astype(np.float32)
-        return arr_2d, x_coords, y_coords
+        tree_px = int(np.sum(arr_2d >= 2.0))
+        max_h = float(np.max(arr_2d)) if arr_2d.size else 0.0
+        status_str = f"active ({tree_px} px, max {max_h:.1f} m)" if tree_px > 0 else "active (0 tree px)"
+        return arr_2d, x_coords, y_coords, status_str
+    except _MetaCanopyFetchFailed:
+        raise
     except Exception as exc:
         logger.debug("Meta/WRI 1m Canopy Height fetch skipped/failed: %s", exc)
-        return None
+        raise _MetaCanopyFetchFailed(str(exc)[:140])
     finally:
         try:
             _configure_ee_deadline(prev_deadline_ms)
@@ -2368,14 +2395,14 @@ if _st_meta is not None and hasattr(_st_meta, "cache_data"):
         radius_i: int,
         res_i: int,
         crs_str: str,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
         return _fetch_meta_canopy_height_grid_uncached(
             lat_r,
             lon_r,
             radius_m=float(radius_i),
             grid_res_m=float(res_i),
             target_epsg=crs_str,
-            timeout_s=8.0,
+            timeout_s=12.0,
         )
 
 else:
@@ -2386,14 +2413,14 @@ else:
         radius_i: int,
         res_i: int,
         crs_str: str,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
         return _fetch_meta_canopy_height_grid_uncached(
             lat_r,
             lon_r,
             radius_m=float(radius_i),
             grid_res_m=float(res_i),
             target_epsg=crs_str,
-            timeout_s=8.0,
+            timeout_s=12.0,
         )
 
 
@@ -2406,16 +2433,17 @@ def fetch_meta_canopy_height_grid(
     target_epsg: str | None = None,
     x_coords: np.ndarray | None = None,
     y_coords: np.ndarray | None = None,
-    timeout_s: float = 8.0,
-) -> np.ndarray | None:
+    timeout_s: float = 12.0,
+) -> tuple[np.ndarray | None, str]:
     """Fast cached Meta/WRI 1 m Global Canopy Height grid aligned to the local ``5 m`` GNSS grid.
 
-    Gracefully returns ``None`` if GEE is unavailable or times out within ``timeout_s`` (default 8 s).
+    Returns ``(canopy_grid, meta_status_str)``. Never caches failures in ``@st.cache_data``.
+    ``meta_status_str`` is ``"active (N px, max X.X m)"`` on success or ``"GEE nedostopen (<reason>)"`` on failure.
     """
     if not _EE_IMPORT_OK or ee is None:
-        return None
+        return None, "GEE nedostopen (earthengine-api ni nameščen)"
     if not ensure_gee_initialized():
-        return None
+        return None, "GEE nedostopen (GEE ni inicializiran)"
 
     crs_str = str(target_epsg) if target_epsg else ""
     if not crs_str:
@@ -2428,20 +2456,12 @@ def fetch_meta_canopy_height_grid(
     res_i = int(round(max(1.0, float(grid_res_m))))
 
     try:
-        res_tup = _fetch_meta_canopy_height_cached(lat_r, lon_r, r_i, res_i, crs_str)
-    except Exception:
-        res_tup = _fetch_meta_canopy_height_grid_uncached(
-            float(lat),
-            float(lon),
-            radius_m=float(radius_m),
-            grid_res_m=float(grid_res_m),
-            target_epsg=crs_str,
-            timeout_s=timeout_s,
-        )
-    if res_tup is None:
-        return None
+        arr_2d, gx, gy, status_str = _fetch_meta_canopy_height_cached(lat_r, lon_r, r_i, res_i, crs_str)
+    except _MetaCanopyFetchFailed as mf_exc:
+        return None, f"GEE nedostopen ({mf_exc.reason})"
+    except Exception as exc:
+        return None, f"GEE nedostopen ({str(exc)[:120]})"
 
-    arr_2d, gx, gy = res_tup
     if x_coords is not None and y_coords is not None:
         xv = np.asarray(x_coords, dtype=np.float64)
         yv = np.asarray(y_coords, dtype=np.float64)
@@ -2449,7 +2469,7 @@ def fetch_meta_canopy_height_grid(
             ix = np.argmin(np.abs(gx[:, None] - xv[None, :]), axis=0)
             iy = np.argmin(np.abs(gy[:, None] - yv[None, :]), axis=0)
             arr_2d = arr_2d[np.ix_(iy, ix)].copy()
-    return arr_2d.astype(np.float32, copy=False)
+    return arr_2d.astype(np.float32, copy=False), status_str
 
 
 
