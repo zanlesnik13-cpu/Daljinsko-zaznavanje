@@ -3,10 +3,79 @@
   "username": "zan123",
   "threads": [
     {
+      "id": "96424677",
+      "title": "Validiraj priloženo terensko fotografijo s…",
+      "created_at": "2026-12-10T10:05:43Z",
+      "updated_at": "2026-12-10T10:06:18Z",
+      "pinned": false,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
+          "photo_note": "📷 IMG_7320.jpeg (EXIF 46.06787°, 14.49478° · 🧭 14° (S))"
+        },
+        {
+          "role": "assistant",
+          "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (S2 / WorldCover / DEM) |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84 / D96/TM)** | 46.06787° N, 14.49478° E<br>E = 460915.4 m, N = 103243.8 m | 10 m mreža (Sentinel-2, WorldCover)<br>30 m mreža (Copernicus DEM) |\n| **Čas zajema** | 2026-12-10 10:24 (Apple iPhone 15 Pro) | Sentinel-2 L2A: 2026-10-26 (oblačnost: 18.5 %) |\n| **Usmerjenost (Azimut)** | Az = 14.5° (strmi pogled navzgor) | – |\n| **Nadmorska višina / Naklon** | 301.9 m (EXIF GPS) | 303.7 m, naklon 0.4°, ekspozicija: None (Copernicus DEM) |\n| **Spektralni indeksi (S2)** | – | NDVI: 0.2608 (3×3: 0.1559)<br>NDWI: -0.4262 (3×3: -0.3611)<br>NDBI: 0.1097 (3×3: 0.0829) |\n| **Pokrovnost tal (WorldCover)** | – | Piksel: Pozidano območje (50)<br>3×3 dominantno: Pozidano območje (50) |\n\n*Geodetska opomba:* Razlika med EXIF GPS višino (301.9 m) in Copernicus DEM 30 m višino (303.7 m) znaša 1.8 m, kar je posledica različnih višinskih referenčnih sistemov (elipsoidna višina WGS84 proti geoidni/ortometrični višini EGM2008) ter glajenja reliefa v 30-metrski celici DEM, ki vključuje tudi vpliv okoliške urbane pozidave.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\nTerenska fotografija potrjuje klasifikacijo **Pozidano območje (50)** v sloju ESA WorldCover 10 m (tako na ravni posameznega piksla kot v 3×3 okolici). Na posnetku, usmerjenem proti severovzhodu (azimut 14.5°) in nagnjenem strmo navzgor, sta neposredno vidni dve tesno stoječi stavbi – levo ometana fasada z reliefnimi poudarki in lesenim napuščem, desno pa rumena fasada z oknom in napuščem. Temu pritrjujejo tudi pozitivne vrednosti indeksa pozidanosti NDBI (0.1097 na točki; 0.0829 v 3×3 okolici) ter izrazito negativne vrednosti NDWI (-0.4262).\n\nRahlo povišan točkovni NDVI (0.2608 v primerjavi z 0.1559 v 3×3 okolici) nakazuje na mešani piksel z nekaj urbane vegetacije v neposredni bližini, kar na fotografiji posredno potrjujejo sence drevesnih vej na levi fasadi. Časovni zamik med satelitskim posnetkom (2026",
+          "action": "ground_truthing",
+          "result_id": "ai_gt_1_100618",
+          "fallback_note": "Free API zaseden/kvota → uporabljen Paid API",
+          "used_model": "gemini-4-hydrogen",
+          "api_tier": "paid",
+          "replay_spec": {
+            "version": 1,
+            "action": "ground_truthing",
+            "location_name": "EXIF (46.06787°, 14.49478°)",
+            "lat": 46.067872,
+            "lon": 14.494775,
+            "coords_locked": true,
+            "heading_deg": 14.5,
+            "coord_source": "exif",
+            "exif_captured_at": "2026-12-10 10:24",
+            "exif_camera_model": "Apple iPhone 15 Pro",
+            "target_epsg": 3794,
+            "engine": "stac",
+            "user_prompt": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
+          },
+          "result_meta": {
+            "is_visual_analysis": true,
+            "resolved_place": "EXIF (46.06787°, 14.49478°)",
+            "crs": "EPSG:3794"
+          }
+        }
+      ],
+      "last_analysis_context": {
+        "kind": "ground_truthing",
+        "lat": 46.067872,
+        "lon": 14.494775,
+        "crs": "EPSG:3794",
+        "coord_source": "exif",
+        "heading_deg": 14.5,
+        "satellite_metrics": {
+          "s2_date": "2026-10-26",
+          "s2_cloud_pct": 18.5,
+          "ndvi_pt": 0.2608,
+          "ndvi_3x3": 0.1559,
+          "ndwi_pt": -0.4262,
+          "ndwi_3x3": -0.3611,
+          "ndbi_pt": 0.1097,
+          "ndbi_3x3": 0.0829,
+          "worldcover_code": 50,
+          "worldcover_code_3x3": 50,
+          "worldcover_label": "Pozidano območje (50)",
+          "worldcover_label_3x3": "Pozidano območje (50)",
+          "dem_elevation_m": 303.7,
+          "dem_slope_deg": 0.4,
+          "dem_aspect_deg": null
+        }
+      },
+      "last_map_layout": null
+    },
+    {
       "id": "19bdfe3e",
       "title": "Primer 2",
       "created_at": "2026-12-10T09:42:35Z",
-      "updated_at": "2026-12-10T10:05:41Z",
+      "updated_at": "2026-12-10T10:05:43Z",
       "pinned": false,
       "messages": [
         {
