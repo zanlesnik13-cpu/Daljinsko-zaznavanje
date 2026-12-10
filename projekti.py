@@ -21,10 +21,12 @@ import uuid
 
 from auth import (
     DEFAULT_PROFILE_PREFS,
+    create_session_token,
     get_user_dir,
     load_user_profile,
     normalize_username,
     save_user_profile,
+    verify_session_token,
 )
 from github_sync import github_push_file
 

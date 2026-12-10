@@ -99,15 +99,18 @@ _reload_stale_local_modules()
 
 from auth import (
     authenticate_user,
+    create_session_token,
     load_user_profile,
     register_user,
     save_user_profile,
     sync_user_data_to_github,
+    verify_session_token,
 )
 from github_sync import (
     get_github_sync_status,
     github_restore_all_on_startup,
     is_github_sync_configured,
+    pull_user_data_from_github,
 )
 from projekti import (
     auto_title_from_prompt,
@@ -1361,6 +1364,7 @@ def _init_session_state() -> None:
         "tab6_gemini_key": "",
         "tab6_query_input": "",
         "gemini_model": DEFAULT_GEMINI_MODEL,
+        "active_gemini_model": DEFAULT_GEMINI_MODEL,
         "gemini_custom_model": "",
         "gemini_discovered_models": [],
         "gemini_active_live_model": None,
@@ -3479,11 +3483,21 @@ def _inject_tablet_no_keyboard_js() -> None:
           }
         }
       });
+      doc.querySelectorAll('input[type="password"]').forEach((inp) => {
+        if (inp.getAttribute('autocapitalize') !== 'off') inp.setAttribute('autocapitalize', 'off');
+        if (inp.getAttribute('autocorrect') !== 'off') inp.setAttribute('autocorrect', 'off');
+        if (inp.getAttribute('spellcheck') !== 'false') inp.setAttribute('spellcheck', 'false');
+      });
+      doc.querySelectorAll('section[data-testid="stSidebar"] input[type="text"]').forEach((inp) => {
+        if (inp.getAttribute('autocapitalize') !== 'none') inp.setAttribute('autocapitalize', 'none');
+        if (inp.getAttribute('autocorrect') !== 'off') inp.setAttribute('autocorrect', 'off');
+        if (inp.getAttribute('spellcheck') !== 'false') inp.setAttribute('spellcheck', 'false');
+      });
     }
     lockSelectInputs();
     if (!window.parent.__dzNoKbdObserver) {
       const observer = new MutationObserver(lockSelectInputs);
-      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['readonly', 'inputmode', 'accept'] });
+      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['readonly', 'inputmode', 'accept', 'autocapitalize'] });
       window.parent.__dzNoKbdObserver = observer;
     }
   } catch (e) {}
@@ -11822,6 +11836,20 @@ def _render_ai_chat_turn(
     if has_asst:
         if is_expanded:
             with st.chat_message("assistant"):
+                res_id = asst_msg.get("result_id")
+                has_live_visuals = bool(
+                    res_id and isinstance((chat_results or {}).get(str(res_id)), dict)
+                )
+                is_gt_top = (
+                    has_live_visuals
+                    and str(asst_msg.get("action") or "").strip().lower() == "ground_truthing"
+                )
+                if is_gt_top:
+                    _render_ai_chat_analysis_fragment(
+                        result_id=str(res_id),
+                        target_crs=target_crs,
+                        lang=lang,
+                    )
                 st.markdown(str(asst_msg.get("content") or ""))
                 used_m_badge = str(asst_msg.get("used_model") or "").strip()
                 tier_badge = str(asst_msg.get("api_tier") or "").strip().lower()
@@ -11851,17 +11879,13 @@ def _render_ai_chat_turn(
                     fb_chat = " · ".join(p.strip() for p in fb_chat.split("·") if p.strip())
                 if fb_chat:
                     st.caption(f"ℹ️ {fb_chat}")
-                res_id = asst_msg.get("result_id")
-                has_live_visuals = bool(
-                    res_id and isinstance((chat_results or {}).get(str(res_id)), dict)
-                )
-                if has_live_visuals:
+                if has_live_visuals and not is_gt_top:
                     _render_ai_chat_analysis_fragment(
                         result_id=str(res_id),
                         target_crs=target_crs,
                         lang=lang,
                     )
-                elif has_visual_plan(asst_msg):
+                elif (not has_live_visuals) and has_visual_plan(asst_msg):
                     with st.container(border=True):
                         rc_txt, rc_btn = st.columns([2.2, 1.35], vertical_alignment="center")
                         with rc_txt:
@@ -14444,8 +14468,11 @@ def _apply_user_profile_prefs_to_session(profile: dict[str, Any]) -> None:
             pass
 
     pref_model = str(profile.get("preferred_gemini_model") or "").strip()
+    if pref_model in ("", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash"):
+        pref_model = DEFAULT_GEMINI_MODEL
     if pref_model:
         st.session_state["gemini_model"] = pref_model
+        st.session_state["active_gemini_model"] = pref_model
 
     auto_save = bool(profile.get("auto_save_session", True))
     st.session_state["auth_auto_save_session"] = auto_save
@@ -14776,6 +14803,13 @@ def _render_sidebar_user_profile_card(lang: str) -> None:
                     st.session_state.pop("auth_user", None)
                     st.session_state.pop("_auth_last_saved_prefs", None)
                     st.session_state.pop("_pending_restore_last_session", None)
+                    try:
+                        if "auth" in st.query_params:
+                            del st.query_params["auth"]
+                    except Exception:
+                        pass
+                    st.session_state["_pending_ls_auth_action"] = ("clear", "")
+                    st.session_state["_just_logged_out"] = True
                     st.session_state["_auth_flash_msg"] = t("auth_logout_ok", lang=lang)
                     st.rerun()
         else:
@@ -14804,11 +14838,19 @@ def _render_sidebar_user_profile_card(lang: str) -> None:
                     ):
                         ok, msg_key, profile = authenticate_user(login_u, login_p)
                         if ok and profile is not None:
+                            _uname_ok = str(profile.get("username", ""))
                             st.session_state["auth_user"] = profile
                             st.session_state["_auth_pending_profile"] = profile
                             st.session_state["_ai_threads_loaded_for"] = None
                             st.session_state["_ws5_entered_once"] = False
-                            last_sess = load_last_session(str(profile.get("username", "")))
+                            st.session_state.pop("_just_logged_out", None)
+                            try:
+                                _tok = create_session_token(_uname_ok, ttl_days=30)
+                                st.query_params["auth"] = _tok
+                                st.session_state["_pending_ls_auth_action"] = ("set", _tok)
+                            except Exception:
+                                pass
+                            last_sess = load_last_session(_uname_ok)
                             if last_sess is not None:
                                 st.session_state["_pending_restore_last_session"] = last_sess
                             st.session_state["_auth_flash_msg"] = t(msg_key, lang=lang)
@@ -14863,8 +14905,16 @@ def _render_sidebar_user_profile_card(lang: str) -> None:
                                 sync=True,
                             )
                             if ok and profile is not None:
+                                _uname_reg = str(profile.get("username", ""))
                                 st.session_state["auth_user"] = profile
                                 st.session_state["_auth_pending_profile"] = profile
+                                st.session_state.pop("_just_logged_out", None)
+                                try:
+                                    _tok_reg = create_session_token(_uname_reg, ttl_days=30)
+                                    st.query_params["auth"] = _tok_reg
+                                    st.session_state["_pending_ls_auth_action"] = ("set", _tok_reg)
+                                except Exception:
+                                    pass
                                 st.session_state["_auth_flash_msg"] = t(msg_key, lang=lang)
                                 st.rerun()
                             else:
@@ -15268,9 +15318,23 @@ def _inject_tablet_readonly_dropdowns() -> None:
                         }
                       });
                   }
+                  function fixAuthInputs(root) {
+                    var scope = root || document;
+                    scope.querySelectorAll('input[type="password"]').forEach(function (inp) {
+                      if (inp.getAttribute('autocapitalize') !== 'off') inp.setAttribute('autocapitalize', 'off');
+                      if (inp.getAttribute('autocorrect') !== 'off') inp.setAttribute('autocorrect', 'off');
+                      if (inp.getAttribute('spellcheck') !== 'false') inp.setAttribute('spellcheck', 'false');
+                    });
+                    scope.querySelectorAll('section[data-testid="stSidebar"] input[type="text"]').forEach(function (inp) {
+                      if (inp.getAttribute('autocapitalize') !== 'none') inp.setAttribute('autocapitalize', 'none');
+                      if (inp.getAttribute('autocorrect') !== 'off') inp.setAttribute('autocorrect', 'off');
+                      if (inp.getAttribute('spellcheck') !== 'false') inp.setAttribute('spellcheck', 'false');
+                    });
+                  }
                   function lockAll(root) {
                     (root || document).querySelectorAll(SEL).forEach(lockOne);
                     fixImageUploaders(root);
+                    fixAuthInputs(root);
                   }
                   window.__dzLockSelectInputs = lockAll;
                   lockAll(document);
@@ -15279,7 +15343,7 @@ def _inject_tablet_readonly_dropdowns() -> None:
                     childList: true,
                     subtree: true,
                     attributes: true,
-                    attributeFilter: ['readonly', 'inputmode', 'accept']
+                    attributeFilter: ['readonly', 'inputmode', 'accept', 'autocapitalize']
                   });
                   document.addEventListener('focusin', function (ev) {
                     const t = ev.target;
@@ -15308,10 +15372,101 @@ def _inject_tablet_readonly_dropdowns() -> None:
     )
 
 
+def _restore_auth_from_query_params() -> None:
+    """Restore a logged-in user automatically from signed 30-day ``?auth=`` query param on refresh."""
+    if st.session_state.get("auth_user") or st.session_state.get("_just_logged_out"):
+        return
+    try:
+        raw_tok = st.query_params.get("auth")
+    except Exception:
+        raw_tok = None
+    if isinstance(raw_tok, list):
+        raw_tok = raw_tok[0] if raw_tok else None
+    tok_s = str(raw_tok or "").strip()
+    if not tok_s:
+        return
+    restored_uname = verify_session_token(tok_s)
+    if restored_uname:
+        try:
+            if is_github_sync_configured():
+                pull_user_data_from_github(restored_uname)
+        except Exception:
+            pass
+        profile = load_user_profile(restored_uname)
+        st.session_state["auth_user"] = profile
+        st.session_state["_auth_pending_profile"] = profile
+        st.session_state["_ai_threads_loaded_for"] = None
+        st.session_state["_ws5_entered_once"] = False
+        st.session_state["_pending_ls_auth_action"] = ("set", tok_s)
+        try:
+            last_sess = load_last_session(restored_uname)
+            if last_sess is not None:
+                st.session_state["_pending_restore_last_session"] = last_sess
+        except Exception:
+            pass
+    else:
+        try:
+            if "auth" in st.query_params:
+                del st.query_params["auth"]
+        except Exception:
+            pass
+        st.session_state["_pending_ls_auth_action"] = ("clear", "")
+
+
+def _inject_auth_session_bridge() -> None:
+    """Sync signed 30-day auth token with ``localStorage`` and restore bare URLs automatically."""
+    action_tuple = st.session_state.pop("_pending_ls_auth_action", None)
+    just_logged_out = bool(st.session_state.pop("_just_logged_out", False))
+    is_logged_in = bool(isinstance(st.session_state.get("auth_user"), dict) and st.session_state["auth_user"].get("username"))
+    try:
+        has_qp_auth = bool(st.query_params.get("auth"))
+    except Exception:
+        has_qp_auth = False
+
+    if isinstance(action_tuple, tuple) and len(action_tuple) == 2:
+        act, tok = str(action_tuple[0]), str(action_tuple[1])
+        if act == "set" and tok:
+            tok_js = json.dumps(tok)
+            components.html(
+                f"""<script>(function(){{try{{window.parent.localStorage.setItem('dz_auth_token',{tok_js});}}catch(e){{}}}})();</script>""",
+                height=0,
+            )
+            return
+        if act == "clear":
+            components.html(
+                """<script>(function(){try{window.parent.localStorage.removeItem('dz_auth_token');}catch(e){}})();</script>""",
+                height=0,
+            )
+            return
+
+    if (not is_logged_in) and (not just_logged_out) and (not has_qp_auth):
+        components.html(
+            """<script>(function(){
+              try {
+                var w = window.parent;
+                var d = w && w.document;
+                var tok = w && w.localStorage ? w.localStorage.getItem('dz_auth_token') : null;
+                if (tok && tok.indexOf('.') > 0 && d && d.head) {
+                  var u = new URL(w.location.href);
+                  if (!u.searchParams.get('auth')) {
+                    u.searchParams.set('auth', tok);
+                    var s = d.createElement('script');
+                    s.textContent = 'window.location.replace(' + JSON.stringify(u.toString()) + ');';
+                    d.head.appendChild(s);
+                  }
+                }
+              } catch (e) {}
+            })();</script>""",
+            height=0,
+        )
+
+
 def main() -> None:
     _init_session_state()
     _inject_tablet_readonly_dropdowns()
     github_restore_all_on_startup()
+    _restore_auth_from_query_params()
+    _inject_auth_session_bridge()
     if not st.session_state.get("_gee_secrets_checked"):
         st.session_state["_gee_secrets_checked"] = True
         try:
@@ -15488,12 +15643,13 @@ def main() -> None:
             str(st.session_state.get("gemini_model") or DEFAULT_GEMINI_MODEL),
             custom_id=str(st.session_state.get("gemini_custom_model") or ""),
         )
+        _sb_active_model = str(st.session_state.get("active_gemini_model") or _sb_eff_model).strip() or _sb_eff_model
         _sb_model_names = {
             "gemini-4-hydrogen": "Gemini 4 Hydrogen",
             "gemini-3.8-flash": "Gemini 3.8 Flash",
             "gemini-3.6-flash": "Gemini 3.6 Flash",
         }
-        _sb_model_lbl = _sb_model_names.get(_sb_eff_model, _sb_eff_model)
+        _sb_model_lbl = _sb_model_names.get(_sb_active_model, _sb_active_model)
         if lang == "sl":
             _conn_lbl = "Povezava"
             _conn_val = f"{_sb_model_lbl if _sb_has_gemini else 'Lokalni AI'} · {'GEE aktiven' if _sb_has_gee else 'STAC'}"
@@ -18873,9 +19029,10 @@ def main() -> None:
             str(st.session_state.get("gemini_model") or DEFAULT_GEMINI_MODEL),
             custom_id=str(st.session_state.get("gemini_custom_model") or ""),
         )
+        _display_gemini_model = str(st.session_state.get("active_gemini_model") or effective_gemini_model).strip() or effective_gemini_model
         cur_api_key, _key_src_ws5 = get_active_gemini_api_key(st.session_state.get("tab6_gemini_key"))
         model_status_pill = (
-            t("ai_ws5_pill_model", lang=lang, model=effective_gemini_model)
+            t("ai_ws5_pill_model", lang=lang, model=_display_gemini_model)
             if cur_api_key
             else t("ai_ws5_pill_local", lang=lang)
         )
@@ -19241,6 +19398,17 @@ def main() -> None:
                     _raw_prev_photo = up_photo.getvalue()
                 except Exception:
                     _raw_prev_photo = None
+                _cur_photo_sig = (
+                    str(up_photo.name or ""),
+                    int(getattr(up_photo, "size", len(_raw_prev_photo or b""))),
+                )
+                _is_new_photo = _cur_photo_sig != st.session_state.get("_last_photo_sig")
+                if _is_new_photo:
+                    # Immediately clear any stale EXIF/preview/heading state from previous uploads
+                    st.session_state.pop("_ws6_photo_heading_deg", None)
+                    st.session_state.pop("_ws6_photo_exif_cache", None)
+                    st.session_state.pop("_ws6_photo_preview_cache", None)
+                    st.session_state["_last_photo_sig"] = _cur_photo_sig
                 if _raw_prev_photo:
                     preview_exif = extract_photo_exif(_raw_prev_photo)
                     try:
@@ -19250,12 +19418,7 @@ def main() -> None:
                         )
                     except Exception:
                         preview_photo_bytes = _raw_prev_photo
-                _cur_photo_sig = (
-                    str(up_photo.name or ""),
-                    int(getattr(up_photo, "size", len(_raw_prev_photo or b""))),
-                )
-                if _cur_photo_sig != st.session_state.get("_last_photo_sig"):
-                    st.session_state["_last_photo_sig"] = _cur_photo_sig
+                if _is_new_photo:
                     if (
                         isinstance(preview_exif, dict)
                         and preview_exif.get("has_heading")
@@ -19268,8 +19431,12 @@ def main() -> None:
                         st.session_state["_ws6_photo_heading_deg"] = None
                         st.session_state[_compass_key] = "unknown"
             else:
+                if st.session_state.get("_last_photo_sig") is not None:
+                    st.session_state[_compass_key] = "unknown"
                 st.session_state.pop("_last_photo_sig", None)
                 st.session_state.pop("_ws6_photo_heading_deg", None)
+                st.session_state.pop("_ws6_photo_exif_cache", None)
+                st.session_state.pop("_ws6_photo_preview_cache", None)
 
             photo_compass = st.pills(
                 t("ai_photo_compass_label"),
@@ -19335,16 +19502,16 @@ def main() -> None:
                         elif _has_hd:
                             st.info(
                                 (
-                                    f"🧭 Smer pogleda zaznana iz EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ Brez EXIF GPS (če ste izbrali iz Google Foto, sistem iz zasebnosti odstrani lokacijo — za samodejni GPS izberite iz Samsung Galerije ali Mojih datotek, sicer pa se uporabi aktivna točka z zemljevida).{_dt_part}"
+                                    f"🧭 Smer pogleda zaznana iz EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ Brez EXIF GPS (fotografije iz e-pošte / Gmaila ali Google Foto imajo iz zasebnosti odstranjeno lokacijo — za samodejni GPS in smer izberite izvirno fotografijo iz Samsung Galerije (DCIM/Camera) ali Mojih datotek, sicer se uporabi aktivna točka z zemljevida).{_dt_part}"
                                     if lang == "sl"
-                                    else f"🧭 Camera heading detected from EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ No EXIF GPS (Google Photos strips location for privacy — select from Samsung Gallery or My Files for automatic GPS, otherwise the active map point is used).{_dt_part}"
+                                    else f"🧭 Camera heading detected from EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ No EXIF GPS (photos from email attachments / Gmail or Google Photos have location stripped for privacy — pick the original photo from Samsung Gallery (DCIM/Camera) or My Files for automatic GPS & heading, otherwise the active map point is used).{_dt_part}"
                                 )
                             )
                         else:
                             st.info(
-                                "ℹ️ Brez EXIF GPS (če ste izbrali iz Google Foto, sistem iz zasebnosti odstrani lokacijo — za samodejni GPS izberite iz Samsung Galerije ali Mojih datotek, sicer pa se uporabi aktivna točka z zemljevida)."
+                                "ℹ️ Brez EXIF GPS (fotografije iz e-pošte / Gmaila ali Google Foto imajo iz zasebnosti odstranjeno lokacijo — za samodejni GPS in smer izberite izvirno fotografijo iz Samsung Galerije (DCIM/Camera) ali Mojih datotek, sicer se uporabi aktivna točka z zemljevida)."
                                 if lang == "sl"
-                                else "ℹ️ No EXIF GPS (Google Photos strips location for privacy — select from Samsung Gallery or My Files for automatic GPS, otherwise the active map point is used)."
+                                else "ℹ️ No EXIF GPS (photos from email attachments / Gmail or Google Photos have location stripped for privacy — pick the original photo from Samsung Gallery (DCIM/Camera) or My Files for automatic GPS & heading, otherwise the active map point is used)."
                             )
                         st.caption(
                             f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass, '')})"
@@ -19950,6 +20117,13 @@ def main() -> None:
                                 "fallback_note": fb_note_str,
                             }
                         )
+
+                    if st.session_state.get("ai_chat_messages"):
+                        _last_asst = st.session_state["ai_chat_messages"][-1]
+                        if isinstance(_last_asst, dict):
+                            _um_now = str(_last_asst.get("used_model") or "").strip()
+                            if _um_now.lower().startswith("gemini"):
+                                st.session_state["active_gemini_model"] = _um_now
 
                     _ai_live_status.update(
                         label="Analiza zaključena" if lang == "sl" else "Analysis complete",

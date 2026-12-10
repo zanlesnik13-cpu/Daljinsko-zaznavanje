@@ -9,13 +9,16 @@ synchronization via ``github_sync.py`` when configured.
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import time
 from typing import Any
 
 from github_sync import (
@@ -29,6 +32,7 @@ _REPO_ROOT = Path(__file__).resolve().parent
 DATA_DIR = _REPO_ROOT / "data"
 AUTH_USERS_REL = "data/auth_users.json"
 AUTH_USERS_PATH = _REPO_ROOT / AUTH_USERS_REL
+SESSION_SECRET_PATH = DATA_DIR / ".session_secret"
 USERS_DIR = DATA_DIR / "users"
 
 PBKDF2_ITERATIONS = 120_000
@@ -38,7 +42,7 @@ DEFAULT_PROFILE_PREFS: dict[str, Any] = {
     "preferred_lang": "sl",
     "preferred_crs_mode": "auto",
     "preferred_resolution": 10,
-    "preferred_gemini_model": "gemini-3.8-flash",
+    "preferred_gemini_model": "gemini-4-hydrogen",
     "auto_save_session": True,
 }
 
@@ -79,6 +83,101 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return hmac.compare_digest(dk.hex(), expected_hex)
     except Exception:
         return False
+
+
+def verify_password_with_case_fallback(password: str, stored_hash: str) -> bool:
+    """Verify exact password first, then safely retry with first-letter case swapped (tablet auto-cap protection)."""
+    if not password or not stored_hash:
+        return False
+    if verify_password(password, stored_hash):
+        return True
+    if len(password) >= 1 and password[0].isalpha():
+        swapped = password[0].swapcase() + password[1:]
+        if swapped != password and verify_password(swapped, stored_hash):
+            return True
+    return False
+
+
+def _get_session_secret() -> bytes:
+    """Return a stable HMAC signing key derived from server secrets or ``data/.session_secret``."""
+    env_sec = str(os.environ.get("DZ_SESSION_SECRET") or "").strip()
+    if env_sec:
+        return hashlib.sha256(f"dz-session-v1:{env_sec}".encode("utf-8")).digest()
+
+    try:
+        import streamlit as st
+
+        for key_name in ("SESSION_SECRET", "GITHUB_TOKEN", "GEMINI_API_KEY", "GEMINI_API_KEY_FREE"):
+            try:
+                val = st.secrets.get(key_name)
+                if val and str(val).strip():
+                    return hashlib.sha256(f"dz-session-v1:{str(val).strip()}".encode("utf-8")).digest()
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    try:
+        if SESSION_SECRET_PATH.is_file():
+            existing = SESSION_SECRET_PATH.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return hashlib.sha256(f"dz-session-v1:{existing}".encode("utf-8")).digest()
+        SESSION_SECRET_PATH.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_hex(32)
+        SESSION_SECRET_PATH.write_text(generated + "\n", encoding="utf-8")
+        return hashlib.sha256(f"dz-session-v1:{generated}".encode("utf-8")).digest()
+    except Exception:
+        return hashlib.sha256(b"dz-session-v1:ephemeral-fallback").digest()
+
+
+def create_session_token(username: str, ttl_days: int = 30) -> str:
+    """Create a URL-safe HMAC-SHA256 signed stateless session token valid for ``ttl_days``."""
+    uname = normalize_username(username)
+    if not uname:
+        raise ValueError("Username must not be empty.")
+    exp_ts = int(time.time()) + max(1, int(ttl_days)) * 86400
+    payload_str = f"{uname}|{exp_ts}"
+    payload_b64 = base64.urlsafe_b64encode(payload_str.encode("utf-8")).decode("ascii").rstrip("=")
+    sig = hmac.new(_get_session_secret(), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{payload_b64}.{sig}"
+
+
+def verify_session_token(token: str | None) -> str | None:
+    """Verify HMAC signature, expiry, and active user record for a signed session token."""
+    raw = str(token or "").strip()
+    if not raw or "." not in raw:
+        return None
+    parts = raw.split(".", 1)
+    if len(parts) != 2:
+        return None
+    payload_b64, sig_given = parts[0].strip(), parts[1].strip()
+    if not payload_b64 or not sig_given:
+        return None
+    try:
+        expected_sig = hmac.new(_get_session_secret(), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig_given, expected_sig):
+            return None
+        pad = "=" * (-len(payload_b64) % 4)
+        decoded = base64.urlsafe_b64decode((payload_b64 + pad).encode("ascii")).decode("utf-8")
+        uname_raw, exp_str = decoded.rsplit("|", 1)
+        uname = normalize_username(uname_raw)
+        exp_ts = int(exp_str)
+        if not uname or time.time() >= exp_ts:
+            return None
+
+        store = _load_users_store()
+        record = store.get("users", {}).get(uname)
+        if not isinstance(record, dict) and is_github_sync_configured():
+            local_before = store
+            if github_pull_file(AUTH_USERS_REL):
+                remote_after = _load_users_store()
+                store = merge_users_stores(remote_after, local_before)
+                record = store.get("users", {}).get(uname)
+        if not isinstance(record, dict):
+            return None
+        return uname
+    except Exception:
+        return None
 
 
 def _utc_now_iso() -> str:
@@ -273,7 +372,7 @@ def authenticate_user(username: str, password: str) -> tuple[bool, str, dict[str
     if not isinstance(record, dict):
         return False, "auth_err_invalid_creds", None
 
-    if not verify_password(password, str(record.get("password_hash") or "")):
+    if not verify_password_with_case_fallback(password, str(record.get("password_hash") or "")):
         return False, "auth_err_invalid_creds", None
 
     # Pull user's latest cloud profile, projects, map layouts, and last session on login

@@ -17,6 +17,7 @@ ENV/
 .env
 .env.*
 .streamlit/secrets.toml
+data/.session_secret
 
 # Geospatial / raster outputs & temporary data
 *.tif
