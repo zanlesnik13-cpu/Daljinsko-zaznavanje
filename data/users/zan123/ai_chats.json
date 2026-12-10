@@ -3,10 +3,78 @@
   "username": "zan123",
   "threads": [
     {
+      "id": "5c0b02f4",
+      "title": "Validiraj priloženo terensko fotografijo s…",
+      "created_at": "2026-12-10T10:56:25Z",
+      "updated_at": "2026-12-10T10:57:22Z",
+      "pinned": false,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
+          "photo_note": "📷 IMG_7322.jpeg (EXIF 46.04631°, 14.49513° · 🧭 166° (J))"
+        },
+        {
+          "role": "assistant",
+          "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (Sentinel-2 / WorldCover / DEM) |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46,04631° N, 14,49513° E | – |\n| **Koordinate (D96/TM)** | E = 460927,9 m, N = 100847,3 m | – |\n| **Čas zajema** | 2026-12-10 11:54 | Sentinel-2 L2A: 2026-12-02 (oblačnost 11,8 %) |\n| **Usmerjenost (Azimut)** | 165,8° (Apple iPhone 15 Pro) | Ekspozicija (Aspect): 167,8° |\n| **Nadmorska višina / Naklon** | 299,0 m | DEM 30 m: 297,1 m (naklon 1,7°) |\n| **Spektralni indeksi (10 m)** | – | NDVI: 0,3662 (3×3: 0,3308)<br>NDWI: -0,3328 (3×3: -0,2745)<br>NDBI: -0,302 (3×3: -0,2334) |\n| **Raba tal (ESA WorldCover)** | – | Piksel: Pozidano območje (50)<br>3×3 dominanta: Gozd / Drevesna pokrovnost (10) |\n\n**Geodetska opomba:** Višina iz EXIF-a (299,0 m) in višina iz Copernicus DEM 30 m (297,1 m) se razlikujeta za 1,9 m. Takšno odstopanje je pričakovano zaradi običajne vertikalne negotovosti GNSS-sprejemnika v telefonu, razlike med elipsoidno višino WGS84 in geoidno višino (EGM2008) ter glajenja reliefa znotraj 30-metrske celice DEM.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Delno ujemanje**\n\nNa priloženi terenski fotografiji, ki je usmerjena navzgor v krošnjo (azimut 165,8°), prevladuje gosta zimzelena listnata in deloma iglasta drevesna oziroma grmovna vegetacija, na skrajnem desnem robu pa je viden del strešnega napušča oziroma fasade stavbe.\n\nTo pojasnjuje navidezno neskladje v sloju ESA WorldCover 10 m, kjer je točkovni piksel klasificiran kot *Pozidano območje (50)*, medtem ko v okolici 3×3 prevladuje *Gozd / Drevesna pokrovnost (10)* – gre za tipičen mešani piksel (*mixed pixel*) na stiku objekta in urbanega drevja. Tudi vrednosti Sentinel-2 iz decembra (NDVI = 0,3662; 3×3 = 0,3308) potrjujejo prisotnost zimzelene vegetacije, pri čemer so vrednosti zmerne zaradi zimskega kota sonca, senc krošenj in mešanja s pozidanim robom, negativna NDWI (-0,3328) in NDBI (-0,302) pa kažeta na odsotnost odprte vode in prevlado vegetacije nad golimi strešnimi površinami.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n* **Gostota kro",
+          "action": "ground_truthing",
+          "result_id": "ai_gt_1_105722",
+          "used_model": "gemini-4-hydrogen",
+          "api_tier": "free",
+          "replay_spec": {
+            "version": 1,
+            "action": "ground_truthing",
+            "location_name": "EXIF (46.04631°, 14.49513°)",
+            "lat": 46.046311,
+            "lon": 14.495133,
+            "coords_locked": true,
+            "heading_deg": 165.8,
+            "coord_source": "exif",
+            "exif_captured_at": "2026-12-10 11:54",
+            "exif_camera_model": "Apple iPhone 15 Pro",
+            "target_epsg": 3794,
+            "engine": "stac",
+            "user_prompt": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
+          },
+          "result_meta": {
+            "is_visual_analysis": true,
+            "resolved_place": "EXIF (46.04631°, 14.49513°)",
+            "crs": "EPSG:3794"
+          }
+        }
+      ],
+      "last_analysis_context": {
+        "kind": "ground_truthing",
+        "lat": 46.046311,
+        "lon": 14.495133,
+        "crs": "EPSG:3794",
+        "coord_source": "exif",
+        "heading_deg": 165.8,
+        "satellite_metrics": {
+          "s2_date": "2026-12-02",
+          "s2_cloud_pct": 11.8,
+          "ndvi_pt": 0.3662,
+          "ndvi_3x3": 0.3308,
+          "ndwi_pt": -0.3328,
+          "ndwi_3x3": -0.2745,
+          "ndbi_pt": -0.302,
+          "ndbi_3x3": -0.2334,
+          "worldcover_code": 50,
+          "worldcover_code_3x3": 10,
+          "worldcover_label": "Pozidano območje (50)",
+          "worldcover_label_3x3": "Gozd / Drevesna pokrovnost (10)",
+          "dem_elevation_m": 297.1,
+          "dem_slope_deg": 1.7,
+          "dem_aspect_deg": 167.8
+        }
+      },
+      "last_map_layout": null
+    },
+    {
       "id": "96424677",
       "title": "Primer3",
       "created_at": "2026-12-10T10:05:43Z",
-      "updated_at": "2026-12-10T10:56:23Z",
+      "updated_at": "2026-12-10T10:56:25Z",
       "pinned": false,
       "messages": [
         {
