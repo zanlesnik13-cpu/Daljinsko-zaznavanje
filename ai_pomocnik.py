@@ -1380,8 +1380,8 @@ def parse_eo_request_gemini(
         "generationConfig": {
             "responseMimeType": "application/json",
             "temperature": 0.1,
-            "maxOutputTokens": 4096,
-            "thinkingConfig": {"thinkingBudget": 512},
+            "maxOutputTokens": 8192,
+            "thinkingConfig": {"thinkingBudget": 1024},
         },
     }
     resp = requests.post(
@@ -6661,7 +6661,7 @@ def analyze_field_photo_for_gnss(
         "generationConfig": {
             "responseMimeType": "application/json",
             "temperature": 0.15,
-            "maxOutputTokens": 1024,
+            "maxOutputTokens": 8192,
         },
     }
     try:
@@ -7690,22 +7690,45 @@ def _sanitize_ground_truthing_markdown(text: str, *, lang: str = "sl") -> str:
     return out
 
 
+def _is_response_truncated(
+    response: Any,
+    text: str,
+    require_section_3: bool = False,
+) -> bool:
+    """Return True if a Gemini response hit MAX_TOKENS, ended mid-sentence, or omitted Section 3."""
+    finish_reason = ""
+    if isinstance(response, dict):
+        finish_reason = str(response.get("finish_reason") or response.get("finishReason") or "")
+        if not finish_reason:
+            cands = response.get("candidates")
+            if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+                finish_reason = str(cands[0].get("finishReason") or cands[0].get("finish_reason") or "")
+    elif response is not None:
+        cands = getattr(response, "candidates", None)
+        if isinstance(cands, (list, tuple)) and cands:
+            finish_reason = str(getattr(cands[0], "finish_reason", "") or getattr(cands[0], "finishReason", "") or "")
+        else:
+            finish_reason = str(getattr(response, "finish_reason", "") or "")
+    if "MAX_TOKENS" in finish_reason.upper():
+        return True
+
+    clean = str(text or "").strip()
+    if not clean or len(clean) < 250:
+        return True
+    if clean.endswith(("**", "*", "_", ":", ",", "(", "[", "-", "/", "·")):
+        return True
+    if clean.count("**") % 2 != 0:
+        return True
+    if clean[-1] not in {".", "!", "?", ")", "*", "`", '"', "'", "»", "”"}:
+        return True
+    if require_section_3 and "3." not in clean:
+        return True
+    return False
+
+
 def _is_ground_truthing_report_complete(text: str) -> bool:
     """Verify Ground-Truthing reply is not truncated mid-word and includes Section 3."""
-    clean = str(text or "").strip()
-    if len(clean) < 250:
-        return False
-    has_sec3 = bool(re.search(r"(?m)^\s*(?:#{1,4}\s*)?(?:\*\*)?3\.\s+", clean))
-    if not has_sec3:
-        return False
-    # Reject obvious mid-word / mid-markdown cutoffs
-    if clean.endswith(("**", "*", "_", ":", ",", "(", "[", "-", "/", "·")):
-        return False
-    if clean.count("**") % 2 != 0:
-        return False
-    if clean[-1] not in ".!?)*`\"'»”":
-        return False
-    return True
+    return not _is_response_truncated(None, text, require_section_3=True)
 
 
 def run_photo_ground_truthing(
@@ -7904,8 +7927,8 @@ def run_photo_ground_truthing(
             ],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": 6144,
-                "thinkingConfig": {"thinkingBudget": 256},
+                "maxOutputTokens": 8192,
+                "thinkingConfig": {"thinkingBudget": 1024},
             },
         }
         try:
@@ -7921,13 +7944,19 @@ def run_photo_ground_truthing(
             fb_sl = str(res_call.get("failover_note_sl") or "")
             fb_en = str(res_call.get("failover_note_en") or "")
 
-            # Completeness check: retry ONCE with higher output budget if truncated or missing Section 3
-            finish_r = str(res_call.get("finish_reason") or "").upper()
-            if finish_r == "MAX_TOKENS" or not _is_ground_truthing_report_complete(report_text):
+            # Strict truncation guard: if MAX_TOKENS, mid-sentence cutoff, or missing Section 3,
+            # immediately retry ONCE on gemini-3.8-flash (zero thinking overhead, 8192 output tokens)!
+            if _is_response_truncated(res_call, report_text, require_section_3=True):
+                logger.warning(
+                    "Ground-Truthing reply truncated on model=%s (len=%d, finish_reason=%s); retrying on gemini-3.8-flash.",
+                    used_model,
+                    len(report_text),
+                    res_call.get("finish_reason"),
+                )
                 retry_prompt = (
                     gt_prompt
-                    + "\n\nCRITICAL: Your previous draft was truncated. Write the ENTIRE complete report "
-                    "(Sections 1, 2, and all 3 bullet points of Section 3) cleanly from start to finish."
+                    + "\n\nCRITICAL: Write the ENTIRE complete report (Sections 1, 2, and all 3 bullet points of Section 3) "
+                    "cleanly from start to finish without truncating."
                 )
                 retry_payload = {
                     "contents": [
@@ -7942,29 +7971,26 @@ def run_photo_ground_truthing(
                     "generationConfig": {
                         "temperature": 0.2,
                         "maxOutputTokens": 8192,
-                        "thinkingConfig": {"thinkingBudget": 128},
                     },
                 }
                 try:
                     res_retry = _call_gemini_with_failover(
                         retry_payload,
                         free_api_key=resolved_key,
-                        model=model,
+                        model="gemini-3.8-flash",
                         timeout=45,
                     )
                     retry_txt = _sanitize_ground_truthing_markdown(str(res_retry["text"]).strip(), lang=lang)
-                    if _is_ground_truthing_report_complete(retry_txt) or len(retry_txt) > len(report_text):
+                    if not _is_response_truncated(res_retry, retry_txt, require_section_3=True) or len(retry_txt) > len(report_text):
                         report_text = retry_txt
                         used_model = str(res_retry["used_model"])
                         api_tier = str(res_retry.get("api_tier") or api_tier)
-                        if res_retry.get("failover_note_sl"):
-                            fb_sl = str(res_retry["failover_note_sl"])
-                        if res_retry.get("failover_note_en"):
-                            fb_en = str(res_retry["failover_note_en"])
+                        fb_sl = str(res_retry.get("failover_note_sl") or f"Preklop na `{used_model}` za celotno poročilo")
+                        fb_en = str(res_retry.get("failover_note_en") or f"Switched to `{used_model}` for complete report")
                 except Exception:
                     pass
 
-            if not _is_ground_truthing_report_complete(report_text):
+            if _is_response_truncated(None, report_text, require_section_3=True):
                 report_text = ""
         except Exception as exc_gt:
             err_tag = f"Gemini Ground-Truthing fallback ({type(exc_gt).__name__})"
@@ -8139,8 +8165,8 @@ def route_user_message(
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "temperature": 0.1,
-                "maxOutputTokens": 6144,
-                "thinkingConfig": {"thinkingBudget": 512},
+                "maxOutputTokens": 8192,
+                "thinkingConfig": {"thinkingBudget": 1024},
             },
         }
         try:
@@ -9014,10 +9040,14 @@ def generate_conversational_reply(
                 timeout=45,
             )
             reply_text = str(g_res.get("text") or "")
-            if reply_text and str(g_res.get("finish_reason") or "").upper() == "MAX_TOKENS":
+            eff_used_model = str(g_res.get("used_model") or model)
+            eff_api_tier = str(g_res.get("api_tier") or "free")
+            eff_fb_sl = str(g_res.get("failover_note_sl") or "")
+            eff_fb_en = str(g_res.get("failover_note_en") or "")
+            if reply_text and _is_response_truncated(g_res, reply_text, require_section_3=False):
                 logger.warning(
-                    "Gemini reply hit MAX_TOKENS on model=%s; requesting seamless continuation.",
-                    g_res.get("used_model") or model,
+                    "Gemini reply truncated on model=%s; requesting seamless continuation via gemini-3.8-flash.",
+                    eff_used_model,
                 )
                 cont_prompt = (
                     "Nadaljuj točno tam, kjer se je besedilo prekinilo, brez ponavljanja že napisanega, in zaključi vse preostale sekcije."
@@ -9033,33 +9063,34 @@ def generate_conversational_reply(
                     ],
                     "generationConfig": {
                         "temperature": 0.35,
-                        "maxOutputTokens": 6144,
-                        "thinkingConfig": {"thinkingBudget": 256},
+                        "maxOutputTokens": 8192,
                     },
                 }
                 try:
                     cont_res = _call_gemini_with_failover(
                         cont_payload,
                         free_api_key=resolved_key,
-                        model=str(g_res.get("used_model") or model),
-                        timeout=30,
+                        model="gemini-3.8-flash",
+                        timeout=35,
                     )
                     cont_txt = str(cont_res.get("text") or "").strip()
                     if cont_txt:
                         sep = "" if (reply_text.endswith(("\n", " ")) or cont_txt.startswith((",", ".", ":", ";", ")", "]"))) else " "
                         reply_text = f"{reply_text}{sep}{cont_txt}"
+                        eff_used_model = str(cont_res.get("used_model") or "gemini-3.8-flash")
+                        eff_api_tier = str(cont_res.get("api_tier") or eff_api_tier)
                 except Exception as cont_exc:
-                    logger.warning("Gemini MAX_TOKENS continuation skipped: %s", cont_exc)
+                    logger.warning("Gemini truncation continuation skipped: %s", cont_exc)
             if reply_text:
                 return {
                     "text": reply_text,
                     "engine": "gemini",
-                    "gemini_model": str(g_res.get("used_model") or model),
-                    "used_model": str(g_res.get("used_model") or model),
-                    "api_tier": str(g_res.get("api_tier") or "free"),
+                    "gemini_model": eff_used_model,
+                    "used_model": eff_used_model,
+                    "api_tier": eff_api_tier,
                     "finish_reason": str(g_res.get("finish_reason") or ""),
-                    "fallback_note_sl": str(g_res.get("failover_note_sl") or ""),
-                    "fallback_note_en": str(g_res.get("failover_note_en") or ""),
+                    "fallback_note_sl": eff_fb_sl,
+                    "fallback_note_en": eff_fb_en,
                 }
         except Exception:
             pass
@@ -9780,7 +9811,7 @@ def suggest_cartographic_style_with_gemini(
         "generationConfig": {
             "responseMimeType": "application/json",
             "temperature": 0.25,
-            "maxOutputTokens": 1024,
+            "maxOutputTokens": 8192,
         },
     }
     try:
