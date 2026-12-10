@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-10] — GURS LiDAR (.las/.laz/GeoTIFF) 2 m DMR/DMP/nDSM in dinamična detekcija novogradenj ter posekov
+
+### Dodano (`Added`)
+- **Nov modul [`lidar_gurs.py`](lidar_gurs.py) + `laspy`/`lazrs`:** nativno branje oblakov točk **GURS / ARSO LiDAR** (`.las`, `.laz`) in GeoTIFF `nDSM` (`.tif`) z izrezom `±350 m` okoli GNSS stojišča ter hitro `2 m` rasterizacijo **DMR** (ASPRS razred 2, 10. percentil z interpolacijo pod stavbami), **DMP** (95. percentil brez šuma 7/18), **nDSM** (`DMP − DMR`), razreda **6 (Stavbe)** in razredov **3–5 (Vegetacija)**.
+- **D96/TM 1×1 km lokator listov GURS (`get_gurs_lidar_tile_info`):** samodejni izračun uradne oznake lista `TM_{E//1000}_{N//1000}` (ter sosednjih listov ob robu) z neposrednimi povezavami na portala ARSO LiDAR in eProstor ter neblokirajočo poizvedbo (`try_autofetch_arso_lidar_tile`).
+- **Dinamična fuzija LiDAR + ažurni OSM + Sentinel-2 (`compute_lidar_dynamic_fusion`):**
+  - Zaznava **novogradenj** (`new_building_mask`), kjer ima ažurni tloris stavbe OSM na starejšem LiDAR-ju `nDSM < 2.2 m`, ter samodejno vstavljanje višine stavbe OSM v 3D model ovir.
+  - Zaznava **nedavnih posekov dreves** (`cleared_canopy_mask`, kjer ima LiDAR vegetacija `≥ 3 m` na zadnjem Sentinel-2 `NDVI < 0.22` oz. `< 0.12` pozimi) in **verjetno porušenih objektov** (`NDVI > 0.45` brez stavbe OSM) z znižanjem višine na `0 m`.
+- **Sloj `🟠 Zaznane spremembe (novogradnje / poseki)`** v Leaflet `LayerControl`, zložljiva sekcija **GURS LiDAR** v okolju 4 (**GNSS planiranje**), 3-kartični KPI povzetek in gumb **Vprašaj AI Pomočnika o tej GNSS točki** s prenosom konteksta LiDAR/sprememb.
+
+### Izboljšano (`Changed / Improved`)
+- 72-sektorska žarkovna analiza in 16-smerni izračun Open-Sky SVF v `gnss_plan.py` podpirata natančen `2 m` korak neposredno na združeni mreži GURS LiDAR + OSM/S2 ter uporabljata `2 m` LiDAR DMR za višino stojišča.
+- Zaščita JS skripte za nalaganje slik v `app.py`, da nikoli ne prepiše atributa `accept` za `.las`/`.laz`/`.tif` nalagalnike.
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `gnss_plan.py`, `app.py`, `i18n.py`, `requirements.txt`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-10] — Preimenovanje v GeoSat Plan, 3D OSM drevesa + Meta/WRI 1 m Canopy in dinamična detekcija sprememb
 
 ### Dodano (`Added`)

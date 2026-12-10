@@ -3476,7 +3476,10 @@ def _inject_tablet_no_keyboard_js() -> None:
           (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp') || acc.includes('.heic') || acc.includes('.heif')) &&
           !acc.includes('.geojson') &&
           !acc.includes('.json') &&
-          !acc.includes('.csv')
+          !acc.includes('.csv') &&
+          !acc.includes('.las') &&
+          !acc.includes('.laz') &&
+          !acc.includes('.tif')
         ) {
           if (acc !== '*/*') {
             inp.setAttribute('accept', '*/*');
@@ -10417,6 +10420,18 @@ def _build_gnss_open_sky_folium_map(
             interactive=False,
         ).add_to(m_sky)
 
+    ch_ov_uri = gnss_res.get("change_overlay_uri") or (s2_inf.get("change_overlay_uri") if isinstance(s2_inf, dict) else None)
+    ch_ov_bnds = gnss_res.get("change_overlay_bounds_4326") or (s2_inf.get("change_overlay_bounds_4326") if isinstance(s2_inf, dict) else None) or open_sky_bnds
+    if ch_ov_uri and ch_ov_bnds:
+        folium.raster_layers.ImageOverlay(
+            image=ch_ov_uri,
+            bounds=ch_ov_bnds,
+            opacity=0.82,
+            zindex=320,
+            show=True,
+            name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
+        ).add_to(m_sky)
+
     # Distance rings around station (100 m, 200 m, 280 m)
     for r_m, dash_a in ((100, "4 4"), (200, "4 4"), (280, "2 6")):
         folium.Circle(
@@ -10810,6 +10825,20 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             f'{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
             unsafe_allow_html=True,
         )
+        if isinstance(ch_det, dict) and ch_det.get("lidar_active"):
+            lk1, lk2, lk3 = st.columns([1.6, 1.0, 1.0])
+            lk1.metric(
+                t("gnss_lidar_kpi_source", lang=lang),
+                str(ch_det.get("canopy_source") or "GURS LiDAR (2 m nDSM) + OSM/S2"),
+            )
+            lk2.metric(
+                t("gnss_lidar_kpi_new_bldg", lang=lang),
+                f"{float(ch_det.get('new_builtup_candidate_m2') or 0.0):.0f} m²",
+            )
+            lk3.metric(
+                t("gnss_lidar_kpi_cleared", lang=lang),
+                f"{float(ch_det.get('cleared_canopy_m2') or 0.0):.0f} m²",
+            )
         if isinstance(ch_det, dict) and ch_det.get("has_notable_change"):
             ch_msg = str(ch_det.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
             if ch_msg:
@@ -10820,6 +10849,28 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
                 f"**{near_pt['dist_m']:.0f} m** (Az **{near_pt['az_deg']:.0f}°**) · "
                 f"SVF **{near_pt['svf_pct']:.0f} %** · WGS84: `{near_pt['lat']:.6f}°, {near_pt['lon']:.6f}°`"
             )
+        if key_prefix == "ws5":
+            if st.button(t("gnss_ask_ai_btn", lang=lang), key=f"{key_prefix}_ask_ai_gnss_btn", width="stretch"):
+                _g_lat_q = float(gnss_res.get("lat", 46.051))
+                _g_lon_q = float(gnss_res.get("lon", 14.506))
+                _g_dt_q = str(gnss_res.get("plan_date", ""))
+                _lidar_note = ""
+                if isinstance(ch_det, dict) and ch_det.get("lidar_active"):
+                    _nb_m2 = float(ch_det.get("new_builtup_candidate_m2") or 0.0)
+                    _cl_m2 = float(ch_det.get("cleared_canopy_m2") or 0.0)
+                    _lidar_note = (
+                        f" (GURS LiDAR 2 m nDSM aktiven; novogradnje: {_nb_m2:.0f} m², poseki: {_cl_m2:.0f} m²)"
+                        if lang == "sl"
+                        else f" (GURS LiDAR 2 m nDSM active; new buildings: {_nb_m2:.0f} m², cleared trees: {_cl_m2:.0f} m²)"
+                    )
+                st.session_state["_ai_prefill_prompt"] = (
+                    f"Oceni GNSS pogoje na točki {_g_lat_q:.6f}, {_g_lon_q:.6f} za datum {_g_dt_q}{_lidar_note}."
+                    if lang == "sl"
+                    else f"Assess GNSS conditions at {_g_lat_q:.6f}, {_g_lon_q:.6f} for {_g_dt_q}{_lidar_note}."
+                )
+                st.session_state["_ai_gnss_lidar_context"] = ch_det if isinstance(ch_det, dict) else None
+                st.session_state["_pending_workspace_jump"] = "ws_ai"
+                st.rerun()
     else:
         st.caption("🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou (polni krogi = vidni, sivi = ovirani)")
 
@@ -15326,7 +15377,10 @@ def _inject_tablet_readonly_dropdowns() -> None:
                           (acc.includes('.jpg') || acc.includes('.jpeg') || acc.includes('.png') || acc.includes('.webp') || acc.includes('.heic') || acc.includes('.heif')) &&
                           !acc.includes('.geojson') &&
                           !acc.includes('.json') &&
-                          !acc.includes('.csv')
+                          !acc.includes('.csv') &&
+                          !acc.includes('.las') &&
+                          !acc.includes('.laz') &&
+                          !acc.includes('.tif')
                         ) {
                           if (acc !== '*/*') {
                             inp.setAttribute('accept', '*/*');
@@ -20756,6 +20810,47 @@ def main() -> None:
                         key="tab7_bldg_h",
                     )
 
+            with st.expander(t("gnss_lidar_expander", lang=lang), expanded=False):
+                from lidar_gurs import get_gurs_lidar_tile_info, process_lidar_files
+
+                _g_lat_tile = float(st.session_state.get("gnss_sta_lat", 46.051))
+                _g_lon_tile = float(st.session_state.get("gnss_sta_lon", 14.506))
+                _tile_inf = get_gurs_lidar_tile_info(_g_lat_tile, _g_lon_tile, radius_m=350.0)
+                if _tile_inf["in_slovenia"]:
+                    _adj_str = (
+                        f" · {'Sosednji listi' if lang == 'sl' else 'Adjacent'}: `{', '.join(_tile_inf['adjacent_tiles'])}`"
+                        if _tile_inf["adjacent_tiles"]
+                        else ""
+                    )
+                    st.markdown(
+                        f"**{'List GURS (D96/TM 1×1 km)' if lang == 'sl' else 'GURS Tile (D96/TM 1×1 km)'}:** "
+                        f"`{_tile_inf['tile_code']}`{_adj_str}  \n"
+                        f"[ARSO LiDAR portal]({_tile_inf['arso_url']}) · [eProstor]({_tile_inf['eprostor_url']})"
+                    )
+                else:
+                    st.caption(
+                        "Izbrana točka je izven Slovenije — vseeno lahko naložite lasten LiDAR (.las/.laz) ali GeoTIFF nDSM (.tif)."
+                        if lang == "sl"
+                        else "Selected point is outside Slovenia — you can still upload a local LiDAR (.las/.laz) or GeoTIFF nDSM (.tif)."
+                    )
+
+                _lidar_files = st.file_uploader(
+                    t("gnss_lidar_upload_label", lang=lang),
+                    type=["las", "laz", "tif", "tiff"],
+                    accept_multiple_files=True,
+                    key="ws5_gurs_lidar_upload",
+                )
+                _lidar_dyn_toggle = st.toggle(
+                    t("gnss_lidar_dyn_toggle", lang=lang),
+                    value=True,
+                    key="ws5_gurs_lidar_dyn_toggle",
+                )
+                if _lidar_files:
+                    st.caption(
+                        f"✅ {'Pripravljeno za 2 m nDSM obdelavo' if lang == 'sl' else 'Ready for 2 m nDSM processing'}: "
+                        + ", ".join(f"`{f.name}`" for f in _lidar_files)
+                    )
+
             def _mark_gnss_run_requested() -> None:
                 st.session_state["_gnss_run_requested"] = True
 
@@ -20788,9 +20883,9 @@ def main() -> None:
                         )
                     elif step_no == 2:
                         _gnss_status.write(
-                            "2/3 Pridobivanje reliefa (Copernicus DEM), 3D stavb (OSM 5 m) in gozda (ESA WorldCover 10 m)..."
+                            "2/3 Pridobivanje reliefa (Copernicus DEM), 3D stavb/dreves (OSM) in krošenj (LiDAR / Meta / WorldCover)..."
                             if lang == "sl"
-                            else "2/3 Loading terrain (Copernicus DEM), OSM buildings (5 m), and forest cover (ESA WorldCover 10 m)..."
+                            else "2/3 Loading terrain (Copernicus DEM), 3D buildings/trees (OSM) & canopy (LiDAR / Meta / WorldCover)..."
                         )
                     elif step_no == 3:
                         _gnss_status.write(
@@ -20813,6 +20908,37 @@ def main() -> None:
                     g_lat_run = float(st.session_state["gnss_sta_lat"])
                     g_lon_run = float(st.session_state["gnss_sta_lon"])
                     g_crs_run, _ = get_best_metric_crs(g_lat_run, g_lon_run, mode=str(crs_mode))
+
+                    # Process uploaded GURS LiDAR (.las/.laz/.tif) onto 2 m local grid if provided
+                    _lidar_data_run: dict[str, Any] | None = None
+                    if _lidar_files:
+                        _sig_l = (
+                            tuple((str(f.name), int(getattr(f, "size", 0))) for f in _lidar_files),
+                            round(g_lat_run, 5),
+                            round(g_lon_run, 5),
+                            str(g_crs_run),
+                        )
+                        _cached_l = st.session_state.get("_ws5_lidar_cache")
+                        if isinstance(_cached_l, dict) and _cached_l.get("sig") == _sig_l:
+                            _lidar_data_run = _cached_l.get("data")
+                        else:
+                            from lidar_gurs import process_lidar_files
+
+                            _sta_e_l, _sta_n_l = transform_coords(g_lon_run, g_lat_run, EPSG_WGS84, g_crs_run)
+                            _lidar_res = process_lidar_files(
+                                _lidar_files,
+                                _sta_e_l,
+                                _sta_n_l,
+                                target_epsg=g_crs_run,
+                                radius_m=350.0,
+                                res_m=2.0,
+                            )
+                            if _lidar_res.get("ok"):
+                                _lidar_data_run = _lidar_res
+                                st.session_state["_ws5_lidar_cache"] = {"sig": _sig_l, "data": _lidar_res}
+                            else:
+                                st.warning(str(_lidar_res.get("error") or "LiDAR obdelava ni uspela."))
+
                     gnss_out = run_gnss_mission_plan(
                         lat_deg=g_lat_run,
                         lon_deg=g_lon_run,
@@ -20831,6 +20957,8 @@ def main() -> None:
                         session_start_hour=int(gnss_sess_hours[0]),
                         session_end_hour=int(gnss_sess_hours[1]),
                         target_epsg=g_crs_run,
+                        lidar_data=_lidar_data_run,
+                        lidar_dynamic_update=bool(_lidar_dyn_toggle),
                         progress_cb=_on_gnss_prog,
                     )
                     _emit_step(3)

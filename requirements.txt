@@ -20,3 +20,5 @@ sgp4>=2.23
 skyfield>=1.49
 earthengine-api>=0.1.390
 streamlit-searchbox>=0.1.18
+laspy>=2.5.0
+lazrs>=0.6.0

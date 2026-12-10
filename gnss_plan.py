@@ -1549,6 +1549,197 @@ def compute_dynamic_change_detection(
     return cleared_canopy_mask, new_building_mask, summary
 
 
+def compute_lidar_dynamic_fusion(
+    lidar_data: dict[str, Any],
+    *,
+    osm_bldg_h_2m: np.ndarray | None = None,
+    osm_tree_h_2m: np.ndarray | None = None,
+    ndvi_2m: np.ndarray | None = None,
+    ndbi_2m: np.ndarray | None = None,
+    station_e: float = 0.0,
+    station_n: float = 0.0,
+    scene_date: str | None = None,
+    dynamic_update: bool = True,
+) -> dict[str, Any]:
+    """Fuse GURS 2 m LiDAR (nDSM, Class 6 buildings, Class 3–5 veg) with live OSM + Sentinel-2 change detection.
+
+    Detects:
+    - ``new_building_mask``: live OSM building footprints where ``lidar_nDSM < 2.2 m`` (injects live OSM height).
+    - ``cleared_canopy_mask``: LiDAR vegetation ``>= 3.0 m`` (not OSM building) where latest Sentinel-2
+      shows bare ground (``NDVI < 0.22`` in Apr–Oct or ``< 0.12`` year-round) -> discounted to ``0.0 m``.
+    - ``demolished_building_mask``: LiDAR Class 6 building ``>= 3.0 m`` with no OSM building and
+      strong vegetation regrowth (``NDVI > 0.45``) -> discounted to ``0.0 m``.
+    """
+    from lidar_gurs import build_change_overlay_png
+
+    ndsm = np.asarray(lidar_data["ndsm_grid"], dtype=np.float32)
+    bldg_l = np.asarray(lidar_data.get("lidar_building_grid", np.zeros_like(ndsm)), dtype=np.float32)
+    veg_l = np.asarray(lidar_data.get("lidar_veg_grid", np.zeros_like(ndsm)), dtype=np.float32)
+    xv = np.asarray(lidar_data["x_coords"], dtype=np.float64)
+    yv = np.asarray(lidar_data["y_coords"], dtype=np.float64)
+    shape = ndsm.shape
+
+    osm_bldg = (
+        np.asarray(osm_bldg_h_2m, dtype=np.float32)
+        if (osm_bldg_h_2m is not None and np.asarray(osm_bldg_h_2m).shape == shape)
+        else np.zeros(shape, dtype=np.float32)
+    )
+    osm_tree = (
+        np.asarray(osm_tree_h_2m, dtype=np.float32)
+        if (osm_tree_h_2m is not None and np.asarray(osm_tree_h_2m).shape == shape)
+        else np.zeros(shape, dtype=np.float32)
+    )
+    ndvi = (
+        np.asarray(ndvi_2m, dtype=np.float32)
+        if (ndvi_2m is not None and np.asarray(ndvi_2m).shape == shape)
+        else None
+    )
+
+    fused_h = np.where(np.isfinite(ndsm), np.clip(ndsm, 0.0, 80.0), 0.0).astype(np.float32)
+    obs_cls = np.zeros(shape, dtype=np.uint8)
+    obs_cls[fused_h >= 1.5] = 1
+    obs_cls[bldg_l >= 1.8] = 2
+
+    is_osm_bldg = np.isfinite(osm_bldg) & (osm_bldg > 0.0)
+    new_building_mask = np.zeros(shape, dtype=bool)
+    cleared_canopy_mask = np.zeros(shape, dtype=bool)
+    demolished_building_mask = np.zeros(shape, dtype=bool)
+
+    is_growing_season = False
+    if scene_date:
+        try:
+            m_month = int(str(scene_date).strip().split("-")[1])
+            is_growing_season = 4 <= m_month <= 10
+        except Exception:
+            is_growing_season = False
+    ndvi_thresh = 0.22 if is_growing_season else 0.12
+
+    if dynamic_update:
+        # 1. New OSM buildings over older empty LiDAR ground (lidar_nDSM < 2.2 m)
+        new_building_mask = is_osm_bldg & (fused_h < np.float32(2.2))
+        if np.any(new_building_mask):
+            inj_h = np.where(osm_bldg[new_building_mask] >= 2.5, osm_bldg[new_building_mask], np.float32(9.0))
+            fused_h[new_building_mask] = np.maximum(fused_h[new_building_mask], inj_h)
+            obs_cls[new_building_mask] = 2
+
+        # 2. Freshly cleared trees (LiDAR veg >= 3 m + latest S2 bare ground NDVI)
+        if ndvi is not None:
+            cleared_canopy_mask = (
+                (veg_l >= np.float32(3.0))
+                & (~is_osm_bldg)
+                & np.isfinite(ndvi)
+                & (ndvi < np.float32(ndvi_thresh))
+            )
+            if np.any(cleared_canopy_mask):
+                fused_h[cleared_canopy_mask] = np.float32(0.0)
+                obs_cls[cleared_canopy_mask] = 0
+
+            # 3. Probable demolished buildings (LiDAR Class 6 >= 3 m + strong vegetation regrowth + no OSM building)
+            demolished_building_mask = (
+                (bldg_l >= np.float32(3.0))
+                & (~is_osm_bldg)
+                & np.isfinite(ndvi)
+                & (ndvi > np.float32(0.45))
+            )
+            if np.any(demolished_building_mask):
+                fused_h[demolished_building_mask] = np.float32(0.0)
+                obs_cls[demolished_building_mask] = 0
+
+        # Also preserve newly mapped OSM trees where LiDAR ground was low and S2 shows vegetation
+        if np.any(osm_tree > 0.0):
+            new_osm_tree = (osm_tree >= np.float32(2.5)) & (fused_h < np.float32(2.0)) & (~is_osm_bldg)
+            if ndvi is not None:
+                new_osm_tree &= ~(np.isfinite(ndvi) & (ndvi < np.float32(ndvi_thresh)))
+            if np.any(new_osm_tree):
+                fused_h[new_osm_tree] = np.maximum(fused_h[new_osm_tree], osm_tree[new_osm_tree])
+                obs_cls[new_osm_tree] = 1
+
+    dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 2.0
+    dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 2.0
+    cell_area_m2 = max(0.25, dx_m * dy_m)
+
+    if xv.size == shape[1] and yv.size == shape[0]:
+        xx, yy = np.meshgrid(xv, yv)
+        near_mask = np.hypot(xx - float(station_e), yy - float(station_n)) <= 100.0
+    else:
+        near_mask = np.ones(shape, dtype=bool)
+
+    new_bldg_m2 = round(float(np.sum(new_building_mask)) * cell_area_m2, 1)
+    new_bldg_near_m2 = round(float(np.sum(new_building_mask & near_mask)) * cell_area_m2, 1)
+    cleared_m2 = round(float(np.sum(cleared_canopy_mask)) * cell_area_m2, 1)
+    cleared_near_m2 = round(float(np.sum(cleared_canopy_mask & near_mask)) * cell_area_m2, 1)
+    demolished_m2 = round(float(np.sum(demolished_building_mask)) * cell_area_m2, 1)
+    demolished_near_m2 = round(float(np.sum(demolished_building_mask & near_mask)) * cell_area_m2, 1)
+
+    has_any_change = (new_bldg_m2 > 0.0) or (cleared_m2 > 0.0) or (demolished_m2 > 0.0)
+    has_notable_change = (new_bldg_near_m2 >= 40.0) or (cleared_near_m2 >= 80.0) or (demolished_near_m2 >= 40.0) or (new_bldg_m2 >= 150.0) or (cleared_m2 >= 150.0)
+
+    warn_sl: list[str] = []
+    warn_en: list[str] = []
+    if new_bldg_m2 > 0.0:
+        warn_sl.append(f"novogradnje v OSM izven starejšega LiDAR-ja (~{new_bldg_m2:.0f} m², vstavljene v 3D model)")
+        warn_en.append(f"new OSM buildings over older LiDAR ground (~{new_bldg_m2:.0f} m², injected into 3D model)")
+    if cleared_m2 > 0.0:
+        warn_sl.append(f"posek/čiščenje dreves (~{cleared_m2:.0f} m², znižano na 0 m)")
+        warn_en.append(f"cleared trees (~{cleared_m2:.0f} m², discounted to 0 m)")
+    if demolished_m2 > 0.0:
+        warn_sl.append(f"verjetno porušeni objekti (~{demolished_m2:.0f} m²)")
+        warn_en.append(f"probable demolished structures (~{demolished_m2:.0f} m²)")
+
+    date_sfx = f" (Sentinel-2: {scene_date})" if scene_date else ""
+    warning_sl = f"LiDAR + dinamične spremembe{date_sfx}: " + "; ".join(warn_sl) + "." if warn_sl else ""
+    warning_en = f"LiDAR + dynamic changes{date_sfx}: " + "; ".join(warn_en) + "." if warn_en else ""
+
+    cap_sl = (
+        "Model ovir: GURS LiDAR (2 m nDSM) + OSM/S2 spremembe + Copernicus DEM"
+        if dynamic_update
+        else "Model ovir: GURS LiDAR (2 m nDSM) + Copernicus DEM"
+    )
+    cap_en = (
+        "Obstacle model: GURS LiDAR (2 m nDSM) + OSM/S2 dynamic changes + Copernicus DEM"
+        if dynamic_update
+        else "Obstacle model: GURS LiDAR (2 m nDSM) + Copernicus DEM"
+    )
+
+    overlay_uri = (
+        build_change_overlay_png(new_building_mask, cleared_canopy_mask, demolished_building_mask, y_coords=yv)
+        if has_any_change
+        else None
+    )
+
+    summary = {
+        "lidar_active": True,
+        "lidar_res_m": float(lidar_data.get("res_m", 2.0)),
+        "lidar_files": list(lidar_data.get("file_names") or []),
+        "lidar_point_count": int(lidar_data.get("point_count", 0)),
+        "lidar_coverage_pct": float(lidar_data.get("coverage_pct", 0.0)),
+        "canopy_source": "GURS LiDAR 2 m nDSM + OSM/S2" if dynamic_update else "GURS LiDAR 2 m nDSM",
+        "cleared_canopy_m2": cleared_m2,
+        "cleared_canopy_near_m2": cleared_near_m2,
+        "new_builtup_candidate_m2": new_bldg_m2,
+        "new_builtup_near_m2": new_bldg_near_m2,
+        "demolished_buildings_m2": demolished_m2,
+        "demolished_buildings_near_m2": demolished_near_m2,
+        "s2_ref_date": scene_date,
+        "growing_season": is_growing_season,
+        "has_any_change": has_any_change,
+        "has_notable_change": has_notable_change,
+        "warning_sl": warning_sl,
+        "warning_en": warning_en,
+        "model_caption_sl": cap_sl,
+        "model_caption_en": cap_en,
+    }
+    return {
+        "obs_h": fused_h,
+        "obs_cls": obs_cls,
+        "new_building_mask": new_building_mask,
+        "cleared_canopy_mask": cleared_canopy_mask,
+        "demolished_building_mask": demolished_building_mask,
+        "change_overlay_uri": overlay_uri,
+        "summary": summary,
+    }
+
+
 def _compute_osm_nearfield_and_dist(
     polys_metric: list[tuple[Any, float]] | None,
     sta_e: float,
@@ -1827,8 +2018,10 @@ def compute_obstacle_mask_from_s2_indices(
     osm_tree_h_arr: np.ndarray | None = None,
     meta_canopy_h_arr: np.ndarray | None = None,
     cleared_canopy_mask: np.ndarray | None = None,
+    prebuilt_obs_h: np.ndarray | None = None,
+    prebuilt_obs_cls: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Classify local 5 m / 10 m obstacles (OSM buildings & trees + Meta/WRI 1 m Canopy + WorldCover) and compute 72-sector mask."""
+    """Classify local 2 m / 5 m / 10 m obstacles (GURS LiDAR or OSM + Meta/WRI + WorldCover) and compute 72-sector mask."""
     mask_deg = np.zeros(N_AZ_SECTORS, dtype=np.float64)
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
@@ -1836,21 +2029,25 @@ def compute_obstacle_mask_from_s2_indices(
     ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
     iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
 
-    obs_h, obs_cls, _ = classify_surface_obstruction_heights(
-        ndvi_arr,
-        ndbi_arr,
-        worldcover_arr=worldcover_arr,
-        green_refl=green_refl,
-        swir1_refl=swir1_refl,
-        canopy_h_m=canopy_h_m,
-        building_h_m=building_h_m,
-        osm_bldg_h_arr=osm_bldg_h_arr,
-        osm_available=osm_available,
-        station_idx=(iy0, ix0),
-        osm_tree_h_arr=osm_tree_h_arr,
-        meta_canopy_h_arr=meta_canopy_h_arr,
-        cleared_canopy_mask=cleared_canopy_mask,
-    )
+    if prebuilt_obs_h is not None and prebuilt_obs_cls is not None:
+        obs_h = np.asarray(prebuilt_obs_h, dtype=np.float32)
+        obs_cls = np.asarray(prebuilt_obs_cls, dtype=np.uint8)
+    else:
+        obs_h, obs_cls, _ = classify_surface_obstruction_heights(
+            ndvi_arr,
+            ndbi_arr,
+            worldcover_arr=worldcover_arr,
+            green_refl=green_refl,
+            swir1_refl=swir1_refl,
+            canopy_h_m=canopy_h_m,
+            building_h_m=building_h_m,
+            osm_bldg_h_arr=osm_bldg_h_arr,
+            osm_available=osm_available,
+            station_idx=(iy0, ix0),
+            osm_tree_h_arr=osm_tree_h_arr,
+            meta_canopy_h_arr=meta_canopy_h_arr,
+            cleared_canopy_mask=cleared_canopy_mask,
+        )
     if obs_h.size == 0 or xv.size == 0 or yv.size == 0:
         return mask_deg, obs_cls
 
@@ -1859,8 +2056,14 @@ def compute_obstacle_mask_from_s2_indices(
     grid_step = min(abs(dx_step), abs(dy_step))
     ny, nx = obs_h.shape
 
-    # 1. Exact 72-sector ray-marching (2.5 m fine near-field steps on 5 m OSM grid, 5 m steps on 10 m fallback)
-    if grid_step <= 6.0:
+    # 1. Exact 72-sector ray-marching (2 m steps on 2 m LiDAR, 2.5 m on 5 m OSM, 5 m on 10 m fallback)
+    if grid_step <= 3.0:
+        r_start = max(2.0, min(3.0, float(min_dist_m)))
+        r_near = np.arange(r_start, 62.0, 2.0, dtype=np.float64)
+        r_far = np.arange(64.0, min(float(max_dist_m), 300.0) + 1.0, 4.0, dtype=np.float64)
+        min_direct_dist = 2.0
+        eff_dist_floor = 2.5
+    elif grid_step <= 6.0:
         r_start = max(3.0, min(5.0, float(min_dist_m)))
         r_near = np.arange(r_start, 62.5, 2.5, dtype=np.float64)
         r_far = np.arange(65.0, min(float(max_dist_m), 250.0) + 1.0, 5.0, dtype=np.float64)
@@ -2362,8 +2565,10 @@ def fetch_sentinel2_obstacle_mask(
     radius_m: float = 350.0,
     rgb_context_radius_m: float = 1400.0,
     target_epsg: str = CRS_D96TM,
+    lidar_data: dict[str, Any] | None = None,
+    lidar_dynamic_update: bool = True,
 ) -> dict[str, Any]:
-    """Stream the clearest 10 m Sentinel-2 L2A scene + ESA WorldCover 10 m land-cover grid.
+    """Stream the clearest 10 m Sentinel-2 L2A scene + ESA WorldCover 10 m + optional 2 m GURS LiDAR.
 
     Computes the detailed Open-Sky obstruction model over ``±radius_m`` (default ``350 m``)
     and renders a wider ``±rgb_context_radius_m`` (default ``1400 m``) contrast-stretched
@@ -2391,6 +2596,10 @@ def fetch_sentinel2_obstacle_mask(
         "open_sky_bounds_4326": None,
         "overlay_bounds_4326": None,
         "obs_cls": None,
+        "prebuilt_obs_h": None,
+        "lidar_active": False,
+        "change_overlay_uri": None,
+        "change_overlay_bounds_4326": None,
         "worldcover_arr": None,
         "green_refl": None,
         "swir1_refl": None,
@@ -2630,127 +2839,237 @@ def fetch_sentinel2_obstacle_mask(
                 osm_ok = bool(isinstance(osm_res, dict) and osm_res.get("ok"))
                 osm_trees_list = (osm_res.get("trees") or []) if osm_ok else []
                 osm_tree_rows_list = (osm_res.get("tree_rows") or []) if osm_ok else []
-                if osm_ok:
-                    x_5m, y_5m, osm_bldg_h_5m, osm_polys_metric = _rasterize_osm_buildings_5m(
-                        osm_res.get("buildings") or [],
-                        sta_e,
-                        sta_n,
-                        target_epsg,
-                        radius_m=float(radius_m),
-                        res_m=5.0,
+                lidar_ok = bool(isinstance(lidar_data, dict) and lidar_data.get("ok") and lidar_data.get("ndsm_grid") is not None)
+
+                prebuilt_obs_h: np.ndarray | None = None
+                prebuilt_obs_cls: np.ndarray | None = None
+                change_overlay_uri: str | None = None
+                change_overlay_bounds: list[list[float]] | None = None
+                meta_canopy_eff: np.ndarray | None = None
+
+                if lidar_ok and lidar_data is not None:
+                    # High-Precision 2 m GURS LiDAR + Live OSM + Sentinel-2 Dynamic Change Detection
+                    x_eff = np.asarray(lidar_data["x_coords"], dtype=np.float64)
+                    y_eff = np.asarray(lidar_data["y_coords"], dtype=np.float64)
+                    lidar_res = float(lidar_data.get("res_m") or 2.0)
+                    ix_l = np.argmin(np.abs(x_vals[:, None] - x_eff[None, :]), axis=0)
+                    iy_l = np.argmin(np.abs(y_vals[:, None] - y_eff[None, :]), axis=0)
+                    ndvi_eff = ndvi_np[np.ix_(iy_l, ix_l)].copy()
+                    ndbi_eff = ndbi_np[np.ix_(iy_l, ix_l)].copy()
+                    wc_eff = wc_np[np.ix_(iy_l, ix_l)].copy() if wc_np is not None else None
+                    green_eff = green_np[np.ix_(iy_l, ix_l)].copy() if green_np is not None else None
+                    swir1_eff = swir1_np[np.ix_(iy_l, ix_l)].copy() if swir1_np is not None else None
+
+                    if osm_ok:
+                        _, _, osm_bldg_h_eff, osm_polys_metric = _rasterize_osm_buildings_5m(
+                            osm_res.get("buildings") or [],
+                            sta_e,
+                            sta_n,
+                            target_epsg,
+                            radius_m=float(radius_m),
+                            res_m=lidar_res,
+                        )
+                        if osm_bldg_h_eff.shape != (y_eff.size, x_eff.size):
+                            from PIL import Image
+
+                            osm_bldg_h_eff = np.asarray(
+                                Image.fromarray(osm_bldg_h_eff.astype(np.float32), mode="F").resize(
+                                    (int(x_eff.size), int(y_eff.size)), resample=Image.Resampling.NEAREST
+                                ),
+                                dtype=np.float32,
+                            )
+                        osm_tree_h_eff = _rasterize_osm_trees_5m(
+                            osm_trees_list,
+                            osm_tree_rows_list,
+                            x_eff,
+                            y_eff,
+                            target_epsg,
+                        )
+                        exact_bldg_dist, _ = _compute_osm_nearfield_and_dist(
+                            osm_polys_metric,
+                            sta_e,
+                            sta_n,
+                            ant_height_m=ant_height_m,
+                            near_radius_m=35.0,
+                        )
+                    else:
+                        osm_bldg_h_eff = None
+                        osm_tree_h_eff = None
+                        osm_polys_metric = None
+                        exact_bldg_dist = None
+
+                    lf = compute_lidar_dynamic_fusion(
+                        lidar_data,
+                        osm_bldg_h_2m=osm_bldg_h_eff,
+                        osm_tree_h_2m=osm_tree_h_eff,
+                        ndvi_2m=ndvi_eff,
+                        ndbi_2m=ndbi_eff,
+                        station_e=sta_e,
+                        station_n=sta_n,
+                        scene_date=scene_date,
+                        dynamic_update=bool(lidar_dynamic_update),
                     )
-                    osm_tree_h_5m = _rasterize_osm_trees_5m(
-                        osm_trees_list,
-                        osm_tree_rows_list,
-                        x_5m,
-                        y_5m,
-                        target_epsg,
-                    )
-                    ix_5 = np.argmin(np.abs(x_vals[:, None] - x_5m[None, :]), axis=0)
-                    iy_5 = np.argmin(np.abs(y_vals[:, None] - y_5m[None, :]), axis=0)
-                    ndvi_eff = ndvi_np[np.ix_(iy_5, ix_5)].copy()
-                    ndbi_eff = ndbi_np[np.ix_(iy_5, ix_5)].copy()
-                    wc_eff = wc_np[np.ix_(iy_5, ix_5)].copy() if wc_np is not None else None
-                    green_eff = green_np[np.ix_(iy_5, ix_5)].copy() if green_np is not None else None
-                    swir1_eff = swir1_np[np.ix_(iy_5, ix_5)].copy() if swir1_np is not None else None
-                    x_eff, y_eff = x_5m, y_5m
-                    exact_bldg_dist, _ = _compute_osm_nearfield_and_dist(
-                        osm_polys_metric,
+                    prebuilt_obs_h = lf["obs_h"]
+                    prebuilt_obs_cls = lf["obs_cls"]
+                    cleared_canopy_mask = lf["cleared_canopy_mask"]
+                    new_building_mask = lf["new_building_mask"]
+                    change_det = lf["summary"]
+                    change_overlay_uri = lf["change_overlay_uri"]
+                    lc_source = change_det["canopy_source"]
+                    min_dist_eff = 2.0
+                    sw_lon2, sw_lat2 = transform_coords(float(np.min(x_eff)), float(np.min(y_eff)), target_epsg, EPSG_WGS84)
+                    ne_lon2, ne_lat2 = transform_coords(float(np.max(x_eff)), float(np.max(y_eff)), target_epsg, EPSG_WGS84)
+                    open_sky_bounds_eff = [[float(sw_lat2), float(sw_lon2)], [float(ne_lat2), float(ne_lon2)]]
+                    change_overlay_bounds = open_sky_bounds_eff if change_overlay_uri else None
+                    osm_bldg_h_5m = osm_bldg_h_eff
+                    osm_tree_h_5m = osm_tree_h_eff
+
+                    obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
+                        ndvi_eff,
+                        ndbi_eff,
+                        x_eff,
+                        y_eff,
                         sta_e,
                         sta_n,
                         ant_height_m=ant_height_m,
-                        near_radius_m=35.0,
+                        min_dist_m=min_dist_eff,
+                        max_dist_m=float(radius_m),
+                        osm_available=osm_ok,
+                        osm_polys_metric=osm_polys_metric,
+                        prebuilt_obs_h=prebuilt_obs_h,
+                        prebuilt_obs_cls=prebuilt_obs_cls,
                     )
-                    min_dist_eff = 3.0
-                    sw_lon5, sw_lat5 = transform_coords(float(np.min(x_eff)), float(np.min(y_eff)), target_epsg, EPSG_WGS84)
-                    ne_lon5, ne_lat5 = transform_coords(float(np.max(x_eff)), float(np.max(y_eff)), target_epsg, EPSG_WGS84)
-                    open_sky_bounds_eff = [[float(sw_lat5), float(sw_lon5)], [float(ne_lat5), float(ne_lon5)]]
                 else:
-                    osm_bldg_h_5m = None
-                    osm_tree_h_5m = None
-                    osm_polys_metric = None
-                    ndvi_eff, ndbi_eff = ndvi_np, ndbi_np
-                    wc_eff, green_eff, swir1_eff = wc_np, green_np, swir1_np
-                    x_eff, y_eff = x_vals, y_vals
-                    exact_bldg_dist = None
-                    min_dist_eff = 10.0
-                    open_sky_bounds_eff = inner_bounds_4326
+                    if osm_ok:
+                        x_5m, y_5m, osm_bldg_h_5m, osm_polys_metric = _rasterize_osm_buildings_5m(
+                            osm_res.get("buildings") or [],
+                            sta_e,
+                            sta_n,
+                            target_epsg,
+                            radius_m=float(radius_m),
+                            res_m=5.0,
+                        )
+                        osm_tree_h_5m = _rasterize_osm_trees_5m(
+                            osm_trees_list,
+                            osm_tree_rows_list,
+                            x_5m,
+                            y_5m,
+                            target_epsg,
+                        )
+                        ix_5 = np.argmin(np.abs(x_vals[:, None] - x_5m[None, :]), axis=0)
+                        iy_5 = np.argmin(np.abs(y_vals[:, None] - y_5m[None, :]), axis=0)
+                        ndvi_eff = ndvi_np[np.ix_(iy_5, ix_5)].copy()
+                        ndbi_eff = ndbi_np[np.ix_(iy_5, ix_5)].copy()
+                        wc_eff = wc_np[np.ix_(iy_5, ix_5)].copy() if wc_np is not None else None
+                        green_eff = green_np[np.ix_(iy_5, ix_5)].copy() if green_np is not None else None
+                        swir1_eff = swir1_np[np.ix_(iy_5, ix_5)].copy() if swir1_np is not None else None
+                        x_eff, y_eff = x_5m, y_5m
+                        exact_bldg_dist, _ = _compute_osm_nearfield_and_dist(
+                            osm_polys_metric,
+                            sta_e,
+                            sta_n,
+                            ant_height_m=ant_height_m,
+                            near_radius_m=35.0,
+                        )
+                        min_dist_eff = 3.0
+                        sw_lon5, sw_lat5 = transform_coords(float(np.min(x_eff)), float(np.min(y_eff)), target_epsg, EPSG_WGS84)
+                        ne_lon5, ne_lat5 = transform_coords(float(np.max(x_eff)), float(np.max(y_eff)), target_epsg, EPSG_WGS84)
+                        open_sky_bounds_eff = [[float(sw_lat5), float(sw_lon5)], [float(ne_lat5), float(ne_lon5)]]
+                    else:
+                        osm_bldg_h_5m = None
+                        osm_tree_h_5m = None
+                        osm_polys_metric = None
+                        ndvi_eff, ndbi_eff = ndvi_np, ndbi_np
+                        wc_eff, green_eff, swir1_eff = wc_np, green_np, swir1_np
+                        x_eff, y_eff = x_vals, y_vals
+                        exact_bldg_dist = None
+                        min_dist_eff = 10.0
+                        open_sky_bounds_eff = inner_bounds_4326
 
-                # Optional Meta / WRI Global Canopy Height (1 m -> max-reduced onto 5 m local grid via GEE, 8 s timeout)
-                meta_canopy_eff: np.ndarray | None = None
-                try:
-                    from gee_engine import fetch_meta_canopy_height_grid
+                    # Optional Meta / WRI Global Canopy Height (1 m -> max-reduced onto 5 m local grid via GEE, 8 s timeout)
+                    try:
+                        from gee_engine import fetch_meta_canopy_height_grid
 
-                    meta_canopy_eff = fetch_meta_canopy_height_grid(
-                        lat_deg,
-                        lon_deg,
-                        radius_m=float(radius_m),
-                        grid_res_m=5.0 if osm_ok else float(load_res),
-                        target_epsg=target_epsg,
-                        x_coords=x_eff,
-                        y_coords=y_eff,
-                        timeout_s=8.0,
+                        meta_canopy_eff = fetch_meta_canopy_height_grid(
+                            lat_deg,
+                            lon_deg,
+                            radius_m=float(radius_m),
+                            grid_res_m=5.0 if osm_ok else float(load_res),
+                            target_epsg=target_epsg,
+                            x_coords=x_eff,
+                            y_coords=y_eff,
+                            timeout_s=8.0,
+                        )
+                    except Exception as meta_exc:
+                        logger.debug("Meta/WRI 1m Canopy Height unavailable: %s", meta_exc)
+                        meta_canopy_eff = None
+
+                    # Dynamic Change Cross-Check against latest Sentinel-2 NDVI & NDBI
+                    cleared_canopy_mask, new_building_mask, change_det = compute_dynamic_change_detection(
+                        ndvi_eff,
+                        ndbi_eff,
+                        x_eff,
+                        y_eff,
+                        sta_e,
+                        sta_n,
+                        osm_bldg_h_arr=osm_bldg_h_5m,
+                        osm_tree_h_arr=osm_tree_h_5m,
+                        meta_canopy_h_arr=meta_canopy_eff,
+                        worldcover_arr=wc_eff,
+                        scene_date=scene_date,
+                        osm_available=osm_ok,
                     )
-                except Exception as meta_exc:
-                    logger.debug("Meta/WRI 1m Canopy Height unavailable: %s", meta_exc)
-                    meta_canopy_eff = None
+                    if change_det.get("has_notable_change"):
+                        try:
+                            from lidar_gurs import build_change_overlay_png
 
-                # Dynamic Change Cross-Check against latest Sentinel-2 NDVI & NDBI
-                cleared_canopy_mask, new_building_mask, change_det = compute_dynamic_change_detection(
-                    ndvi_eff,
-                    ndbi_eff,
-                    x_eff,
-                    y_eff,
-                    sta_e,
-                    sta_n,
-                    osm_bldg_h_arr=osm_bldg_h_5m,
-                    osm_tree_h_arr=osm_tree_h_5m,
-                    meta_canopy_h_arr=meta_canopy_eff,
-                    worldcover_arr=wc_eff,
-                    scene_date=scene_date,
-                    osm_available=osm_ok,
-                )
+                            change_overlay_uri = build_change_overlay_png(
+                                new_building_mask, cleared_canopy_mask, y_coords=y_eff
+                            )
+                            change_overlay_bounds = open_sky_bounds_eff if change_overlay_uri else None
+                        except Exception:
+                            change_overlay_uri = None
 
-                ix0_eff = int(np.argmin(np.abs(x_eff - float(sta_e)))) if x_eff.size else 0
-                iy0_eff = int(np.argmin(np.abs(y_eff - float(sta_n)))) if y_eff.size else 0
+                    ix0_eff = int(np.argmin(np.abs(x_eff - float(sta_e)))) if x_eff.size else 0
+                    iy0_eff = int(np.argmin(np.abs(y_eff - float(sta_n)))) if y_eff.size else 0
 
-                _, _, lc_source = classify_surface_obstruction_heights(
-                    ndvi_eff,
-                    ndbi_eff,
-                    worldcover_arr=wc_eff,
-                    green_refl=green_eff,
-                    swir1_refl=swir1_eff,
-                    canopy_h_m=canopy_h_m,
-                    building_h_m=building_h_m,
-                    osm_bldg_h_arr=osm_bldg_h_5m,
-                    osm_available=osm_ok,
-                    station_idx=(iy0_eff, ix0_eff),
-                    osm_tree_h_arr=osm_tree_h_5m,
-                    meta_canopy_h_arr=meta_canopy_eff,
-                    cleared_canopy_mask=cleared_canopy_mask,
-                )
-                obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
-                    ndvi_eff,
-                    ndbi_eff,
-                    x_eff,
-                    y_eff,
-                    sta_e,
-                    sta_n,
-                    worldcover_arr=wc_eff,
-                    green_refl=green_eff,
-                    swir1_refl=swir1_eff,
-                    ant_height_m=ant_height_m,
-                    canopy_h_m=canopy_h_m,
-                    building_h_m=building_h_m,
-                    min_dist_m=min_dist_eff,
-                    max_dist_m=float(radius_m),
-                    osm_bldg_h_arr=osm_bldg_h_5m,
-                    osm_available=osm_ok,
-                    osm_polys_metric=osm_polys_metric,
-                    osm_tree_h_arr=osm_tree_h_5m,
-                    meta_canopy_h_arr=meta_canopy_eff,
-                    cleared_canopy_mask=cleared_canopy_mask,
-                )
+                    _, _, lc_source = classify_surface_obstruction_heights(
+                        ndvi_eff,
+                        ndbi_eff,
+                        worldcover_arr=wc_eff,
+                        green_refl=green_eff,
+                        swir1_refl=swir1_eff,
+                        canopy_h_m=canopy_h_m,
+                        building_h_m=building_h_m,
+                        osm_bldg_h_arr=osm_bldg_h_5m,
+                        osm_available=osm_ok,
+                        station_idx=(iy0_eff, ix0_eff),
+                        osm_tree_h_arr=osm_tree_h_5m,
+                        meta_canopy_h_arr=meta_canopy_eff,
+                        cleared_canopy_mask=cleared_canopy_mask,
+                    )
+                    obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
+                        ndvi_eff,
+                        ndbi_eff,
+                        x_eff,
+                        y_eff,
+                        sta_e,
+                        sta_n,
+                        worldcover_arr=wc_eff,
+                        green_refl=green_eff,
+                        swir1_refl=swir1_eff,
+                        ant_height_m=ant_height_m,
+                        canopy_h_m=canopy_h_m,
+                        building_h_m=building_h_m,
+                        min_dist_m=min_dist_eff,
+                        max_dist_m=float(radius_m),
+                        osm_bldg_h_arr=osm_bldg_h_5m,
+                        osm_available=osm_ok,
+                        osm_polys_metric=osm_polys_metric,
+                        osm_tree_h_arr=osm_tree_h_5m,
+                        meta_canopy_h_arr=meta_canopy_eff,
+                        cleared_canopy_mask=cleared_canopy_mask,
+                    )
 
                 del ds, ds_m, ndvi_da, ndbi_da
                 gc.collect()
@@ -2772,6 +3091,10 @@ def fetch_sentinel2_obstacle_mask(
                     "open_sky_bounds_4326": open_sky_bounds_eff,
                     "overlay_bounds_4326": open_sky_bounds_eff,
                     "obs_cls": obs_cls,
+                    "prebuilt_obs_h": prebuilt_obs_h,
+                    "lidar_active": lidar_ok,
+                    "change_overlay_uri": change_overlay_uri,
+                    "change_overlay_bounds_4326": change_overlay_bounds,
                     "worldcover_arr": wc_eff,
                     "green_refl": green_eff,
                     "swir1_refl": swir1_eff,
@@ -3087,10 +3410,12 @@ def run_gnss_mission_plan(
     session_end_hour: int = 18,
     target_epsg: str = CRS_D96TM,
     photo_obstruction: dict[str, Any] | None = None,
+    lidar_data: dict[str, Any] | None = None,
+    lidar_dynamic_update: bool = True,
     method_hint: str = "auto",
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run complete 24-hour geodetic GNSS mission planning with SGP4 + DEM + Sentinel-2 + optional Field Photo horizon masking."""
+    """Run complete 24-hour geodetic GNSS mission planning with SGP4 + DEM + Sentinel-2 + optional GURS LiDAR & Field Photo."""
 
     def _prog(frac: float, msg: str) -> None:
         if progress_cb is not None:
@@ -3102,7 +3427,7 @@ def run_gnss_mission_plan(
     sel_const = [c for c in constellations if c in CONSTELLATIONS] or list(CONSTELLATIONS)
     sta_e, sta_n = transform_coords(lon_deg, lat_deg, EPSG_WGS84, target_epsg)
 
-    # 1. Horizon Obstruction Mask (Terrain DEM + Local Sentinel-2 Obstacles)
+    # 1. Horizon Obstruction Mask (Terrain DEM + Local Sentinel-2 / GURS LiDAR Obstacles)
     terrain_mask = np.zeros(N_AZ_SECTORS, dtype=np.float64)
     h_station_m = float(station_height_override_m) if station_height_override_m is not None else 300.0
     dem_ok = False
@@ -3125,12 +3450,24 @@ def run_gnss_mission_plan(
         if station_height_override_m is None and dem_ok:
             h_station_m = float(dem_h_m)
 
+    if (
+        station_height_override_m is None
+        and isinstance(lidar_data, dict)
+        and lidar_data.get("ok")
+        and lidar_data.get("station_dmr_m") is not None
+    ):
+        h_station_m = float(lidar_data["station_dmr_m"])
+
     s2_info: dict[str, Any] = {
         "obstacle_mask_deg": np.zeros(N_AZ_SECTORS, dtype=np.float64),
         "ok": False,
         "scene_date": None,
         "rgb_u8": None,
         "obs_cls": None,
+        "prebuilt_obs_h": None,
+        "lidar_active": False,
+        "change_overlay_uri": None,
+        "change_overlay_bounds_4326": None,
         "ndvi_arr": None,
         "ndbi_arr": None,
         "x_coords": None,
@@ -3139,8 +3476,14 @@ def run_gnss_mission_plan(
         "station_n": sta_n,
         "target_epsg": target_epsg,
     }
-    if use_s2_obstacles:
-        _prog(0.42, "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (350 m okolica)...")
+    has_valid_lidar = bool(isinstance(lidar_data, dict) and lidar_data.get("ok") and lidar_data.get("ndsm_grid") is not None)
+    if use_s2_obstacles or has_valid_lidar:
+        _prog(
+            0.42,
+            "Združujem GURS LiDAR (2 m nDSM) z ažurnim OSM in Sentinel-2..."
+            if has_valid_lidar
+            else "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (350 m okolica)...",
+        )
         s2_info = fetch_sentinel2_obstacle_mask(
             lat_deg,
             lon_deg,
@@ -3149,7 +3492,81 @@ def run_gnss_mission_plan(
             building_h_m=building_h_m,
             radius_m=350.0,
             target_epsg=target_epsg,
+            lidar_data=lidar_data if has_valid_lidar else None,
+            lidar_dynamic_update=bool(lidar_dynamic_update),
         )
+        # If Sentinel-2 STAC failed but GURS LiDAR is available, run LiDAR + OSM fusion directly!
+        if not s2_info.get("ok") and has_valid_lidar and lidar_data is not None:
+            osm_fb = _fetch_osm_obstacles(lat_deg, lon_deg, radius_m=380.0)
+            osm_ok_fb = bool(isinstance(osm_fb, dict) and osm_fb.get("ok"))
+            x_l = np.asarray(lidar_data["x_coords"], dtype=np.float64)
+            y_l = np.asarray(lidar_data["y_coords"], dtype=np.float64)
+            osm_b_fb = None
+            osm_t_fb = None
+            osm_p_fb = None
+            if osm_ok_fb:
+                _, _, osm_b_fb, osm_p_fb = _rasterize_osm_buildings_5m(
+                    osm_fb.get("buildings") or [],
+                    sta_e,
+                    sta_n,
+                    target_epsg,
+                    radius_m=350.0,
+                    res_m=float(lidar_data.get("res_m") or 2.0),
+                )
+                osm_t_fb = _rasterize_osm_trees_5m(
+                    osm_fb.get("trees") or [],
+                    osm_fb.get("tree_rows") or [],
+                    x_l,
+                    y_l,
+                    target_epsg,
+                )
+            lf_fb = compute_lidar_dynamic_fusion(
+                lidar_data,
+                osm_bldg_h_2m=osm_b_fb,
+                osm_tree_h_2m=osm_t_fb,
+                station_e=sta_e,
+                station_n=sta_n,
+                dynamic_update=bool(lidar_dynamic_update),
+            )
+            zeros_nd = np.zeros(lf_fb["obs_h"].shape, dtype=np.float32)
+            om_fb, oc_fb = compute_obstacle_mask_from_s2_indices(
+                zeros_nd,
+                zeros_nd,
+                x_l,
+                y_l,
+                sta_e,
+                sta_n,
+                ant_height_m=ant_height_m,
+                min_dist_m=2.0,
+                max_dist_m=350.0,
+                osm_available=osm_ok_fb,
+                osm_polys_metric=osm_p_fb,
+                prebuilt_obs_h=lf_fb["obs_h"],
+                prebuilt_obs_cls=lf_fb["obs_cls"],
+            )
+            sw_lon2, sw_lat2 = transform_coords(float(np.min(x_l)), float(np.min(y_l)), target_epsg, EPSG_WGS84)
+            ne_lon2, ne_lat2 = transform_coords(float(np.max(x_l)), float(np.max(y_l)), target_epsg, EPSG_WGS84)
+            bnds2 = [[float(sw_lat2), float(sw_lon2)], [float(ne_lat2), float(ne_lon2)]]
+            s2_info.update(
+                {
+                    "obstacle_mask_deg": om_fb,
+                    "ok": True,
+                    "landcover_source": lf_fb["summary"]["canopy_source"],
+                    "obs_cls": oc_fb,
+                    "prebuilt_obs_h": lf_fb["obs_h"],
+                    "lidar_active": True,
+                    "change_overlay_uri": lf_fb["change_overlay_uri"],
+                    "change_overlay_bounds_4326": bnds2 if lf_fb["change_overlay_uri"] else None,
+                    "open_sky_bounds_4326": bnds2,
+                    "overlay_bounds_4326": bnds2,
+                    "ndvi_arr": zeros_nd,
+                    "ndbi_arr": zeros_nd,
+                    "x_coords": x_l,
+                    "y_coords": y_l,
+                    "change_detection": lf_fb["summary"],
+                    "osm_available": osm_ok_fb,
+                }
+            )
 
     obstacle_mask = np.asarray(s2_info["obstacle_mask_deg"], dtype=np.float64)
 
@@ -3222,6 +3639,9 @@ def run_gnss_mission_plan(
                 osm_tree_h_arr=s2_info.get("osm_tree_h_arr"),
                 meta_canopy_h_arr=s2_info.get("meta_canopy_h_arr"),
                 cleared_canopy_mask=s2_info.get("cleared_canopy_mask"),
+                prebuilt_obs_h=s2_info.get("prebuilt_obs_h"),
+                prebuilt_obs_cls=s2_info.get("obs_cls") if s2_info.get("prebuilt_obs_h") is not None else None,
+                prebuilt_lc_source=s2_info.get("landcover_source") if s2_info.get("prebuilt_obs_h") is not None else None,
             )
         except Exception:
             open_sky_info = None
@@ -3518,6 +3938,9 @@ def run_gnss_mission_plan(
         ),
         "open_sky_bounds_4326": open_sky_info.get("open_sky_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("open_sky_bounds_4326"),
         "suggested_open_point": open_sky_info.get("nearest_open_point") if isinstance(open_sky_info, dict) else None,
+        "lidar_active": bool(s2_info.get("lidar_active", False)),
+        "change_overlay_uri": s2_info.get("change_overlay_uri"),
+        "change_overlay_bounds_4326": s2_info.get("change_overlay_bounds_4326"),
         "change_detection": s2_info.get("change_detection"),
         "s2_info": s2_info,
         "open_sky_info": open_sky_info,
@@ -3656,8 +4079,11 @@ def compute_open_sky_suitability_grid(
     osm_tree_h_arr: np.ndarray | None = None,
     meta_canopy_h_arr: np.ndarray | None = None,
     cleared_canopy_mask: np.ndarray | None = None,
+    prebuilt_obs_h: np.ndarray | None = None,
+    prebuilt_obs_cls: np.ndarray | None = None,
+    prebuilt_lc_source: str | None = None,
 ) -> dict[str, Any]:
-    """Fuse terrain horizon + 5 m OSM buildings/trees + Meta/WRI 1 m Canopy + ESA WorldCover into Open-Sky GNSS Suitability grid.
+    """Fuse terrain horizon + 2 m GURS LiDAR or 5 m OSM buildings/trees + Meta/WRI 1 m Canopy + ESA WorldCover into Open-Sky grid.
 
     Uses a fast vectorized 16-direction local horizon SVF out to 60 m so open ground 10–40 m from
     real buildings or forest edges naturally forms a realistic Yellow (45–75%) transition belt,
@@ -3676,27 +4102,33 @@ def compute_open_sky_suitability_grid(
     ix0 = int(np.argmin(np.abs(xv - float(station_e)))) if xv.size else 0
     iy0 = int(np.argmin(np.abs(yv - float(station_n)))) if yv.size else 0
 
-    obs_h, obs_cls, landcover_source = classify_surface_obstruction_heights(
-        ndvi,
-        ndbi,
-        worldcover_arr=worldcover_arr,
-        green_refl=green_refl,
-        swir1_refl=swir1_refl,
-        canopy_h_m=canopy_h_m,
-        building_h_m=building_h_m,
-        osm_bldg_h_arr=osm_bldg_h_arr,
-        osm_available=osm_available,
-        station_idx=(iy0, ix0),
-        osm_tree_h_arr=osm_tree_h_arr,
-        meta_canopy_h_arr=meta_canopy_h_arr,
-        cleared_canopy_mask=cleared_canopy_mask,
-    )
-    if osm_available and osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == ndvi.shape:
+    if prebuilt_obs_h is not None and prebuilt_obs_cls is not None:
+        obs_h = np.asarray(prebuilt_obs_h, dtype=np.float32)
+        obs_cls = np.asarray(prebuilt_obs_cls, dtype=np.uint8)
+        landcover_source = str(prebuilt_lc_source or "GURS LiDAR 2 m nDSM + OSM/S2")
         valid = np.ones(obs_h.shape, dtype=bool)
-    elif worldcover_arr is not None and np.asarray(worldcover_arr).shape == ndvi.shape:
-        valid = (np.isfinite(ndvi) & np.isfinite(ndbi)) | (np.asarray(worldcover_arr) > 0)
     else:
-        valid = np.isfinite(ndvi) & np.isfinite(ndbi)
+        obs_h, obs_cls, landcover_source = classify_surface_obstruction_heights(
+            ndvi,
+            ndbi,
+            worldcover_arr=worldcover_arr,
+            green_refl=green_refl,
+            swir1_refl=swir1_refl,
+            canopy_h_m=canopy_h_m,
+            building_h_m=building_h_m,
+            osm_bldg_h_arr=osm_bldg_h_arr,
+            osm_available=osm_available,
+            station_idx=(iy0, ix0),
+            osm_tree_h_arr=osm_tree_h_arr,
+            meta_canopy_h_arr=meta_canopy_h_arr,
+            cleared_canopy_mask=cleared_canopy_mask,
+        )
+        if osm_available and osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == ndvi.shape:
+            valid = np.ones(obs_h.shape, dtype=bool)
+        elif worldcover_arr is not None and np.asarray(worldcover_arr).shape == ndvi.shape:
+            valid = (np.isfinite(ndvi) & np.isfinite(ndbi)) | (np.asarray(worldcover_arr) > 0)
+        else:
+            valid = np.isfinite(ndvi) & np.isfinite(ndbi)
 
     # Vectorized 16-direction local horizon SVF out to 60 m
     ny, nx = obs_h.shape
@@ -3708,8 +4140,11 @@ def compute_open_sky_suitability_grid(
 
     n_dirs = 16
     az_dirs_deg = np.arange(n_dirs, dtype=np.float64) * (360.0 / n_dirs)
-    if min(dx_m, dy_m) <= 6.0:
-        radii_m: tuple[float, ...] = (5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+    if min(dx_m, dy_m) <= 3.0:
+        radii_m: tuple[float, ...] = (4.0, 8.0, 12.0, 16.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+        eff_r_floor = 3.0
+    elif min(dx_m, dy_m) <= 6.0:
+        radii_m = (5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0)
         eff_r_floor = 5.0
     else:
         radii_m = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)

@@ -1140,6 +1140,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_gt_map_fov_layer": "🧭 Smer pogleda kamere (Az {az:.0f}°)",
         "ai_gt_map_hint": "💡 V meniju slojev zgoraj desno preklapljajte med podlagami ter slojema Sentinel-2 RGB in ESA WorldCover 10 m.",
         "ai_gt_wc_legend": "Legenda slojev: 🟩 Gozd (10) · 🟨 Travnik (30) · 🟪 Njiva (40) · 🟥 Pozidano (50) · 🟦 Voda (80) · 📐 Modri stožec = smer pogleda kamere (EXIF)",
+        "gnss_lidar_expander": "🏔️ GURS LiDAR (DMP/DMR .las/.laz) — izbirni visokoločljivostni model ovir",
+        "gnss_lidar_upload_label": "Naloži GURS LiDAR (.las / .laz) ali GeoTIFF nDSM (.tif):",
+        "gnss_lidar_dyn_toggle": "Dinamično posodobi LiDAR z ažurnim OSM in Sentinel-2 (zaznava novogradenj in posekov)",
+        "gnss_lidar_kpi_source": "Vir ovir",
+        "gnss_lidar_kpi_new_bldg": "Zaznane novogradnje [m²]",
+        "gnss_lidar_kpi_cleared": "Zaznani poseki [m²]",
+        "gnss_ask_ai_btn": "🤖 Vprašaj AI Pomočnika o tej GNSS točki",
     },
     "en": {
         # App chrome & header
@@ -2276,6 +2283,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ai_gt_map_fov_layer": "🧭 Camera FOV (Az {az:.0f}°)",
         "ai_gt_map_hint": "💡 Use the top-right layer menu to toggle basemaps, Sentinel-2 RGB, and ESA WorldCover 10 m.",
         "ai_gt_wc_legend": "Layer legend: 🟩 Forest (10) · 🟨 Grassland (30) · 🟪 Cropland (40) · 🟥 Built-up (50) · 🟦 Water (80) · 📐 Blue cone = camera view direction (EXIF)",
+        "gnss_lidar_expander": "🏔️ GURS LiDAR (DSM/DTM .las/.laz) — Optional High-Resolution Obstacle Model",
+        "gnss_lidar_upload_label": "Upload GURS LiDAR (.las / .laz) or GeoTIFF nDSM (.tif):",
+        "gnss_lidar_dyn_toggle": "Dynamically update LiDAR with live OSM & Sentinel-2 (detect new buildings & felling)",
+        "gnss_lidar_kpi_source": "Obstacle Source",
+        "gnss_lidar_kpi_new_bldg": "Detected New Buildings [m²]",
+        "gnss_lidar_kpi_cleared": "Detected Felling [m²]",
+        "gnss_ask_ai_btn": "🤖 Ask AI Assistant about this GNSS Point",
     },
 }
 
