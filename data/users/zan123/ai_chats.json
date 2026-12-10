@@ -3,10 +3,79 @@
   "username": "zan123",
   "threads": [
     {
+      "id": "19bdfe3e",
+      "title": "Validiraj priloženo terensko fotografijo s…",
+      "created_at": "2026-12-10T09:42:35Z",
+      "updated_at": "2026-12-10T09:43:15Z",
+      "pinned": false,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
+          "photo_note": "📷 IMG_7319.jpeg (EXIF 46.06783°, 14.49489° · 🧭 26° (S))"
+        },
+        {
+          "role": "assistant",
+          "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (S2 / WC / DEM) |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46,06783° N, 14,49489° E | 46,06783° N, 14,49489° E |\n| **Koordinate (D96/TM)** | E = 460924,0 m, N = 103238,8 m | — |\n| **Čas zajema** | 2026-12-10 10:23 | 2026-10-26 (Sentinel-2 L2A, oblačnost 18,5 %) |\n| **Usmerjenost / Senzor** | Azimut: 26,4° (Apple iPhone 15 Pro) | 10 m ločljivost (S2 / WorldCover) |\n| **Višina / Relief** | 304,5 m (GPS) | 303,5 m (Copernicus DEM 30 m), naklon 0,7°, ekspozicija 261,8° |\n| **Spektralni indeksi** | — | NDVI: 0,1607 (3×3: 0,2289)<br>NDWI: -0,4737 (3×3: -0,3861)<br>NDBI: 0,0044 (3×3: 0,0449) |\n| **Raba tal (WorldCover)** | — | Piksel: Pozidano območje (50)<br>3×3 dominantno: Pozidano območje (50) |\n\n**Geodetska opomba:** Višina iz EXIF-a (304,5 m) in višina iz Copernicus DEM 30 m (303,5 m) se ujemata znotraj 1,0 m. Takšno majhno odstopanje je pričakovano zaradi kombinacije vertikalne natančnosti mobilnega sprejemnika GNSS, pretvorbe med elipsoidno višino WGS84 in geoidom (EGM2008) ter glajenja reliefa na 30-metrski mreži DEM, kar je na skoraj ravnem terenu (naklon 0,7°) zanemarljivo.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Del",
+          "action": "ground_truthing",
+          "result_id": "ai_gt_1_094315",
+          "fallback_note": "Free API zaseden/kvota → uporabljen Paid API",
+          "used_model": "gemini-4-hydrogen",
+          "api_tier": "paid",
+          "replay_spec": {
+            "version": 1,
+            "action": "ground_truthing",
+            "location_name": "EXIF (46.06783°, 14.49489°)",
+            "lat": 46.067828,
+            "lon": 14.494886,
+            "coords_locked": true,
+            "heading_deg": 26.4,
+            "coord_source": "exif",
+            "exif_captured_at": "2026-12-10 10:23",
+            "exif_camera_model": "Apple iPhone 15 Pro",
+            "target_epsg": 3794,
+            "engine": "stac",
+            "user_prompt": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
+          },
+          "result_meta": {
+            "is_visual_analysis": true,
+            "resolved_place": "EXIF (46.06783°, 14.49489°)",
+            "crs": "EPSG:3794"
+          }
+        }
+      ],
+      "last_analysis_context": {
+        "kind": "ground_truthing",
+        "lat": 46.067828,
+        "lon": 14.494886,
+        "crs": "EPSG:3794",
+        "coord_source": "exif",
+        "heading_deg": 26.4,
+        "satellite_metrics": {
+          "s2_date": "2026-10-26",
+          "s2_cloud_pct": 18.5,
+          "ndvi_pt": 0.1607,
+          "ndvi_3x3": 0.2289,
+          "ndwi_pt": -0.4737,
+          "ndwi_3x3": -0.3861,
+          "ndbi_pt": 0.0044,
+          "ndbi_3x3": 0.0449,
+          "worldcover_code": 50,
+          "worldcover_code_3x3": 50,
+          "worldcover_label": "Pozidano območje (50)",
+          "worldcover_label_3x3": "Pozidano območje (50)",
+          "dem_elevation_m": 303.5,
+          "dem_slope_deg": 0.7,
+          "dem_aspect_deg": 261.8
+        }
+      },
+      "last_map_layout": null
+    },
+    {
       "id": "11a3dac8",
       "title": "Primer 1",
       "created_at": "2026-12-10T09:37:04Z",
-      "updated_at": "2026-12-10T09:42:33Z",
+      "updated_at": "2026-12-10T09:42:35Z",
       "pinned": false,
       "messages": [
         {
