@@ -58,6 +58,32 @@ SLIPPY_BASEMAP_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+GURS_DOF_WMS_URL: str = "https://ipi.eprostor.gov.si/wms-si-gurs-dts/wms"
+GURS_DOF_WMS_LAYER: str = "SI.GURS.ZPDZ:DOF025"
+
+
+def add_gurs_dof_basemap(
+    fmap: folium.Map,
+    *,
+    lang: str = "sl",
+    show: bool = False,
+) -> None:
+    """Add official Slovenian GURS DOF (0.25 m) orthophoto WMS as a selectable Leaflet basemap."""
+    lbl = "🇸🇮 Ortofoto GURS (0,25 m)" if lang != "en" else "🇸🇮 GURS Orthophoto (0.25 m)"
+    folium.WmsTileLayer(
+        url=GURS_DOF_WMS_URL,
+        layers=GURS_DOF_WMS_LAYER,
+        name=lbl,
+        fmt="image/jpeg",
+        transparent=False,
+        version="1.1.1",
+        attr="© GURS — Ortofoto DOF025 (0,25 m)",
+        overlay=False,
+        control=True,
+        show=bool(show),
+        max_zoom=21,
+    ).add_to(fmap)
+
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
     """Convert any optional numeric/string value to float safely without raising on None."""
@@ -681,6 +707,7 @@ def build_satellite_slippy_map(
         if spec["attr"]:
             tile_kw["attr"] = spec["attr"]
         folium.TileLayer(**tile_kw).add_to(fmap)
+    add_gurs_dof_basemap(fmap, lang=lang, show=False)
 
     # Add satellite / spectral index / SAR ImageOverlay layers
     for idx, layer in enumerate(overlay_layers):

@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-10] — Odprava tihega preklopa ARSO/GURS LiDAR + diagnostika in slovenski ortofoto GURS DOF (0,25 m)
+
+### Dodano (`Added`)
+- **Slovenski ortofoto GURS DOF (0,25 m) v vseh Leaflet zemljevidih (`add_gurs_dof_basemap`):** dodan uradni javni GURS WMS servis (`https://ipi.eprostor.gov.si/wms-si-gurs-dts/wms`, sloj `SI.GURS.ZPDZ:DOF025`, preverjen `HTTP 200 / image/jpeg`) kot izbirna podlaga **`🇸🇮 Ortofoto GURS (0,25 m)`** v zložljivem `LayerControl` vseh zemljevidov (okolja 1, 2, 3, 4 in 5), pri čemer globalna privzeta podlaga ostaja `Satelitska podlaga (Esri)`.
+- **Eksplicitna diagnostika GURS/ARSO LiDAR (`lidar_status`, `lidar_diagnostic`):** modul `lidar_gurs.py` in `gnss_plan.py` zdaj vračata natančno stanje (`ok` / `partial` / `failed` / `outside_slovenia`) in jasen razlog napake (npr. `HTTP 503` / časovna omejitev / manjkajoč `lazrs`), okolje 4 (`GNSS planiranje`) pa prikaže zeleno značko aktivnih listov (`🏔️ GURS/ARSO LiDAR (2 m nDSM) aktiven — listi: TM_...`) ali kompaktno opozorilo z natančnim vzrokom namesto tihega preklopa na OSM.
+
+### Izboljšano (`Changed / Improved`)
+- **Zanesljivejši prenos ARSO LiDAR `.laz` (`_fetch_arso_lidar_tiles_uncached`):** standardna glava `User-Agent`, podaljšan časovni rok `timeout=(8, 45)`, 2 poskusa prenosa z zamikom `0,6 s`, predhodno preverjanje `laspy`/`lazrs` (`_check_laz_backend`) ter delno delovanje (`partial`) z uspešno prenesenimi listi, če odpove le robni list.
+
+### Popravljeno (`Fixed`)
+- **Neveljavno 24-urno predpomnjenje napak ARSO (`_fetch_arso_lidar_tiles_cached`):** začasne napake (npr. `HTTP 503` ali `timeout`) se ne shranjujejo več v `@st.cache_data(ttl=86400)` (preko interne izjeme `_ArsoLiDARFetchFailed`), zato ponoven poskus takoj znova preveri strežnik ARSO.
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `gnss_plan.py`, `map_overlay.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-10] — Popravek GURS/ARSO LiDAR: interpolacija DMR pod strehami, spajanje vseh 1×1 km listov in poligonska detekcija novogradenj
 
 ### Dodano (`Added`)

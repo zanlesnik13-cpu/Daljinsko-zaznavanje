@@ -4157,6 +4157,9 @@ def _add_standard_basemaps(
         if spec["attr"]:
             tile_kwargs["attr"] = spec["attr"]
         folium.TileLayer(**tile_kwargs).add_to(fmap)
+    from map_overlay import add_gurs_dof_basemap
+
+    add_gurs_dof_basemap(fmap, lang=lang, show=False)
 
 
 def _create_base_folium_map(
@@ -21040,6 +21043,29 @@ def main() -> None:
         has_gnss_sim = isinstance(gnss_res, dict) and gnss_res.get("timeline_df") is not None
         st.divider()
         if has_gnss_sim:
+            _l_stat = str(gnss_res.get("lidar_status") or "")
+            _l_diag = str(
+                gnss_res.get("lidar_diagnostic_en" if lang == "en" else "lidar_diagnostic")
+                or gnss_res.get("lidar_fallback_note_en" if lang == "en" else "lidar_fallback_note_sl")
+                or ""
+            ).strip()
+            _l_tiles = [str(c).strip() for c in (gnss_res.get("lidar_tiles_loaded") or []) if str(c).strip()]
+            if gnss_res.get("lidar_active") and _l_stat in ("ok", "partial", "manual"):
+                _tiles_txt = ", ".join(_l_tiles) if _l_tiles else ("ročni uvoz" if lang == "sl" else "manual upload")
+                _part_sfx = f" · {html.escape(_l_diag)}" if (_l_stat == "partial" and _l_diag) else ""
+                _lbl_l = (
+                    f"🏔️ GURS/ARSO LiDAR (2 m nDSM) aktiven — listi: {html.escape(_tiles_txt)}"
+                    if lang == "sl"
+                    else f"🏔️ GURS/ARSO LiDAR (2 m nDSM) active — tiles: {html.escape(_tiles_txt)}"
+                )
+                st.markdown(
+                    f'<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;'
+                    f'padding:7px 12px;margin:4px 0 8px 0;font-size:12.5px;color:#065F46;line-height:1.45;">'
+                    f'<b>{_lbl_l}</b>{_part_sfx}</div>',
+                    unsafe_allow_html=True,
+                )
+            elif _l_stat == "failed" and _l_diag:
+                st.warning(f"🏔️ {_l_diag}")
             _render_gnss_strategy_card(gnss_res, lang=lang)
             if st.button(
                 t("ws5_ask_ai_gnss_btn"),

@@ -3545,6 +3545,14 @@ def run_gnss_mission_plan(
     # Optional automatic on-demand ARSO/GURS LiDAR fetch for Slovenia when no manual LiDAR was uploaded
     lidar_fallback_note_sl: str | None = None
     lidar_fallback_note_en: str | None = None
+    lidar_status: str = "manual" if (isinstance(lidar_data, dict) and lidar_data.get("ok")) else "disabled"
+    lidar_diagnostic: str = ""
+    lidar_diagnostic_en: str = ""
+    lidar_tiles_loaded: list[str] = (
+        list(lidar_data.get("tile_codes") or ([lidar_data["tile_code"]] if lidar_data.get("tile_code") else []))
+        if isinstance(lidar_data, dict) and lidar_data.get("ok")
+        else []
+    )
     if lidar_data is None and auto_fetch_lidar:
         try:
             from lidar_gurs import fetch_arso_lidar_tiles
@@ -3554,16 +3562,33 @@ def run_gnss_mission_plan(
                 lon_deg,
                 radius_m=350.0,
                 res_m=2.0,
-                timeout_s=20.0,
+                timeout_s=45.0,
                 progress_cb=lambda m: _prog(0.32, m),
             )
             if isinstance(auto_res, dict) and auto_res.get("ok"):
                 lidar_data = auto_res
-            elif isinstance(auto_res, dict) and auto_res.get("arso_unavailable"):
-                lidar_fallback_note_sl = str(auto_res.get("status_note_sl") or "")
-                lidar_fallback_note_en = str(auto_res.get("status_note_en") or "")
-        except Exception:
-            pass
+                lidar_status = str(auto_res.get("lidar_status") or "ok")
+                lidar_diagnostic = str(auto_res.get("lidar_diagnostic") or "")
+                lidar_diagnostic_en = str(auto_res.get("lidar_diagnostic_en") or "")
+                lidar_tiles_loaded = list(
+                    auto_res.get("tile_codes")
+                    or ([auto_res["tile_code"]] if auto_res.get("tile_code") else [])
+                )
+            elif isinstance(auto_res, dict):
+                lidar_status = str(auto_res.get("lidar_status") or "failed")
+                lidar_diagnostic = str(auto_res.get("lidar_diagnostic") or auto_res.get("status_note_sl") or "")
+                lidar_diagnostic_en = str(auto_res.get("lidar_diagnostic_en") or auto_res.get("status_note_en") or "")
+                if lidar_status == "failed":
+                    lidar_fallback_note_sl = lidar_diagnostic
+                    lidar_fallback_note_en = lidar_diagnostic_en
+            else:
+                lidar_status = "outside_slovenia"
+        except Exception as exc:
+            lidar_status = "failed"
+            lidar_diagnostic = f"Samodejni prenos ARSO LiDAR ni uspel: {exc}"
+            lidar_diagnostic_en = f"Automatic ARSO LiDAR fetch failed: {exc}"
+            lidar_fallback_note_sl = lidar_diagnostic
+            lidar_fallback_note_en = lidar_diagnostic_en
 
     # 1. Horizon Obstruction Mask (Terrain DEM + Local Sentinel-2 / GURS LiDAR Obstacles)
     terrain_mask = np.zeros(N_AZ_SECTORS, dtype=np.float64)
@@ -4078,6 +4103,10 @@ def run_gnss_mission_plan(
         "open_sky_bounds_4326": open_sky_info.get("open_sky_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("open_sky_bounds_4326"),
         "suggested_open_point": open_sky_info.get("nearest_open_point") if isinstance(open_sky_info, dict) else None,
         "lidar_active": bool(s2_info.get("lidar_active", False)),
+        "lidar_status": lidar_status,
+        "lidar_diagnostic": lidar_diagnostic,
+        "lidar_diagnostic_en": lidar_diagnostic_en,
+        "lidar_tiles_loaded": lidar_tiles_loaded,
         "lidar_fallback_note_sl": lidar_fallback_note_sl,
         "lidar_fallback_note_en": lidar_fallback_note_en,
         "change_overlay_uri": s2_info.get("change_overlay_uri"),
