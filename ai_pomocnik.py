@@ -5024,6 +5024,54 @@ def execute_ai_plan(
 # ---------------------------------------------------------------------------
 # Multi-Turn Conversational EO Agent (Router + Rich Response Generator)
 # ---------------------------------------------------------------------------
+def build_gemini_failover_candidates(
+    selected_model: str | None = None,
+    *,
+    free_api_key: str | None = None,
+    paid_api_key: str | None = None,
+) -> list[tuple[str, str, str]]:
+    """Build ordered ``(tier_name, api_key, model_id)`` failover candidates.
+
+    For ``gemini-4-hydrogen`` (default), the exact priority order is:
+    1. ``(free,  gemini-4-hydrogen)``
+    2. ``(paid,  gemini-4-hydrogen)``
+    3. ``(paid,  gemini-3.8-flash)``
+    4. ``(free,  gemini-3.8-flash)``
+    5. ``(paid,  gemini-3.6-flash)``
+    (plus ``(free, gemini-3.6-flash)`` if only a Free key is configured).
+    """
+    keys = get_gemini_api_keys(free_key=free_api_key, paid_key=paid_api_key)
+    free_k = str(keys.get("free_key") or "").strip()
+    paid_k = str(keys.get("paid_key") or "").strip()
+
+    req_model = resolve_gemini_model_id(selected_model)
+    model_chain = build_model_priority_chain(req_model)
+
+    raw_candidates: list[tuple[str, str, str]] = []
+    # Primary model: Free first, then Paid immediately BEFORE downgrading models
+    if free_k:
+        raw_candidates.append(("free", free_k, model_chain[0]))
+    if paid_k:
+        raw_candidates.append(("paid", paid_k, model_chain[0]))
+
+    # Fallback models: Paid first (higher reliability/quota), then Free
+    for fb_idx, fb_model in enumerate(model_chain[1:]):
+        if paid_k:
+            raw_candidates.append(("paid", paid_k, fb_model))
+        if free_k and (fb_idx == 0 or not paid_k):
+            raw_candidates.append(("free", free_k, fb_model))
+
+    # Deduplicate identical (api_key, model_id) pairs while preserving order
+    out: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for tier_name, k_val, m_id in raw_candidates:
+        sig = (k_val, m_id)
+        if sig not in seen:
+            seen.add(sig)
+            out.append((tier_name, k_val, m_id))
+    return out
+
+
 def _call_gemini_with_failover(
     payload: dict[str, Any],
     *,
@@ -5036,35 +5084,30 @@ def _call_gemini_with_failover(
 ) -> dict[str, Any]:
     """Centralized Gemini REST caller with Free-to-Paid API key failover and modern model priority chain.
 
-    Execution order:
-    1. Try preferred ``model`` on the **Free API key** first.
-    2. If Free fails (429/quota/503/busy/404/timeout) and a **Paid API key** is configured,
-       immediately retry the **SAME** preferred ``model`` on the Paid key BEFORE downgrading models.
-    3. If preferred ``model`` fails on all configured keys, iterate through the ordered model priority
-       chain (``gemini-4-hydrogen`` -> ``gemini-3.8-flash`` -> ``gemini-3.6-flash``), trying Free first
-       and Paid second for each model.
+    Execution order (for default ``gemini-4-hydrogen``):
+    1. ``(free,  gemini-4-hydrogen)``
+    2. ``(paid,  gemini-4-hydrogen)``  — tries Paid key on the SAME flagship model BEFORE downgrading!
+    3. ``(paid,  gemini-3.8-flash)``
+    4. ``(free,  gemini-3.8-flash)``
+    5. ``(paid,  gemini-3.6-flash)``
 
     Never exposes raw API keys in notes or error messages.
     Returns ``{"text", "used_model", "api_tier", "failover_note_sl", "failover_note_en"}``.
     """
-    keys = get_gemini_api_keys(free_key=free_api_key, paid_key=paid_api_key)
-    free_k = keys["free_key"]
-    paid_k = keys["paid_key"]
-    key_tiers: list[tuple[str, str]] = []
-    if free_k:
-        key_tiers.append(("free", free_k))
-    if paid_k:
-        key_tiers.append(("paid", paid_k))
-    if not key_tiers:
+    candidates = build_gemini_failover_candidates(
+        model,
+        free_api_key=free_api_key,
+        paid_api_key=paid_api_key,
+    )
+    if not candidates:
         raise RuntimeError("No Gemini API key configured (Free or Paid).")
 
     req_model = resolve_gemini_model_id(model)
-    model_chain = build_model_priority_chain(req_model)
     post_fn = request_fn or requests.post
 
     last_err_summary = "unknown error"
     switched_to_paid_from_free = False
-    free_quota_exhausted = False
+    has_paid = any(t_name == "paid" for t_name, _, _ in candidates)
 
     def _strip_thinking_cfg(raw_p: dict[str, Any]) -> dict[str, Any]:
         p_copy = dict(raw_p)
@@ -5074,68 +5117,63 @@ def _call_gemini_with_failover(
             p_copy["generationConfig"] = gc_new
         return p_copy
 
-    for m_idx, cand_model in enumerate(model_chain):
-        for k_idx, (tier_name, cur_key) in enumerate(key_tiers):
-            if tier_name == "free" and free_quota_exhausted and paid_k:
-                continue
-            actual_model = (
-                resolve_available_model_id(cur_key, cand_model)
-                if (resolve_live_ids and request_fn is None)
-                else cand_model
-            )
-            cur_payload = payload
-            for _attempt in range(2):
-                try:
-                    resp = post_fn(
-                        build_gemini_endpoint(actual_model),
-                        params={"key": cur_key},
-                        json=cur_payload,
-                        timeout=timeout,
-                    )
-                    resp.raise_for_status()
-                    body = resp.json()
-                    text = _extract_gemini_text(body)
-                    if not text:
-                        raise ValueError("Empty text response from Gemini candidate.")
-                    finish_reason = ""
-                    cands = body.get("candidates") if isinstance(body, dict) else None
-                    if isinstance(cands, list) and cands and isinstance(cands[0], dict):
-                        finish_reason = str(cands[0].get("finishReason") or "").strip().upper()
+    for tier_name, cur_key, cand_model in candidates:
+        actual_model = (
+            resolve_available_model_id(cur_key, cand_model)
+            if (resolve_live_ids and request_fn is None)
+            else cand_model
+        )
+        cur_payload = payload
+        for _attempt in range(2):
+            try:
+                resp = post_fn(
+                    build_gemini_endpoint(actual_model),
+                    params={"key": cur_key},
+                    json=cur_payload,
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                text = _extract_gemini_text(body)
+                if not text:
+                    raise ValueError("Empty text response from Gemini candidate.")
+                finish_reason = ""
+                cands = body.get("candidates") if isinstance(body, dict) else None
+                if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+                    finish_reason = str(cands[0].get("finishReason") or "").strip().upper()
 
-                    notes_sl: list[str] = []
-                    notes_en: list[str] = []
-                    if tier_name == "paid" and switched_to_paid_from_free:
-                        notes_sl.append("Free API zaseden/kvota → uporabljen Paid API")
-                        notes_en.append("Free API busy/quota → switched to Paid API")
-                    if m_idx > 0:
-                        notes_sl.append(f"Model `{req_model}` ni bil dosegljiv → preklop na `{actual_model}`")
-                        notes_en.append(f"Model `{req_model}` unavailable → switched to `{actual_model}`")
+                notes_sl: list[str] = []
+                notes_en: list[str] = []
+                if tier_name == "paid" and switched_to_paid_from_free:
+                    notes_sl.append("Free API zaseden/kvota → uporabljen Paid API")
+                    notes_en.append("Free API busy/quota → switched to Paid API")
+                if cand_model != req_model:
+                    notes_sl.append(f"Model `{req_model}` ni bil dosegljiv → preklop na `{actual_model}`")
+                    notes_en.append(f"Model `{req_model}` unavailable → switched to `{actual_model}`")
 
-                    return {
-                        "text": text,
-                        "used_model": actual_model,
-                        "api_tier": tier_name,
-                        "finish_reason": finish_reason,
-                        "failover_note_sl": " · ".join(notes_sl),
-                        "failover_note_en": " · ".join(notes_en),
-                    }
-                except Exception as exc:
-                    status_c = getattr(getattr(exc, "response", None), "status_code", None)
-                    # If model rejects thinkingConfig with HTTP 400, immediately retry once without thinkingConfig
-                    if (
-                        _attempt == 0
-                        and status_c == 400
-                        and isinstance(cur_payload.get("generationConfig"), dict)
-                        and "thinkingConfig" in cur_payload["generationConfig"]
-                    ):
-                        cur_payload = _strip_thinking_cfg(cur_payload)
-                        continue
-                    last_err_summary = f"HTTP {status_c}" if status_c else type(exc).__name__
-                    if tier_name == "free" and paid_k:
-                        switched_to_paid_from_free = True
-                        if status_c == 429:
-                            free_quota_exhausted = True
-                    break
+                return {
+                    "text": text,
+                    "used_model": actual_model,
+                    "api_tier": tier_name,
+                    "finish_reason": finish_reason,
+                    "failover_note_sl": " · ".join(notes_sl),
+                    "failover_note_en": " · ".join(notes_en),
+                }
+            except Exception as exc:
+                status_c = getattr(getattr(exc, "response", None), "status_code", None)
+                # If model rejects thinkingConfig with HTTP 400, immediately retry once without thinkingConfig
+                if (
+                    _attempt == 0
+                    and status_c == 400
+                    and isinstance(cur_payload.get("generationConfig"), dict)
+                    and "thinkingConfig" in cur_payload["generationConfig"]
+                ):
+                    cur_payload = _strip_thinking_cfg(cur_payload)
+                    continue
+                last_err_summary = f"HTTP {status_c}" if status_c else type(exc).__name__
+                if tier_name == "free" and has_paid:
+                    switched_to_paid_from_free = True
+                break
 
     raise RuntimeError(f"All Gemini models/keys failed for {req_model} ({last_err_summary}).")
 
@@ -7273,6 +7311,32 @@ def _sample_point_and_3x3(
     return pt_val, mean_3x3
 
 
+def _upsample_overlay_data_uri(data_uri: str, *, min_dim: int = 420) -> str:
+    """Upsample a small base64 PNG overlay data URI to at least ``min_dim × min_dim`` using LANCZOS."""
+    if not data_uri or not isinstance(data_uri, str) or "," not in data_uri:
+        return data_uri
+    try:
+        import base64
+        import io
+        from PIL import Image
+
+        header, b64_part = data_uri.split(",", 1)
+        raw = base64.b64decode(b64_part)
+        with Image.open(io.BytesIO(raw)) as im:
+            w, h = im.size
+            if w <= 0 or h <= 0 or (w >= min_dim and h >= min_dim):
+                return data_uri
+            scale = max(float(min_dim) / float(w), float(min_dim) / float(h))
+            new_w = max(int(min_dim), int(round(w * scale)))
+            new_h = max(int(min_dim), int(round(h * scale)))
+            up = im.convert("RGBA").resize((new_w, new_h), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            up.save(buf, format="PNG", optimize=True)
+            return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+    except Exception:
+        return data_uri
+
+
 def fetch_ground_truth_satellite_context(
     lat: float,
     lon: float,
@@ -7393,6 +7457,8 @@ def fetch_ground_truth_satellite_context(
                         bands=["B04", "B03", "B02"],
                         max_width=900,
                     )
+                    if s2_rgb_uri:
+                        s2_rgb_uri = _upsample_overlay_data_uri(s2_rgb_uri, min_dim=420)
                 except Exception:
                     s2_rgb_uri, s2_rgb_bounds = None, None
     except Exception:
@@ -7541,6 +7607,21 @@ def _build_offline_ground_truthing_report(
         match_note_sl = f"Satelitski sloji za točko poročajo: ESA WorldCover `{wc_lbl}`, Sentinel-2 NDVI `{ndvi_txt}` (3×3 povp. `{ndvi3_txt}`)."
         match_note_en = f"Satellite layers at this point report: ESA WorldCover `{wc_lbl}`, Sentinel-2 NDVI `{ndvi_txt}` (3×3 mean `{ndvi3_txt}`)."
 
+    exif_alt = exif.get("altitude_m")
+    alt_note_sl = ""
+    alt_note_en = ""
+    if exif_alt is not None and h_dem is not None:
+        dh = float(exif_alt) - float(h_dem)
+        alt_note_sl = (
+            f"\n\n*Geodetska opomba (višina): EXIF GPS višina ({float(exif_alt):.1f} m) in Copernicus DEM 30 m ({float(h_dem):.1f} m) "
+            f"se razlikujeta za {dh:+.1f} m — odstopanje je običajno posledica razlike med elipsoidno (WGS84) in ortometrično/geoidno višino (EGM2008) ter glajenja naklona v 30 m rastru.*"
+        )
+        alt_note_en = (
+            f"\n\n*Geodetic altitude note: EXIF GPS altitude ({float(exif_alt):.1f} m) and Copernicus DEM 30 m ({float(h_dem):.1f} m) "
+            f"differ by {dh:+.1f} m — typically reflecting WGS84 ellipsoid vs. EGM2008 geoid offset plus 30 m DEM slope smoothing.*"
+        )
+    exif_alt_txt = f"{float(exif_alt):.1f} m" if exif_alt is not None else "—"
+
     if lang == "en":
         return (
             "### 1. Photo and Satellite Metadata\n"
@@ -7549,7 +7630,7 @@ def _build_offline_ground_truthing_report(
             f"| Coordinates (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) / {d96_txt} | Same point (±500 m context) |\n"
             f"| Timestamp / Scene date | {cap_dt} | Sentinel-2 L2A: {s2_dt} |\n"
             f"| Camera / Azimuth | {cam_m} · Az {az_txt} | ESA WorldCover 10 m: {wc_lbl} |\n"
-            f"| Spectral indices / DEM | — | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, Slope={sl_txt} |\n\n"
+            f"| Altitude / DEM & Indices | {exif_alt_txt} | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, Slope={sl_txt} |{alt_note_en}\n\n"
             "### 2. Land-Cover & Field Validation (In-Situ vs. Satellite)\n"
             f"{match_note_en} Compare what is visible along camera azimuth ({az_txt}) on the photo against the 10 m WorldCover pixel and 3×3 neighborhood mean.\n\n"
             "### 3. Local Obstructions & Remote Sensing / GNSS Usability\n"
@@ -7563,7 +7644,7 @@ def _build_offline_ground_truthing_report(
         f"| Koordinate (WGS84 / D96TM) | {lat:.5f}°, {lon:.5f}° ({coord_source}) / {d96_txt} | Ista referenčna točka (±500 m) |\n"
         f"| Čas zajema / Posnetek | {cap_dt} | Sentinel-2 L2A: {s2_dt} |\n"
         f"| Kamera / Smer pogleda | {cam_m} · Az {az_txt} | ESA WorldCover 10 m: {wc_lbl} |\n"
-        f"| Indeksi / Copernicus DEM | — | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, naklon={sl_txt} |\n\n"
+        f"| Višina / Copernicus DEM in indeksi | {exif_alt_txt} | NDVI: {ndvi_txt} (3×3: {ndvi3_txt}), NDWI: {ndwi_txt}, NDBI: {ndbi_txt} · H={dem_txt}, naklon={sl_txt} |{alt_note_sl}\n\n"
         "### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n"
         f"{match_note_sl} Pri primerjavi s fotografijo upoštevajte 10 m ločljivost piksla (mešani piksli na mejah objektov/krošenj) ter smer pogleda kamere ({az_txt}).\n\n"
         "### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n"
@@ -7710,7 +7791,7 @@ def run_photo_ground_truthing(
             f"- User note: {str(user_prompt or '')[:350]}\n\n"
             "STRICT OUTPUT STRUCTURE (use these exact 3 numbered Markdown section headings):\n"
             f"### 1. {h_h1}\n"
-            "Compact Markdown comparison table of EXIF (WGS84, D96/TM, timestamp, azimuth Az, altitude) vs. Satellite (Sentinel-2 date, NDVI/NDWI/NDBI, ESA WorldCover class, Copernicus DEM elevation/slope).\n\n"
+            "Compact Markdown comparison table of EXIF (WGS84, D96/TM, timestamp, azimuth Az, altitude) vs. Satellite (Sentinel-2 date, NDVI/NDWI/NDBI, ESA WorldCover class, Copernicus DEM elevation/slope). Whenever BOTH EXIF GPS altitude and Copernicus DEM 30 m elevation are present, add a concise 1–2 sentence geodetic note directly under the table comparing the two heights (explaining typical WGS84 ellipsoid vs. EGM2008/geoid undulation offset and 30 m DEM slope smoothing).\n\n"
             f"### 2. {h_h2}\n"
             "Start with a bold verdict (*Ujemanje* / *Delno ujemanje* / *Odstopanje* in Slovenian, or *Match* / *Partial match* / *Discrepancy* in English). Explain specifically what is visible in the photo along camera azimuth vs. what the 10 m satellite pixel & WorldCover classified (addressing mixed pixels, canopy/building shadows, seasonal phenology, or recent change).\n\n"
             f"### 3. {h_h3}\n"

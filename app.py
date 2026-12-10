@@ -3474,8 +3474,8 @@ def _inject_tablet_no_keyboard_js() -> None:
           !acc.includes('.json') &&
           !acc.includes('.csv')
         ) {
-          if (acc !== 'image/*') {
-            inp.setAttribute('accept', 'image/*');
+          if (acc !== '*/*') {
+            inp.setAttribute('accept', '*/*');
           }
         }
       });
@@ -13411,6 +13411,44 @@ def _render_ai_chat_analysis_fragment(
         components.html(gt_map.get_root().render(), height=430, scrolling=False)
         st.caption(t("ai_gt_map_hint", lang=lang))
 
+        _gt_jump_lat = round(float(ai_res_show.get("lat", 46.0569)), 6)
+        _gt_jump_lon = round(float(ai_res_show.get("lon", 14.5058)), 6)
+        _gt_jump_place = str(
+            ai_res_show.get("resolved_place")
+            or (ai_res_show.get("plan") or {}).get("place_name")
+            or f"{_gt_jump_lat:.4f}°, {_gt_jump_lon:.4f}°"
+        ).strip()
+        gt_act_c1, gt_act_c2 = st.columns(2)
+        with gt_act_c1:
+            if st.button(
+                "📡 Odpri točko v GNSS planiranju" if lang == "sl" else "📡 Open point in GNSS Planning",
+                type="primary",
+                width="stretch",
+                key=f"ai_gt_jump_gnss_{result_id}",
+            ):
+                st.session_state["gnss_sta_lat"] = _gt_jump_lat
+                st.session_state["gnss_sta_lon"] = _gt_jump_lon
+                st.session_state["gnss_lat"] = _gt_jump_lat
+                st.session_state["gnss_lon"] = _gt_jump_lon
+                st.session_state["gnss_location_name"] = _gt_jump_place
+                st.session_state["_map_recenter_needed"] = True
+                _request_gnss_map_recenter()
+                st.session_state["_pending_nav_ws"] = "ws_gnss"
+                st.rerun(scope="app")
+        with gt_act_c2:
+            if st.button(
+                "🛰️ Odpri v Posnetkih" if lang == "sl" else "🛰️ Open in Imagery",
+                type="secondary",
+                width="stretch",
+                key=f"ai_gt_jump_explore_{result_id}",
+            ):
+                _jump_to_location(_gt_jump_lat, _gt_jump_lon, _gt_jump_place, zoom=14)
+                st.session_state["center_lat"] = _gt_jump_lat
+                st.session_state["center_lon"] = _gt_jump_lon
+                st.session_state["location_name"] = _gt_jump_place
+                st.session_state["_pending_nav_ws"] = "ws_explore"
+                st.rerun(scope="app")
+
     elif ai_kind_show == "gnss_ephemeris_download":
         er = ai_res_show.get("ephemeris_result") or {}
         s_d = str(er.get("start_date") or "")
@@ -15224,8 +15262,8 @@ def _inject_tablet_readonly_dropdowns() -> None:
                           !acc.includes('.json') &&
                           !acc.includes('.csv')
                         ) {
-                          if (acc !== 'image/*') {
-                            inp.setAttribute('accept', 'image/*');
+                          if (acc !== '*/*') {
+                            inp.setAttribute('accept', '*/*');
                           }
                         }
                       });
@@ -19297,16 +19335,16 @@ def main() -> None:
                         elif _has_hd:
                             st.info(
                                 (
-                                    f"🧭 Smer pogleda zaznana iz EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ Brez EXIF GPS (uporabljena bo aktivna točka z zemljevida){_dt_part}"
+                                    f"🧭 Smer pogleda zaznana iz EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ Brez EXIF GPS (če ste izbrali iz Google Foto, sistem iz zasebnosti odstrani lokacijo — za samodejni GPS izberite iz Samsung Galerije ali Mojih datotek, sicer pa se uporabi aktivna točka z zemljevida).{_dt_part}"
                                     if lang == "sl"
-                                    else f"🧭 Camera heading detected from EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ No EXIF GPS (active map point will be used){_dt_part}"
+                                    else f"🧭 Camera heading detected from EXIF/XMP: {_hd_deg_f:.0f}° ({_hd_short}) · ℹ️ No EXIF GPS (Google Photos strips location for privacy — select from Samsung Gallery or My Files for automatic GPS, otherwise the active map point is used).{_dt_part}"
                                 )
                             )
                         else:
                             st.info(
-                                "ℹ️ Brez EXIF GPS in smeri (uporabljena bo aktivna točka z zemljevida — za GPS naložite prek Datoteke ali vnesite točko na karti)"
+                                "ℹ️ Brez EXIF GPS (če ste izbrali iz Google Foto, sistem iz zasebnosti odstrani lokacijo — za samodejni GPS izberite iz Samsung Galerije ali Mojih datotek, sicer pa se uporabi aktivna točka z zemljevida)."
                                 if lang == "sl"
-                                else "ℹ️ No EXIF GPS or heading (active map point will be used — upload via Files for GPS or pick a point on the map)"
+                                else "ℹ️ No EXIF GPS (Google Photos strips location for privacy — select from Samsung Gallery or My Files for automatic GPS, otherwise the active map point is used)."
                             )
                         st.caption(
                             f"✅ {t('ai_photo_attached_badge')}: `{up_photo.name}` ({_compass_labels.get(photo_compass, '')})"
