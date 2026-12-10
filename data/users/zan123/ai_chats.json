@@ -3,6 +3,51 @@
   "username": "zan123",
   "threads": [
     {
+      "id": "f0245e0d",
+      "title": "Validiraj priloženo terensko fotografijo s…",
+      "created_at": "2026-12-10T09:36:51Z",
+      "updated_at": "2026-12-10T09:37:02Z",
+      "pinned": false,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
+        },
+        {
+          "role": "assistant",
+          "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (In-Situ / EXIF) | Satelitska opazovanja & Model reliefa |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46.53832° N, 15.03349° E | 46.53832° N, 15.03349° E (vzorec piksla) |\n| **Koordinate (D96/TM)** | E = 502568.6 m, N = 155408.6 m | E = 502568.6 m, N = 155408.6 m |\n| **Nadmorska višina** | 545.6 m (EXIF GNSS) | 527.5 m (Copernicus DEM 30 m) |\n| **Čas zajema** | 29. 09. 2026 14:40 | 02. 12. 2026 (Sentinel-2 L2A) |\n| **Azimut / Naklon / Lega**| Az = 120.5° (jugovzhod) | Naklon = 19.6°, Ekspozicija = 124.8° (JV) |\n| **Spektralni indeksi** | — | NDVI: 0.2047 (točka), 0.2147 (3×3)<br>NDWI: -0.2227<br>NDBI: -0.1497 |\n| **Raba tal** | Mešani gozd (listavci/iglavec) | ESA WorldCover 10 m: Gozd / Drevesna pokrovnost (10) |\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\n- **Klasifikacija rabe tal:** ESA WorldCover 10 m lokacijo pravilno opredeljuje kot *Gozd / Drevesna pokrovnost (10)*, tako na ravni posameznega piksla kot v prostorskem oknu 3×3 piksle. Terenska fotografija, posneta v smeri azimuta 120.5° (jugovzhod), prikazuje strnjen sestoj mešanega gozda (kostanj/hrast, bukev ter smreka/jelka na levi strani).\n- **Fenologija in spektralni indeksi:** Fotografija prikazuje polno olistanost ob koncu vegetacijske dobe (konec septembra). Sentinel-2 posnetek pa izvira iz začetka decembra (02. 12. 2026), kar pojasnjuje znižano vrednost NDVI (0.2047). Po odpadu listja listavcev spektralni odboj določata pretežno gola lesna masa in podrast ter delno prisotni iglavci, kar ob nizkem sončnem kotu in reliefnem senčenju (nagib 19.6°) drastično zniža bližnji infrardeči odboj (NIR).\n- **Relief:** Azimut kamere (120.5°) se skoraj natančno ujema z ekspozicijo terena po Copernicus DEM (124.8°), kar potrjuje pogled vzdolž naravnega pobočja.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n- **Gostota krošenj in odprtost neba:** Fotografija dokumentira visoko sklenjenost gozdnih krošenj. Zenit je močno zastrt z vejevjem in listno maso, kar pomeni izrazito slabo vidljivost neba (*low sky-view factor*).\n- **GNSS sprejem in večpotni odboj (multipath):** Zaradi goste vegetacije in vlažne biomase prihaja do močne atenuacije signalov GNSS (L-pas) ter visokega tveganja večpotnega odboja in faznih skokov (*cycle slips*). Razlika med višino EXIF (545.6 m) in DEM (527.5 m) znaša 18.1 m, kar neposredno odraža seštevek višine gozdnega sestoja (krošenj) in vertikalne GNSS nenatančnosti pod krošnjami. Za natančno geodetsko izmero je točka neprimerna brez zunanje antene na drogu ali uporabe tahimetrije izven gozda.\n- **Uporabnost za daljinsko zaznavanje:** Lokacija je odlična za validacijo gozdnih habitatnih tipov in lidarskih meritev (ALS), vendar je zaradi mešanega sestoja in nagnjenega terena (19.6°) pri optičnih satelitih z ločljivostjo 10 m nujna radiometrična in topografska korekcija (npr. senčenje pobočij pozimi). V urbanem smislu ni odbojnih fasad ali umetnih struktur.",
+          "action": "ground_truthing",
+          "fallback_note": "Free API zaseden/kvota → uporabljen Paid API"
+        }
+      ],
+      "last_analysis_context": {
+        "kind": "ground_truthing",
+        "lat": 46.538319,
+        "lon": 15.033489,
+        "crs": "EPSG:3794",
+        "coord_source": "exif",
+        "heading_deg": 120.5,
+        "satellite_metrics": {
+          "s2_date": "2026-12-02",
+          "s2_cloud_pct": 4.4,
+          "ndvi_pt": 0.2047,
+          "ndvi_3x3": 0.2147,
+          "ndwi_pt": -0.2227,
+          "ndwi_3x3": -0.2193,
+          "ndbi_pt": -0.1497,
+          "ndbi_3x3": -0.1815,
+          "worldcover_code": 10,
+          "worldcover_code_3x3": 10,
+          "worldcover_label": "Gozd / Drevesna pokrovnost (10)",
+          "worldcover_label_3x3": "Gozd / Drevesna pokrovnost (10)",
+          "dem_elevation_m": 527.5,
+          "dem_slope_deg": 19.6,
+          "dem_aspect_deg": 124.8
+        }
+      },
+      "last_map_layout": null
+    },
+    {
       "id": "27bfed8a",
       "title": "Validiraj priloženo terensko fotografijo s…",
       "created_at": "2026-12-10T07:35:29Z",
