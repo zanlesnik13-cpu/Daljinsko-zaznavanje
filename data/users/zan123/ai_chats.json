@@ -6,7 +6,7 @@
       "id": "1fb1d11d",
       "title": "Kako se je spreminjalo ravne na koroškem v…",
       "created_at": "2026-11-27T17:38:58Z",
-      "updated_at": "2026-11-27T17:48:38Z",
+      "updated_at": "2026-12-10T07:35:28Z",
       "pinned": false,
       "messages": [
         {
@@ -54,17 +54,31 @@
             "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
           },
           "plan": {
+            "action": "time_series_and_comparison",
             "task_type": "time_series_and_comparison",
+            "location_name": "Ravne na Koroškem, Slovenija",
             "place_name": "Ravne na Koroškem, Slovenija",
             "lat": 46.548366,
             "lon": 14.975029,
             "radius_m": 4000,
+            "bbox_4326": [
+              14.922817513030278,
+              46.51235533179493,
+              15.027206880669024,
+              46.58435551558206
+            ],
             "target_epsg": "EPSG:3794",
             "start_date": "2011-06-29",
             "end_date": "2026-08-14",
             "event_date": "2026-11-27",
+            "target_season": "",
             "interval": "Letno",
+            "index": "NDBI",
             "index_name": "NDBI",
+            "primary_index": "NDBI",
+            "complementary_indices": [
+              "NDVI"
+            ],
             "sensor": "sentinel-2-l2a",
             "sensors": [
               "sentinel-2-l2a"
@@ -73,35 +87,35 @@
             "resolution_m": 30,
             "include_comparison": true,
             "engine": "stac",
-            "user_query": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih",
-            "location_name": "Ravne na Koroškem, Slovenija",
-            "index": "NDBI",
-            "action": "time_series_and_comparison",
-            "bbox_4326": [
-              14.922817513030278,
-              46.51235533179493,
-              15.027206880669024,
-              46.58435551558206
-            ],
-            "target_season": "",
-            "primary_index": "NDBI",
-            "complementary_indices": [
-              "NDVI"
-            ],
-            "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
+            "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih",
+            "user_query": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
           },
           "replay_plan": {
+            "action": "time_series_and_comparison",
             "task_type": "time_series_and_comparison",
+            "location_name": "Ravne na Koroškem, Slovenija",
             "place_name": "Ravne na Koroškem, Slovenija",
             "lat": 46.548366,
             "lon": 14.975029,
             "radius_m": 4000,
+            "bbox_4326": [
+              14.922817513030278,
+              46.51235533179493,
+              15.027206880669024,
+              46.58435551558206
+            ],
             "target_epsg": "EPSG:3794",
             "start_date": "2011-06-29",
             "end_date": "2026-08-14",
             "event_date": "2026-11-27",
+            "target_season": "",
             "interval": "Letno",
+            "index": "NDBI",
             "index_name": "NDBI",
+            "primary_index": "NDBI",
+            "complementary_indices": [
+              "NDVI"
+            ],
             "sensor": "sentinel-2-l2a",
             "sensors": [
               "sentinel-2-l2a"
@@ -110,22 +124,8 @@
             "resolution_m": 30,
             "include_comparison": true,
             "engine": "stac",
-            "user_query": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih",
-            "location_name": "Ravne na Koroškem, Slovenija",
-            "index": "NDBI",
-            "action": "time_series_and_comparison",
-            "bbox_4326": [
-              14.922817513030278,
-              46.51235533179493,
-              15.027206880669024,
-              46.58435551558206
-            ],
-            "target_season": "",
-            "primary_index": "NDBI",
-            "complementary_indices": [
-              "NDVI"
-            ],
-            "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
+            "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih",
+            "user_query": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
           },
           "result_meta": {
             "is_visual_analysis": true,
@@ -177,17 +177,31 @@
             "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
           },
           "plan": {
+            "action": "time_series_and_comparison",
             "task_type": "time_series_and_comparison",
+            "location_name": "Ravne na Koroškem, Slovenija",
             "place_name": "Ravne na Koroškem, Slovenija",
             "lat": 46.548366,
             "lon": 14.975029,
             "radius_m": 2000,
+            "bbox_4326": [
+              14.948931732744128,
+              46.5303635581242,
+              15.001109164086582,
+              46.56636204628689
+            ],
             "target_epsg": "EPSG:3794",
             "start_date": "2016-08-20",
             "end_date": "2026-08-14",
             "event_date": "2026-11-27",
+            "target_season": "",
             "interval": "Letno",
+            "index": "NDBI",
             "index_name": "NDBI",
+            "primary_index": "NDBI",
+            "complementary_indices": [
+              "NDVI"
+            ],
             "sensor": "sentinel-2-l2a",
             "sensors": [
               "sentinel-2-l2a"
@@ -196,35 +210,35 @@
             "resolution_m": 20,
             "include_comparison": true,
             "engine": "stac",
-            "user_query": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta",
-            "location_name": "Ravne na Koroškem, Slovenija",
-            "index": "NDBI",
-            "action": "time_series_and_comparison",
-            "bbox_4326": [
-              14.948931732744128,
-              46.5303635581242,
-              15.001109164086582,
-              46.56636204628689
-            ],
-            "target_season": "",
-            "primary_index": "NDBI",
-            "complementary_indices": [
-              "NDVI"
-            ],
-            "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
+            "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta",
+            "user_query": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
           },
           "replay_plan": {
+            "action": "time_series_and_comparison",
             "task_type": "time_series_and_comparison",
+            "location_name": "Ravne na Koroškem, Slovenija",
             "place_name": "Ravne na Koroškem, Slovenija",
             "lat": 46.548366,
             "lon": 14.975029,
             "radius_m": 2000,
+            "bbox_4326": [
+              14.948931732744128,
+              46.5303635581242,
+              15.001109164086582,
+              46.56636204628689
+            ],
             "target_epsg": "EPSG:3794",
             "start_date": "2016-08-20",
             "end_date": "2026-08-14",
             "event_date": "2026-11-27",
+            "target_season": "",
             "interval": "Letno",
+            "index": "NDBI",
             "index_name": "NDBI",
+            "primary_index": "NDBI",
+            "complementary_indices": [
+              "NDVI"
+            ],
             "sensor": "sentinel-2-l2a",
             "sensors": [
               "sentinel-2-l2a"
@@ -233,22 +247,8 @@
             "resolution_m": 20,
             "include_comparison": true,
             "engine": "stac",
-            "user_query": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta",
-            "location_name": "Ravne na Koroškem, Slovenija",
-            "index": "NDBI",
-            "action": "time_series_and_comparison",
-            "bbox_4326": [
-              14.948931732744128,
-              46.5303635581242,
-              15.001109164086582,
-              46.56636204628689
-            ],
-            "target_season": "",
-            "primary_index": "NDBI",
-            "complementary_indices": [
-              "NDVI"
-            ],
-            "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
+            "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta",
+            "user_query": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
           },
           "result_meta": {
             "is_visual_analysis": true,
