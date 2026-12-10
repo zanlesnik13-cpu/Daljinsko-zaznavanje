@@ -5,6 +5,12 @@
       "display_name": "Žan Rezar Lesnik",
       "password_hash": "pbkdf2_sha256$120000$f6bc45a08e677abdb0d0662860b8d45d$c47db2805e86a9922f4434d6af169e9e61e4c450689aec8dbe95952621649ac1",
       "username": "zan123"
+    },
+    "zanrl": {
+      "created_at": "2026-12-10T09:35:49Z",
+      "display_name": "Žan",
+      "password_hash": "pbkdf2_sha256$120000$2487710752ecc18dd61d21c374f668b4$a3d33c5dee6a4f5e1cc23a40062107cfb2f5161a1f11c3fc74d8fa8f447a0b80",
+      "username": "zanrl"
     }
   }
 }
