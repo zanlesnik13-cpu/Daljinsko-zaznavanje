@@ -1,7 +1,7 @@
 {
   "version": 1,
   "username": "zan123",
-  "saved_at": "2026-12-10T10:16:34Z",
+  "saved_at": "2026-12-10T10:57:24Z",
   "aoi": {
     "location_name": "Ljubljana",
     "center_lat": 46.1512,
@@ -73,37 +73,26 @@
   "ai_chat_messages": [
     {
       "role": "user",
-      "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
-    },
-    {
-      "role": "assistant",
-      "content": "Trenutno ni priložene terenske fotografije. Prosim, naložite geooznačeno terensko fotografijo (z GPS EXIF podatki) ali pa navedite lokacijo / koordinate, ki jih želite validirati s satelitskimi podatki.",
-      "action": "ask_clarification",
-      "fallback_note": "Free API zaseden/kvota → uporabljen Paid API"
-    },
-    {
-      "role": "user",
       "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
-      "photo_note": "📷 IMG_7320.jpeg (EXIF 46.06787°, 14.49478° · 🧭 14° (S))"
+      "photo_note": "📷 IMG_7322.jpeg (EXIF 46.04631°, 14.49513° · 🧭 166° (J))"
     },
     {
       "role": "assistant",
-      "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (Sentinel-2 / WorldCover / DEM) |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46.06787° N, 14.49478° E | – |\n| **Koordinate (D96/TM)** | E = 460915.4 m, N = 103243.8 m | – |\n| **Čas zajema** | 2026-12-10 10:24 | 2026-10-26 (Sentinel-2 L2A, oblačnost 18,5 %) |\n| **Usmerjenost (Az)** | 14,5° (Apple iPhone 15 Pro) | – |\n| **Nadmorska višina / Naklon** | 301,9 m | 303,7 m (Copernicus DEM 30 m), naklon 0,4° |\n| **Spektralni indeksi (10 m)** | – | NDVI: 0,2608 (3x3: 0,1559)<br>NDWI: -0,4262 (3x3: -0,3611)<br>NDBI: 0,1097 (3x3: 0,0829) |\n| **Raba tal (ESA WorldCover)** | – | Pozidano območje (50) (tudi 3x3 dominantno) |\n\n**Geodetska opomba:** Višina iz EXIF GPS (301,9 m) in višina iz Copernicus DEM 30 m (303,7 m) se razlikujeta za 1,8 m. Takšno odstopanje je pričakovano zaradi razlike med elipsoidno višino WGS84 in geoidnim modelom (EGM2008), glajenja reliefa znotraj 30-metrske celice DEM ter zmanjšane vertikalne natančnosti GNSS v urbanem kanjonu.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\nTerenska fotografija je posneta skoraj navpično navzgor v ozkem prehodu med dvema stavbama (urbani kanjon), kar se neposredno ujema s klasifikacijo ESA WorldCover 10 m **Pozidano območje (50)** tako na ravni točke kot v okolici 3x3 pikslov. Pozitivne vrednosti indeksa pozidanosti NDBI (0,1097 na točki; 0,0829 v 3x3) in izrazito negativne vrednosti NDWI (-0,4262 na točki; -0,3611 v 3x3) dodatno potrjujejo prevlado umetnih, neprepustnih površin in streh.\n\nZmerna vrednost NDVI na točki (0,2608; v 3x3 nižja: 0,1559) kaže na vpliv mešanih pikslov v urbanem okolju. Na levi fasadi so jasno vidne sence golih drevesnih vej, kar potrjuje prisotnost bližnje listopadne vegetacije v sosednjih pikslovih, ki je bila ob zajemu satelitske slike konec oktobra (2026-10-26) še delno olistana, do decembrskega terenskega zajema (2026-12-10) pa je že odvrgla listje.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n* **Odprtost neba in tveganje za večpotnost (multipath):** Zelo visoko tveganje za večpotnost signala GNSS in močno omejena vidnost neba zaradi visokih fasad na levi in desni strani, kar tvori ozek urbani kanjon. To bistveno zmanjšuje zanesljivost in natančnost določanja položaja (zlasti višine).\n* **Odbojne površine",
+      "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (Sentinel-2 / WorldCover / DEM) |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46,04631° N, 14,49513° E | – |\n| **Koordinate (D96/TM)** | E = 460927,9 m, N = 100847,3 m | – |\n| **Čas zajema** | 2026-12-10 11:54 | Sentinel-2 L2A: 2026-12-02 (oblačnost 11,8 %) |\n| **Usmerjenost (Azimut)** | 165,8° (Apple iPhone 15 Pro) | Ekspozicija (Aspect): 167,8° |\n| **Nadmorska višina / Naklon** | 299,0 m | DEM 30 m: 297,1 m (naklon 1,7°) |\n| **Spektralni indeksi (10 m)** | – | NDVI: 0,3662 (3×3: 0,3308)<br>NDWI: -0,3328 (3×3: -0,2745)<br>NDBI: -0,302 (3×3: -0,2334) |\n| **Raba tal (ESA WorldCover)** | – | Piksel: Pozidano območje (50)<br>3×3 dominanta: Gozd / Drevesna pokrovnost (10) |\n\n**Geodetska opomba:** Višina iz EXIF-a (299,0 m) in višina iz Copernicus DEM 30 m (297,1 m) se razlikujeta za 1,9 m. Takšno odstopanje je pričakovano zaradi običajne vertikalne negotovosti GNSS-sprejemnika v telefonu, razlike med elipsoidno višino WGS84 in geoidno višino (EGM2008) ter glajenja reliefa znotraj 30-metrske celice DEM.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Delno ujemanje**\n\nNa priloženi terenski fotografiji, ki je usmerjena navzgor v krošnjo (azimut 165,8°), prevladuje gosta zimzelena listnata in deloma iglasta drevesna oziroma grmovna vegetacija, na skrajnem desnem robu pa je viden del strešnega napušča oziroma fasade stavbe.\n\nTo pojasnjuje navidezno neskladje v sloju ESA WorldCover 10 m, kjer je točkovni piksel klasificiran kot *Pozidano območje (50)*, medtem ko v okolici 3×3 prevladuje *Gozd / Drevesna pokrovnost (10)* – gre za tipičen mešani piksel (*mixed pixel*) na stiku objekta in urbanega drevja. Tudi vrednosti Sentinel-2 iz decembra (NDVI = 0,3662; 3×3 = 0,3308) potrjujejo prisotnost zimzelene vegetacije, pri čemer so vrednosti zmerne zaradi zimskega kota sonca, senc krošenj in mešanja s pozidanim robom, negativna NDWI (-0,3328) in NDBI (-0,302) pa kažeta na odsotnost odprte vode in prevlado vegetacije nad golimi strešnimi površinami.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n* **Gostota kro",
       "action": "ground_truthing",
-      "result_id": "ai_gt_3_101632",
-      "fallback_note": "Free API zaseden/kvota → uporabljen Paid API",
+      "result_id": "ai_gt_1_105722",
       "used_model": "gemini-4-hydrogen",
-      "api_tier": "paid",
+      "api_tier": "free",
       "replay_spec": {
         "version": 1,
         "action": "ground_truthing",
-        "location_name": "EXIF (46.06787°, 14.49478°)",
-        "lat": 46.067872,
-        "lon": 14.494775,
+        "location_name": "EXIF (46.04631°, 14.49513°)",
+        "lat": 46.046311,
+        "lon": 14.495133,
         "coords_locked": true,
-        "heading_deg": 14.5,
+        "heading_deg": 165.8,
         "coord_source": "exif",
-        "exif_captured_at": "2026-12-10 10:24",
+        "exif_captured_at": "2026-12-10 11:54",
         "exif_camera_model": "Apple iPhone 15 Pro",
         "target_epsg": 3794,
         "engine": "stac",
@@ -111,7 +100,7 @@
       },
       "result_meta": {
         "is_visual_analysis": true,
-        "resolved_place": "EXIF (46.06787°, 14.49478°)",
+        "resolved_place": "EXIF (46.04631°, 14.49513°)",
         "crs": "EPSG:3794"
       }
     }
