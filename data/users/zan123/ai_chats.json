@@ -3,10 +3,79 @@
   "username": "zan123",
   "threads": [
     {
+      "id": "11a3dac8",
+      "title": "Validiraj priloženo terensko fotografijo s…",
+      "created_at": "2026-12-10T09:37:04Z",
+      "updated_at": "2026-12-10T09:38:30Z",
+      "pinned": false,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
+          "photo_note": "📷 IMG_7320.jpeg (EXIF 46.06787°, 14.49478° · 🧭 14° (S))"
+        },
+        {
+          "role": "assistant",
+          "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (Sentinel-2 / WorldCover / DEM) |\n| :--- | :--- | :--- |\n| **Lokacija (WGS84 / D96-TM)** | 46.06787° N, 14.49478° E (E=460915.4 m, N=103243.8 m) | 10 m / 30 m mreža na isti lokaciji |\n| **Čas zajema** | 2026-12-10 10:24 | Sentinel-2 L2A: 2026-10-26 (oblačnost: 18.5 %) |\n| **Usmerjenost / Senzor** | Azimut: 14.5° \\| Apple iPhone 15 Pro | Nadirski zajem (Sentinel-2) |\n| **Nadmorska višina / Naklon** | 301.9 m | DEM 30 m: 303.7 m \\| Naklon: 0.4° (ekspozicija: None) |\n| **Spektralni indeksi (S2)** | – | NDVI: 0.2608 (3×3: 0.1559) \\| NDWI: -0.4262 (3×3: -0.3611) \\| NDBI: 0.1097 (3×3: 0.0829) |\n| **Raba tal (WorldCover 10 m)** | – | Piksel: Pozidano območje (50) \\| 3×3: Pozidano območje (50) |\n\n*Geodetska opomba:* Razlika med GNSS višino iz EXIF-a (301.9 m) in Copernicus DEM 30 m (303.7 m) znaša 1.8 m, kar je v mejah pričakovanega odstopanja zaradi pretvorbe med elipsoidno višino (WGS84) in geoidnim modelom (EGM2008) ter glajenja reliefa in vpliva okoliških objektov v 30-metrskem modelu višin.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\nNa terenski fotografiji, ki je usmerjena skoraj navpično navzgor (proti zenitu) v smeri azimuta 14.5°, sta na levi in desni strani jasno vidni fasadi dveh stavb, med katerima je le ozek pas jasnega neba. To neposredno potrjuje klasifikacijo **ESA WorldCover 10 m**, ki tako na ravni posameznega piksla kot v okolici 3×3 pikslov območje uvršča v razred **Pozidano območje (50)**.\n\nTudi spektralni indeksi **Sentinel-2 L2A** (zajeti 2026-10-26) so skladni s terenskim stanjem:\n* **NDBI** (0.1097; 3×3: 0.0829) je pozitiven, kar potrjuje prevlado grajenih in nepropustnih površin.\n* **NDWI** (-0.4262; 3×3: -0.3611) je izrazito negativen, kar izključuje prisotnost odprtih vodnih teles.\n* **NDVI** (0.2608; 3×3: 0.1559) je nizek, kar ustreza urbanemu okolju z minimalnim deležem vegetacije; na prisotnost posameznih dreves v bližini nakazujejo le sence vej, ki padajo na levo fasado.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n* **Odprtost neba in GNSS večpotnost (multipath):** Zelo slaba odprtost neba (ozek urbani kanjon med dvema stavbama). Visoke fasade na obeh straneh močno omejujejo vidnost satelitov pri nižjih elevacijah in povzročajo veliko tveganje za odboje signala (multipath), kar zmanjšuje zanesljivost in natančnost GNSS pozicioniranja.",
+          "action": "ground_truthing",
+          "result_id": "ai_gt_1_093830",
+          "fallback_note": "Free API zaseden/kvota → uporabljen Paid API",
+          "used_model": "gemini-4-hydrogen",
+          "api_tier": "paid",
+          "replay_spec": {
+            "version": 1,
+            "action": "ground_truthing",
+            "location_name": "EXIF (46.06787°, 14.49478°)",
+            "lat": 46.067872,
+            "lon": 14.494775,
+            "coords_locked": true,
+            "heading_deg": 14.5,
+            "coord_source": "exif",
+            "exif_captured_at": "2026-12-10 10:24",
+            "exif_camera_model": "Apple iPhone 15 Pro",
+            "target_epsg": 3794,
+            "engine": "stac",
+            "user_prompt": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
+          },
+          "result_meta": {
+            "is_visual_analysis": true,
+            "resolved_place": "EXIF (46.06787°, 14.49478°)",
+            "crs": "EPSG:3794"
+          }
+        }
+      ],
+      "last_analysis_context": {
+        "kind": "ground_truthing",
+        "lat": 46.067872,
+        "lon": 14.494775,
+        "crs": "EPSG:3794",
+        "coord_source": "exif",
+        "heading_deg": 14.5,
+        "satellite_metrics": {
+          "s2_date": "2026-10-26",
+          "s2_cloud_pct": 18.5,
+          "ndvi_pt": 0.2608,
+          "ndvi_3x3": 0.1559,
+          "ndwi_pt": -0.4262,
+          "ndwi_3x3": -0.3611,
+          "ndbi_pt": 0.1097,
+          "ndbi_3x3": 0.0829,
+          "worldcover_code": 50,
+          "worldcover_code_3x3": 50,
+          "worldcover_label": "Pozidano območje (50)",
+          "worldcover_label_3x3": "Pozidano območje (50)",
+          "dem_elevation_m": 303.7,
+          "dem_slope_deg": 0.4,
+          "dem_aspect_deg": null
+        }
+      },
+      "last_map_layout": null
+    },
+    {
       "id": "f0245e0d",
       "title": "Validiraj priloženo terensko fotografijo s…",
       "created_at": "2026-12-10T09:36:51Z",
-      "updated_at": "2026-12-10T09:37:02Z",
+      "updated_at": "2026-12-10T09:37:04Z",
       "pinned": false,
       "messages": [
         {
