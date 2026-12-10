@@ -271,23 +271,20 @@ def _fetch_arso_lidar_tiles_uncached(
     last_http_status: int | None = None
 
     with tempfile.TemporaryDirectory(prefix="geosat_arso_lidar_") as tmp_dir:
-        tmp_paths: list[str] = []
-        for rt in resolved_tiles:
+        def _dl_one(rt: dict[str, str]) -> tuple[str, str, str | None, int | None]:
             t_code = rt["tile_code"]
             t_blok = rt["blok"]
             t_url = rt["url"]
             dest = pathlib.Path(tmp_dir) / f"{t_code}.laz"
+            st_code: int | None = None
             try:
                 with requests.get(t_url, headers=headers, timeout=(t_conn, t_read), stream=True) as r:
-                    last_http_status = int(r.status_code)
+                    st_code = int(r.status_code)
                     if r.status_code != 200:
-                        # If primary tile gets 503 (ARSO maintenance), abort remaining tiles immediately
-                        if r.status_code in (502, 503, 504):
-                            break
-                        continue
+                        return t_code, t_blok, None, st_code
                     ctype = str(r.headers.get("Content-Type") or "").lower()
                     if "text/html" in ctype:
-                        continue
+                        return t_code, t_blok, None, st_code
                     total = 0
                     first_chunk = True
                     valid_lasf = False
@@ -306,15 +303,23 @@ def _fetch_arso_lidar_tiles_uncached(
                                 break
                             fp.write(chunk)
                     if valid_lasf and dest.exists() and dest.stat().st_size > 256:
-                        tmp_paths.append(str(dest))
-                        downloaded_codes.append(t_code)
-                        if t_blok not in downloaded_bloks:
-                            downloaded_bloks.append(t_blok)
+                        return t_code, t_blok, str(dest), st_code
             except Exception as dl_exc:
                 logger.debug("ARSO LiDAR download failed for %s (%s): %s", t_code, t_url, dl_exc)
-                if not tmp_paths:
-                    # Fast bailout on connect timeout for primary tile
-                    break
+            return t_code, t_blok, None, st_code
+
+        tmp_paths: list[str] = []
+        n_workers = max(1, min(4, len(resolved_tiles)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+            results = list(ex.map(_dl_one, resolved_tiles))
+        for t_code, t_blok, path_str, st_code in results:
+            if st_code is not None:
+                last_http_status = st_code
+            if path_str is not None:
+                tmp_paths.append(path_str)
+                downloaded_codes.append(t_code)
+                if t_blok not in downloaded_bloks:
+                    downloaded_bloks.append(t_blok)
 
         if not tmp_paths:
             status_sfx = f" (HTTP {last_http_status})" if last_http_status else ""
@@ -591,7 +596,12 @@ def process_lidar_pointcloud(
         ys_all.append(py[in_box])
         zs_all.append(pz[in_box])
         if hasattr(las, "classification"):
-            cls_all.append(np.asarray(las.classification, dtype=np.uint8)[in_box])
+            # Mask LAS 1.2 5-bit classification code (& 0x1F) so Key-point / Synthetic / Overlap flags never drop Class 2 or 6!
+            raw_cls = np.asarray(las.classification, dtype=np.uint8)[in_box] & np.uint8(0x1F)
+            cls_all.append(raw_cls)
+        elif hasattr(las, "raw_classification"):
+            raw_cls = np.asarray(las.raw_classification, dtype=np.uint8)[in_box] & np.uint8(0x1F)
+            cls_all.append(raw_cls)
         else:
             cls_all.append(np.zeros(int(np.sum(in_box)), dtype=np.uint8))
 
@@ -611,14 +621,15 @@ def process_lidar_pointcloud(
     pz_c = np.concatenate(zs_all)
     pcls_c = np.concatenate(cls_all)
 
+    # Row 0 = north (max_N), Col 0 = west (min_E) — strictly aligned with OSM rasterizer & Leaflet bounds
     col_i = np.clip(np.floor((px_c - x_min) / res_f).astype(np.int32), 0, nx - 1)
     row_i = np.clip(np.floor((y_max - py_c) / res_f).astype(np.int32), 0, ny - 1)
 
-    # 1. Exclude ASPRS noise classes (7 = low point/noise, 18 = high noise)
+    # 1. Exclude ONLY ASPRS noise classes (7 = low point/noise, 18 = high noise); keep Class 1, 2, 3, 4, 5, 6, bridges, etc.
     is_noise = np.isin(pcls_c, ASPRS_NOISE_CLASSES)
     is_valid_surf = ~is_noise
 
-    # 2. DMR from ASPRS Class 2 (Ground) — 10th percentile; fallback to all valid points if unclassified
+    # 2. DMR from ASPRS Class 2 (Ground) — 10th percentile + linear interpolation across building footprints + nearest border fill
     is_ground = (pcls_c == ASPRS_GROUND) & is_valid_surf
     has_ground_cls = bool(np.any(is_ground))
     if has_ground_cls:
@@ -626,18 +637,52 @@ def process_lidar_pointcloud(
     else:
         dmr_raw = _cell_quantile_2d(col_i[is_valid_surf], row_i[is_valid_surf], pz_c[is_valid_surf], ny, nx, q=0.05)
 
-    dmr_grid = _fill_nan_nearest(dmr_raw)
+    dmr_grid = dmr_raw.copy()
+    nan_dmr = ~np.isfinite(dmr_grid)
+    if np.any(nan_dmr) and np.any(~nan_dmr):
+        try:
+            from scipy.interpolate import griddata
 
-    # 3. DMP from all valid surface points (Ground + Veg + Buildings, excluding noise 7/18) — 95th percentile
+            vr, vc = np.nonzero(~nan_dmr)
+            vz = dmr_grid[vr, vc].astype(np.float64)
+            # Cap triangulation input to ~25k evenly strided ground cells for <0.15 s latency on steep slopes
+            if vr.size > 25000:
+                stride = max(1, int(vr.size // 25000))
+                vr_s, vc_s, vz_s = vr[::stride], vc[::stride], vz[::stride]
+            else:
+                vr_s, vc_s, vz_s = vr, vc, vz
+            nr, nc = np.nonzero(nan_dmr)
+            lin_vals = griddata((vr_s, vc_s), vz_s, (nr, nc), method="linear")
+            ok_lin = np.isfinite(lin_vals)
+            if np.any(ok_lin):
+                dmr_grid[nr[ok_lin], nc[ok_lin]] = lin_vals[ok_lin].astype(np.float32)
+        except Exception:
+            pass
+        if np.any(~np.isfinite(dmr_grid)):
+            dmr_grid = _fill_nan_nearest(dmr_grid)
+
+    # 3. DMP from ALL valid non-noise surface points (Ground + Unclassified + Veg + Buildings + Structures) — 95th percentile
     dmp_raw = _cell_quantile_2d(col_i[is_valid_surf], row_i[is_valid_surf], pz_c[is_valid_surf], ny, nx, q=0.95)
-    dmp_grid = np.where(np.isfinite(dmp_raw), dmp_raw, dmr_grid).astype(np.float32)
+    raw_valid_mask = np.isfinite(dmp_raw)
 
-    # 4. nDSM = true above-ground obstacle height in meters
-    ndsm_grid = np.clip(dmp_grid - dmr_grid, 0.0, 80.0).astype(np.float32)
+    # Bridge isolated 1-cell micro-gaps inside LiDAR coverage without bleeding outside tile borders
+    valid_cells_mask = raw_valid_mask.copy()
+    try:
+        from scipy.ndimage import binary_closing
+
+        valid_cells_mask = binary_closing(raw_valid_mask, structure=np.ones((3, 3), dtype=bool))
+    except Exception:
+        pass
+
+    dmp_filled = _fill_nan_nearest(dmp_raw) if np.any(valid_cells_mask & (~raw_valid_mask)) else dmp_raw
+    dmp_grid = np.where(valid_cells_mask & np.isfinite(dmp_filled), dmp_filled, dmr_grid).astype(np.float32)
+
+    # 4. nDSM = true above-ground obstacle height in meters (strictly inside valid_cells_mask)
+    ndsm_grid = np.where(valid_cells_mask, np.clip(dmp_grid - dmr_grid, 0.0, 80.0), 0.0).astype(np.float32)
     # Suppress tiny micro-roughness < 1.2 m on open ground
     ndsm_grid = np.where(ndsm_grid >= 1.2, ndsm_grid, 0.0).astype(np.float32)
 
-    # 5. Separate Class 6 Buildings & Classes 3–5 Vegetation grids (height above DMR)
+    # 5. Separate Class 6 Buildings & Classes 3–5 Vegetation grids (height above interpolated DMR)
     is_bldg = (pcls_c == ASPRS_BUILDING) & is_valid_surf
     lidar_bldg_grid = np.zeros((ny, nx), dtype=np.float32)
     if np.any(is_bldg):
@@ -654,8 +699,6 @@ def process_lidar_pointcloud(
         lidar_veg_grid[v_ok] = np.clip(veg_z[v_ok] - dmr_grid[v_ok], 0.0, 60.0)
         lidar_veg_grid = np.where(lidar_veg_grid >= 1.5, lidar_veg_grid, 0.0).astype(np.float32)
 
-    # Coverage mask (cells that actually had at least 1 valid LiDAR point)
-    valid_cells_mask = np.isfinite(dmp_raw)
     coverage_pct = round(100.0 * float(np.mean(valid_cells_mask)), 1)
 
     ix0 = int(np.argmin(np.abs(x_2m - sta_e_f)))

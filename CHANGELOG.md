@@ -26,6 +26,24 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-10] — Popravek GURS/ARSO LiDAR: interpolacija DMR pod strehami, spajanje vseh 1×1 km listov in poligonska detekcija novogradenj
+
+### Dodano (`Added`)
+- **Poligonska detekcija novogradenj (`compute_lidar_dynamic_fusion`):** vsak tloris stavbe OSM se ocenjuje kot celoten poligon (1-piksel erodirana notranjost pri `≥ 9 px`, pogoj `≥ 50 %` prekrivanja z veljavno masko LiDAR `lidar_valid_mask`) z izračunom 85. percentila `lidar_nDSM`; stavba se označi kot oranžna `novogradnja` le, če je `p85 < 2.2 m`, kar odpravlja lažne alarme zaradi 1–2 m robnega zamika OSM ali območij brez podatkov.
+- **Zaznava nevrisanih stavb v LiDAR-ju:** celice z `nDSM ≥ 3.0 m` in nizkim `NDVI < 0.25` se dodatno uvrstijo med trdne stavbne ovire (`obs_cls = 2`), tudi če stavba še ni vrisana v OSM.
+
+### Izboljšano (`Changed / Improved`)
+- **Vzporedni prenos in spajanje vseh presečnih 1×1 km listov ARSO LiDAR (`_fetch_arso_lidar_tiles_uncached`):** za celotno območje `±350 m` se samodejno razreši blok `b_XX` za vsak presečni list (`1`, `2` ali `4` listi, npr. `TM_503_112, TM_504_112, TM_503_111, TM_504_111`), prenese vzporedno prek `ThreadPoolExecutor(max_workers=4)` v začasno mapo in združi v eno brezšivno `2 m` mrežo brez navpičnih/vodoravnih odrezov na 1 km mejah `D96/TM`.
+- **Prikaz vseh naloženih listov:** opis vira ovir v okolju 4 dinamično navaja vse spojene liste (`listi TM_...`).
+
+### Popravljeno (`Fixed`)
+- **Manjkajoče strehe stavb v `nDSM` (`process_lidar_pointcloud`):** uvedeno je maskiranje bitov klasifikacije LAS 1.2 (`cls & 0x1F`, da zastavice *Key-point / Synthetic / Overlap* ne izpustijo razredov 2 ali 6), vključitev vseh nešumnih površinskih razredov v `DMP` (`~isin(cls, [7, 18])`, vključno z razredom 1 in 6) z zapolnitvijo izoliranih 1-celičnih mikro-vrzeli znotraj `valid_cells_mask`, ter obvezna linearna interpolacija `DMR` pod tlorisi streh (`scipy.interpolate.griddata(..., method='linear')` + najbližji sosed za robove) **pred** odštevanjem `nDSM = DMP − DMR`.
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `gnss_plan.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-10] — Samodejni prenos GURS/ARSO LiDAR (`.laz`, D96/TM) na zahtevo za celotno Slovenijo
 
 ### Dodano (`Added`)

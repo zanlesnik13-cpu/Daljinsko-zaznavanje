@@ -1554,6 +1554,7 @@ def compute_lidar_dynamic_fusion(
     *,
     osm_bldg_h_2m: np.ndarray | None = None,
     osm_tree_h_2m: np.ndarray | None = None,
+    osm_polys_metric: list[tuple[Any, float]] | None = None,
     ndvi_2m: np.ndarray | None = None,
     ndbi_2m: np.ndarray | None = None,
     station_e: float = 0.0,
@@ -1564,7 +1565,8 @@ def compute_lidar_dynamic_fusion(
     """Fuse GURS 2 m LiDAR (nDSM, Class 6 buildings, Class 3–5 veg) with live OSM + Sentinel-2 change detection.
 
     Detects:
-    - ``new_building_mask``: live OSM building footprints where ``lidar_nDSM < 2.2 m`` (injects live OSM height).
+    - ``new_building_mask``: live OSM building polygons inside ``valid_mask`` whose interior 85th-percentile
+      ``lidar_nDSM < 2.2 m`` (eliminates 1–2 m edge misalignment & out-of-tile false positives; injects live OSM height).
     - ``cleared_canopy_mask``: LiDAR vegetation ``>= 3.0 m`` (not OSM building) where latest Sentinel-2
       shows bare ground (``NDVI < 0.22`` in Apr–Oct or ``< 0.12`` year-round) -> discounted to ``0.0 m``.
     - ``demolished_building_mask``: LiDAR Class 6 building ``>= 3.0 m`` with no OSM building and
@@ -1578,6 +1580,13 @@ def compute_lidar_dynamic_fusion(
     xv = np.asarray(lidar_data["x_coords"], dtype=np.float64)
     yv = np.asarray(lidar_data["y_coords"], dtype=np.float64)
     shape = ndsm.shape
+
+    raw_valid = lidar_data.get("valid_mask")
+    lidar_valid = (
+        np.asarray(raw_valid, dtype=bool)
+        if (raw_valid is not None and np.asarray(raw_valid).shape == shape)
+        else np.ones(shape, dtype=bool)
+    )
 
     osm_bldg = (
         np.asarray(osm_bldg_h_2m, dtype=np.float32)
@@ -1595,10 +1604,17 @@ def compute_lidar_dynamic_fusion(
         else None
     )
 
-    fused_h = np.where(np.isfinite(ndsm), np.clip(ndsm, 0.0, 80.0), 0.0).astype(np.float32)
+    dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 2.0
+    dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 2.0
+
+    fused_h = np.where(lidar_valid & np.isfinite(ndsm), np.clip(ndsm, 0.0, 80.0), 0.0).astype(np.float32)
     obs_cls = np.zeros(shape, dtype=np.uint8)
     obs_cls[fused_h >= 1.5] = 1
     obs_cls[bldg_l >= 1.8] = 2
+    # Also mark high-nDSM non-vegetated structures (e.g. Class 1 buildings not in OSM) as solid buildings
+    if ndvi is not None:
+        unmapped_struct = lidar_valid & (fused_h >= np.float32(3.0)) & np.isfinite(ndvi) & (ndvi < np.float32(0.25))
+        obs_cls[unmapped_struct] = 2
 
     is_osm_bldg = np.isfinite(osm_bldg) & (osm_bldg > 0.0)
     new_building_mask = np.zeros(shape, dtype=bool)
@@ -1615,17 +1631,95 @@ def compute_lidar_dynamic_fusion(
     ndvi_thresh = 0.22 if is_growing_season else 0.12
 
     if dynamic_update:
-        # 1. New OSM buildings over older empty LiDAR ground (lidar_nDSM < 2.2 m)
-        new_building_mask = is_osm_bldg & (fused_h < np.float32(2.2))
-        if np.any(new_building_mask):
-            inj_h = np.where(osm_bldg[new_building_mask] >= 2.5, osm_bldg[new_building_mask], np.float32(9.0))
-            fused_h[new_building_mask] = np.maximum(fused_h[new_building_mask], inj_h)
-            obs_cls[new_building_mask] = 2
+        # 1. Polygon-level New OSM Building detection strictly inside lidar_valid (eliminates 1-2 m edge misalignment!)
+        try:
+            from scipy.ndimage import binary_erosion
+        except Exception:
+            binary_erosion = None  # type: ignore
 
-        # 2. Freshly cleared trees (LiDAR veg >= 3 m + latest S2 bare ground NDVI)
+        evaluated_via_polys = False
+        if osm_polys_metric:
+            try:
+                from rasterio.features import rasterize
+                from rasterio.transform import from_origin
+
+                tr_2m = from_origin(float(xv[0]) - 0.5 * dx_m, float(yv[0]) + 0.5 * dy_m, dx_m, dy_m)
+                poly_shapes = [(poly, idx + 1) for idx, (poly, _hv) in enumerate(osm_polys_metric)]
+                poly_id_grid = rasterize(
+                    poly_shapes,
+                    out_shape=shape,
+                    transform=tr_2m,
+                    fill=0,
+                    all_touched=False,
+                    dtype=np.int32,
+                )
+                evaluated_via_polys = True
+                for pid in np.unique(poly_id_grid):
+                    if pid <= 0:
+                        continue
+                    p_mask = poly_id_grid == pid
+                    p_total = int(np.sum(p_mask))
+                    if p_total == 0:
+                        continue
+                    p_valid = p_mask & lidar_valid
+                    # Never flag buildings outside LiDAR tile coverage
+                    if int(np.sum(p_valid)) < max(1, int(math.ceil(0.5 * p_total))):
+                        continue
+                    eval_m = p_valid
+                    if binary_erosion is not None and p_total >= 9:
+                        eroded = binary_erosion(p_mask) & lidar_valid
+                        if np.any(eroded):
+                            eval_m = eroded
+                    p85_ndsm = float(np.percentile(fused_h[eval_m], 85.0))
+                    if p85_ndsm < 2.2:
+                        h_val = float(osm_polys_metric[int(pid) - 1][1] or 9.0)
+                        inj_h = np.float32(h_val if h_val >= 2.5 else 9.0)
+                        new_building_mask[p_valid] = True
+                        fused_h[p_valid] = np.maximum(fused_h[p_valid], inj_h)
+                        obs_cls[p_valid] = 2
+            except Exception:
+                evaluated_via_polys = False
+
+        if not evaluated_via_polys and np.any(is_osm_bldg & lidar_valid):
+            # Fallback object-level connected-component evaluation on osm_bldg array
+            try:
+                from scipy.ndimage import label as nd_label
+
+                lbl_grid, n_comp = nd_label(is_osm_bldg)
+            except Exception:
+                lbl_grid = is_osm_bldg.astype(np.int32)
+                n_comp = 1
+            for cid in range(1, int(n_comp) + 1):
+                c_mask = lbl_grid == cid
+                c_total = int(np.sum(c_mask))
+                if c_total == 0:
+                    continue
+                c_valid = c_mask & lidar_valid
+                if int(np.sum(c_valid)) < max(1, int(math.ceil(0.5 * c_total))):
+                    continue
+                eval_m = c_valid
+                if binary_erosion is not None and c_total >= 9:
+                    eroded = binary_erosion(c_mask) & lidar_valid
+                    if np.any(eroded):
+                        eval_m = eroded
+                p85_ndsm = float(np.percentile(fused_h[eval_m], 85.0))
+                if p85_ndsm < 2.2:
+                    inj_h = np.where(osm_bldg[c_valid] >= 2.5, osm_bldg[c_valid], np.float32(9.0))
+                    new_building_mask[c_valid] = True
+                    fused_h[c_valid] = np.maximum(fused_h[c_valid], inj_h)
+                    obs_cls[c_valid] = 2
+
+        # For out-of-tile areas (lidar_valid == False), gently fill OSM buildings as obstacle heights WITHOUT flagging orange!
+        out_of_tile_bldg = is_osm_bldg & (~lidar_valid)
+        if np.any(out_of_tile_bldg):
+            fused_h[out_of_tile_bldg] = np.maximum(fused_h[out_of_tile_bldg], osm_bldg[out_of_tile_bldg])
+            obs_cls[out_of_tile_bldg] = 2
+
+        # 2. Freshly cleared trees (LiDAR veg >= 3 m + latest S2 bare ground NDVI, strictly inside lidar_valid)
         if ndvi is not None:
             cleared_canopy_mask = (
-                (veg_l >= np.float32(3.0))
+                lidar_valid
+                & (veg_l >= np.float32(3.0))
                 & (~is_osm_bldg)
                 & np.isfinite(ndvi)
                 & (ndvi < np.float32(ndvi_thresh))
@@ -1636,7 +1730,8 @@ def compute_lidar_dynamic_fusion(
 
             # 3. Probable demolished buildings (LiDAR Class 6 >= 3 m + strong vegetation regrowth + no OSM building)
             demolished_building_mask = (
-                (bldg_l >= np.float32(3.0))
+                lidar_valid
+                & (bldg_l >= np.float32(3.0))
                 & (~is_osm_bldg)
                 & np.isfinite(ndvi)
                 & (ndvi > np.float32(0.45))
@@ -1654,8 +1749,6 @@ def compute_lidar_dynamic_fusion(
                 fused_h[new_osm_tree] = np.maximum(fused_h[new_osm_tree], osm_tree[new_osm_tree])
                 obs_cls[new_osm_tree] = 1
 
-    dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 2.0
-    dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 2.0
     cell_area_m2 = max(0.25, dx_m * dy_m)
 
     if xv.size == shape[1] and yv.size == shape[0]:
@@ -1690,9 +1783,21 @@ def compute_lidar_dynamic_fusion(
     warning_sl = f"LiDAR + dinamične spremembe{date_sfx}: " + "; ".join(warn_sl) + "." if warn_sl else ""
     warning_en = f"LiDAR + dynamic changes{date_sfx}: " + "; ".join(warn_en) + "." if warn_en else ""
 
+    tile_codes_list = [str(c).strip() for c in (lidar_data.get("tile_codes") or []) if str(c).strip()]
     tile_c = str(lidar_data.get("tile_code") or "").strip()
-    tile_sfx_sl = f", list {tile_c}" if tile_c else ""
-    tile_sfx_en = f", tile {tile_c}" if tile_c else ""
+    if len(tile_codes_list) > 1:
+        tile_sfx_sl = f", listi {', '.join(tile_codes_list)}"
+        tile_sfx_en = f", tiles {', '.join(tile_codes_list)}"
+    elif tile_codes_list:
+        tile_sfx_sl = f", list {tile_codes_list[0]}"
+        tile_sfx_en = f", tile {tile_codes_list[0]}"
+    elif tile_c:
+        tile_sfx_sl = f", list {tile_c}"
+        tile_sfx_en = f", tile {tile_c}"
+    else:
+        tile_sfx_sl = ""
+        tile_sfx_en = ""
+
     src_prefix = "GURS/ARSO LiDAR" if lidar_data.get("arso_auto") else "GURS LiDAR"
     cap_sl = (
         f"Model ovir: {src_prefix} (2 m nDSM{tile_sfx_sl}) + dinamične spremembe (OSM + Sentinel-2) + Copernicus DEM"
@@ -1714,7 +1819,8 @@ def compute_lidar_dynamic_fusion(
     summary = {
         "lidar_active": True,
         "lidar_arso_auto": bool(lidar_data.get("arso_auto", False)),
-        "lidar_tile_code": tile_c or None,
+        "lidar_tile_code": tile_c or (tile_codes_list[0] if tile_codes_list else None),
+        "lidar_tile_codes": tile_codes_list or ([tile_c] if tile_c else []),
         "lidar_blok": lidar_data.get("blok"),
         "lidar_res_m": float(lidar_data.get("res_m", 2.0)),
         "lidar_files": list(lidar_data.get("file_names") or []),
@@ -2909,6 +3015,7 @@ def fetch_sentinel2_obstacle_mask(
                         lidar_data,
                         osm_bldg_h_2m=osm_bldg_h_eff,
                         osm_tree_h_2m=osm_tree_h_eff,
+                        osm_polys_metric=osm_polys_metric,
                         ndvi_2m=ndvi_eff,
                         ndbi_2m=ndbi_eff,
                         station_e=sta_e,
@@ -3555,6 +3662,7 @@ def run_gnss_mission_plan(
                 lidar_data,
                 osm_bldg_h_2m=osm_b_fb,
                 osm_tree_h_2m=osm_t_fb,
+                osm_polys_metric=osm_p_fb,
                 station_e=sta_e,
                 station_n=sta_n,
                 dynamic_update=bool(lidar_dynamic_update),
