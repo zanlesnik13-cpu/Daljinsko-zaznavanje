@@ -1,0 +1,305 @@
+<!--
+=============================================================================
+NAVODILO ZA PRIHODNJE POSODOBITVE / FORMAT VNOSOV V CHANGELOG.md
+Ob vsakem večjem razvojnem koraku ali commitu dodajte nov datiran razdelek
+NA VRH te datoteke (takoj pod črto `---`) v naslednji predlogi:
+
+## [YYYY-MM-DD] — Kratek opis mejnika
+
+### Dodano (`Added`)
+- ...
+
+### Izboljšano (`Changed / Improved`)
+- ...
+
+### Popravljeno (`Fixed`)
+- ...
+
+### Prizadeti moduli (`Modules`)
+- `modul1.py`, `modul2.py`
+=============================================================================
+-->
+
+# Dnevnik sprememb (`CHANGELOG.md`)
+
+Kronološki pregled razvoja geodetske spletne platforme **Daljinsko zaznavanje in GNSS planiranje**, urejen po datumih (najnovejše spremembe na vrhu) po zgledu standarda *Keep a Changelog*.
+
+---
+
+## [2026-12-10] — Dokumentacija za akademski pregled, stabilnost AI odgovorov in terenska validacija
+
+### Dodano (`Added`)
+- Celovita akademska dokumentacija v `README.md` s pregledno tabelo vseh virov podatkov in API-jev, metodologijo 5 delovnih okolij ter strukturiran kronološki `CHANGELOG.md`.
+- Neposreden 1-klik prehod iz kartice terenske validacije (*Ground-Truthing*) v delovno okolje **GNSS planiranje** s samodejnim prenosom koordinat.
+- Legenda razredov **ESA WorldCover 10 m** v kartici terenske validacije.
+
+### Izboljšano (`Changed / Improved`)
+- Povečana omejitev izhodnih žetonov (`maxOutputTokens = 8192`) in omejen `thinking_budget` za model `gemini-4-hydrogen` s samodejnim zaznavanjem predčasnega odreza (`MAX_TOKENS`) in dopolnitvenim preklopom na `gemini-3.8-flash`.
+- Prioritizacija `gemini-4-hydrogen` pri preklopu na plačljivi ključ API, sinhronizirana oznaka aktivnega modela ter ohranitev naložene fotografije ob ponovnem poskusu (*Ponovi*).
+- Postavitev zemljevida in gumba za skok v GNSS na vrh kartice terenske validacije ter izostritev prekrivala Sentinel-2 RGB.
+
+### Popravljeno (`Fixed`)
+- Prijava uporabnikov: preprečeno zaklepanje zaradi samodejne velike začetnice gesla na mobilnih napravah in dodana 30-dnevna obstojnost seje ob osvežitvi strani.
+- Nalaganje fotografij na tablicah (Samsung Gallery / My Files): prilagojen `accept=*/*` za ohranitev metapodatkov EXIF GPS.
+- Odstranjene surove oznake `<br>` in `None` v tabeli terenske validacije ter dodan samodejni ponovni poskus ob napaki GitHub HTTP 500 pri sinhronizaciji.
+
+### Prizadeti moduli (`Modules`)
+- `README.md`, `CHANGELOG.md`, `ai_pomocnik.py`, `app.py`, `auth.py`, `github_sync.py`
+
+---
+
+## [2026-12-09] — Polna podpora HEIC/HEIF in natančno luščenje EXIF GPS/kompasa
+
+### Dodano (`Added`)
+- Polna podpora za fotografije v formatu **HEIC/HEIF** preko knjižnice `pillow-heif` s samodejno pretvorbo v orientiran JPEG za predogled in analizo v modelu Gemini.
+
+### Popravljeno (`Fixed`)
+- Natančno branje pod-IFD za GPS (`0x8825`) in azimuta kompasa iz metapodatkov **EXIF/XMP** v fotografijah HEIF/JPEG s samodejno sinhronizacijo smeri kamere v AI pomočniku.
+- Prilagojen atribut nalaganja slik (`image/*`) za neposredno odpiranje galerije na Android/iOS napravah.
+
+### Prizadeti moduli (`Modules`)
+- `ai_pomocnik.py`, `app.py`, `requirements.txt`
+
+---
+
+## [2026-12-08] — Avtomatska terenska validacija (EXIF Ground-Truthing) v AI pomočniku
+
+### Dodano (`Added`)
+- Samodejno luščenje koordinat GPS, azimuta kompasa, nadmorske višine in časa iz terenskih fotografij v AI pomočniku s samodejno satelitsko terensko validacijo (*in-situ Ground-Truthing*: Sentinel-2, ESA WorldCover, Copernicus DEM).
+
+### Prizadeti moduli (`Modules`)
+- `ai_pomocnik.py`, `app.py`, `geodezija_crs.py`
+
+---
+
+## [2026-12-07] — 3D stavbe iz OSM za GNSS, MODIS 11A2 LST, globalno iskanje krajev in skupni RGB razteg
+
+### Dodano (`Added`)
+- Globalno iskanje krajev s sprotno dopolnitvijo (*type-ahead autocomplete*) preko `streamlit-searchbox` in **Photon API** (s prednostjo za večja mesta in Slovenijo).
+- Razširitev logaritemskega drsnika radija AOI do **500 km** in **1000 km** za velika regionalna območja.
+
+### Izboljšano (`Changed / Improved`)
+- Zamenjava vrstic gumbov z čistimi spustnimi seznami pri spektralnih indeksih in brezoblačnem mozaiku ter preureditev kontrol v **Kartografiji** v 4 kompaktne zavihke s fiksnim živim predogledom.
+- Privzeto skrčenje nadzorne plošče slojev (`LayerControl`) na vseh Leaflet zemljevidih.
+
+### Popravljeno (`Fixed`)
+- **GNSS 3D model ovir:** zamenjava razreda 50 (WorldCover) z dejanskimi tlorisi in višinami stavb iz **OpenStreetMap Overpass API** na **5 m** mreži (z 10 m vplivnim pasom), zato stadioni, ceste in trgi pravilno izkazujejo odprto nebo.
+- **MODIS 11A2 LST:** popravljeno nalaganje in skaliranje termalnega kanala (`DN × 0.02 − 273.15 [°C]`).
+- **Zimski Sentinel-2 RGB:** odpravljen barvni odtenek s skupnim oblačno robustnim raztegom odbojnosti (*joint reflectance stretch*).
+- **Interaktivni zemljevidi:** odstranjeno utripanje in vračanje povečave (`zoom snap-back`) z uporabo posodobitev `feature_group_to_add`.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `stac_loader.py`, `analize.py`, `map_overlay.py`, `kartografija.py`, `app.py`, `requirements.txt`
+
+---
+
+## [2026-12-06] — Nadgradnja tiskalne kartografije in ergonomija izbire AOI
+
+### Dodano (`Added`)
+- Stopničasti logaritemski drsnik radija AOI, prehodni (*click-through*) sloji na zemljevidih AOI/GNSS ter poudarjene aktivne časovne prednastavitve.
+
+### Popravljeno (`Fixed`)
+- Samodejni izris živega predogleda tiskalne karte ob odprtju okolja **Kartografija** in zanesljivo ročno X/Y pozicioniranje elementov na tablicah.
+
+### Prizadeti moduli (`Modules`)
+- `kartografija.py`, `app.py`, `map_overlay.py`
+
+---
+
+## [2026-12-05] — Poenotenje AI pomočnika z delovnimi okolji 1–4, 4–5× pohitritev AI in QGIS-stil Kartografije
+
+### Dodano (`Added`)
+- **Kartografija:** prosti X/Y urejevalnik postavitve po zgledu QGIS, 6 oznak severa, nalaganje lastnih simbolov z odstranitvijo ozadja, podpora za sloje GEE in AI pomoč pri oblikovanju karte.
+- **Časovne vrste:** nadgradnja primerjave datumov $t_1 / t_2$ s takojšnjim predpomnjenim preklopom med RGB in indeksi ter neposrednim prenosom točnega aktivnega sloja v Kartografijo.
+- **GNSS Open-Sky zemljevid:** tekoča animacija gibanja satelitov (*Play/Pause*) na odjemalski strani.
+- Poenotenje vseh kart, GEE mozaikov, animiranih GNSS Open-Sky slojev ($\pm 1.4\text{ km}$), IERS EOM 150 s in 300 DPI predogledov med AI pomočnikom in delovnimi okolji 1–4.
+
+### Izboljšano (`Changed / Improved`)
+- **4–5× hitrejši AI pomočnik:** vzporedno nalaganje epoh, omejitev na 8–10 epoh, dinamično skaliranje ločljivosti, hiter preklop ob napaki 429 in leno ustvarjanje GIF.
+- Dodan povzetek *TL;DR* in zavijanje zavihkov AI kart v `@st.fragment` za odpravo skakanja strani.
+
+### Popravljeno (`Fixed`)
+- Odpravljena neskončna zanka ponovnega zagona pri stikalu GEE v okolju 2, napaka `StreamlitWidgetAlreadyInstantiatedError` pri drsniku AOI, zamujeni prvi klik gumba za izračun GNSS ter pretemen razteg Landsat RGB.
+- Prednostna raba latiničnih imen krajev za preprečevanje manjkajočih znakov (*tofu*) v tiskalni kartografiji.
+
+### Prizadeti moduli (`Modules`)
+- `ai_pomocnik.py`, `kartografija.py`, `gnss_plan.py`, `gee_engine.py`, `casovne_vrste.py`, `map_overlay.py`, `app.py`
+
+---
+
+## [2026-12-04] — Razširjeni kontekstni sloji za GNSS (±1.4 km) in IERS EOM 150 s
+
+### Dodano (`Added`)
+- Podpora za časovni korak **150 s** pri prenosu matrike orientacije Zemlje **IERS EOM (`ITRF → ICRF`)**.
+- Sloji **Copernicus DEM**, **ESA WorldCover 10 m** in **Sentinel-2 NDVI** na GNSS zemljevidu, razširjeni na enotno območje **$\pm 1.4\text{ km}$**.
+
+### Popravljeno (`Fixed`)
+- Ohranitev točnih koordinat GNSS stojišča v AI pomočniku brez odmika zaradi geokodiranja, prilagojena predloga terenskih ukrepov ter poravnava 5-kartične vrstice KPI.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_ephemerides.py`, `gnss_plan.py`, `ai_pomocnik.py`, `app.py`
+
+---
+
+## [2026-12-03] — Združitev v 5 delovnih okolij, prenova vmesnika in GEE za velika območja
+
+### Dodano (`Added`)
+- Brezšivna vizualizacija velikih območij (> 250 km²) za **Sentinel-2**, **Landsat** in **Sentinel-1** ter spektralne indekse in brezoblačne mozaike preko strežniških ploščic **Google Earth Engine**.
+- Zložljiv sinhroniziran izbirnik AOI v delovnem okolju **2. Časovne vrste in nesreče**.
+
+### Izboljšano (`Changed / Improved`)
+- **Preoblikovanje arhitekture v 5 logičnih delovnih okolij** (združitev prvotnih okolij 1 in 2 v enotno okolje **1. Posnetki, analize in relief**).
+- Celostna grafična prenova uporabniškega vmesnika (svetla kartografska barvna shema, tipografija *IBM Plex Sans* s `tabular-nums`, odprava nepotrebnega gnezdenja kartic in uporaba `@st.fragment` proti skakanju strani).
+- Takojšnje odpiranje okolja **GNSS planiranje** brez blokirajočih omrežnih klicev in sproten prikaz korakov izračuna.
+
+### Popravljeno (`Fixed`)
+- Popravljeni podpisi funkcij `progress_cb` v `gee_engine.py`, `NameError` v GEE mozaiku, varna rezerva histograma indeksov, ponovno centriranje ob iskanju kraja ter osvežitev tedna GPS / DOY.
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `gee_engine.py`, `gnss_plan.py`, `kartografija.py`, `analize.py`, `i18n.py`
+
+---
+
+## [2026-12-02] — IERS EOM (ITRF → ICRF), kalibracija GNSS ovir in revizija celotne kode
+
+### Dodano (`Added`)
+- Prenosnik matrik in kvaternionov orientacije Zemlje **IERS Earth Orientation Matrix (`ITRF → ICRF`)** iz pariškega observatorija (`hpiers.obspm.fr`) ter izbira enodnevnega ali večdnevnega načina prenosa efemerid.
+
+### Izboljšano (`Changed / Improved`)
+- **GNSS 24-urni graf DOP:** samodejna logaritemska skala z dinamičnim razponom do `1000` (brez odreza pri `y = 100`) in senčenjem intervalov z manj kot 4 sateliti.
+- **GNSS analiza ovir:** vektorsko senčenje horizonta za karto odprtega neba, začetek bližnjega žarkovnega sledenja pri `10 m`, umerjanje ocene večpotja (*multipath*) in kakovosti točke.
+- Onemogočeno nenamerno povečevanje grafov Plotly na dotik po celotni aplikaciji.
+
+### Popravljeno (`Fixed`)
+- Obsežna revizija kode po vseh modulih (podpisi funkcij, i18n ključi, omejitve datumov, JSON serializacija, robni numerični primeri).
+- Prednostna razrešitev `GFZ0OPSFIN` na zrcalih pred rezervno `MGEX RAP`, posodobljen razčlenjevalnik **NOAA Kp JSON** in popravljeno nalaganje **ESA WorldCover 10 m** iz STAC.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_ephemerides.py`, `gnss_plan.py`, `ai_pomocnik.py`, `app.py`, `i18n.py`
+
+---
+
+## [2026-12-01] — Prenos uradnih GNSS produktov, SLO_VRP2016/Koper, GPT3 in dvojni ključ Gemini
+
+### Dodano (`Added`)
+- Nov modul **`gnss_ephemerides.py`** za večdnevni prenos uradnih GNSS produktov (**CODE**, **ESOC**, **IGS**, **GFZ**, **BKG/CDDIS/SOPAC/WHU**): `BRDC` (RINEX v2/v3), `SP3` (`ULT`/`RAP`/`FIN`), `CLK`, `ERP`, `DCB/OSB` (`BIA`), `IONEX`, `ANTEX` (`igs20.atx`, `NGS ANTCAL`).
+- Neposreden prenos slovenskega državnega kvazigeoida **`SLO_VRP2016/Koper`** (`GEM`, `GRD/GRI`, `XYZ`), troposferskega modela **`GPT3`** in 1-klik geodetske predloge z izvozom v ZIP.
+- Integracija prenosa GNSS efemerid in *zero-LLM* ponovnega prikaza v AI pomočnik.
+- Prednostna veriga modelov **Gemini 4 Hydrogen → 3.8 Flash → 3.6 Flash** s samodejnim preklopom med brezplačnim in plačljivim ključem API.
+
+### Izboljšano (`Changed / Improved`)
+- Integracija **ESA WorldCover 10 m** v GNSS planiranje (preprečitev zamenjave travnikov za gozd), visokokontrastna barvna shema za karto odprtega neba in razširitev konteksta Sentinel-2 RGB na `±1400 m`.
+
+### Popravljeno (`Fixed`)
+- Odstranjeno zrcalo `igs.ign.fr`, dodano predpomnjenje tedenskih seznamov na zrcalih BKG/IGS/WHU/SOPAC, pravilno ujemanje tedenskih nedeljskih datotek `ERP` (`07D`) ter poenotena matematika SVF/zakritja in oznaka NOAA Kp.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_ephemerides.py`, `gnss_plan.py`, `ai_pomocnik.py`, `app.py`
+
+---
+
+## [2026-11-30] — Namensko delovno okolje GNSS planiranje s pravimi tirnicami SGP4
+
+### Dodano (`Added`)
+- Samostojno delovno okolje **GNSS planiranje** z neposrednim izborom točke na zemljevidu, večsistemskim vnosom koordinat (**D96/TM**, **D48/GK**, **WGS84**, **UTM**) in pravimi 4-konstelacijskimi tirnicami **CelesTrak SGP4** (`GPS`, `GLONASS`, `Galileo`, `BeiDou`).
+- Karta odprtega neba na satelitski podlagi, združena maska ovir DEM + Sentinel-2, animiran 4-konstelacijski Skyplot s časovnim drsnikom, iskalnik optimalnega časovnega okna, indeks **NOAA Kp** in izvoz terenskega načrta.
+- Integracija 4-konstelacijskega GNSS planiranja in vizualne analize terenskih fotografij ovir v AI pomočnik.
+
+### Popravljeno (`Fixed`)
+- Poenotena matematika KPI/tabel sprememb $\Delta$ v AI pomočniku in odzivnost KPI kartic na tablicah.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `geodezija_crs.py`, `ai_pomocnik.py`, `app.py`
+
+---
+
+## [2026-11-26] — Google Earth Engine (GEE), MODIS, polarni CRS in Zero-LLM Replay
+
+### Dodano (`Added`)
+- Nov modul **`gee_engine.py`** za strežniško obdelavo celinskih in večdesetletnih analiz preko **Google Earth Engine** s samodejno inicializacijo iz `st.secrets`.
+- Celinski in polarni način s senzorjem **MODIS** (`modis-09A1-061` 500 m, `modis-11A2-061` 1 km) ter polarnima stereografskima projekcijama (**`EPSG:3413`** za Arktiko in **`EPSG:3031`** za Antarktiko).
+- 1-klik gumb ***Zero-LLM Visual Replay*** za takojšnjo ponovno vizualizacijo kart, $\Delta$ sprememb in Timelapse za shranjene AI pogovore brez ponovnega klica LLM.
+- Ročno izločanje posameznih sličic in filtriranje po senzorjih v vizualnem **Timelapse**.
+
+### Izboljšano (`Changed / Improved`)
+- Pohitritev analiz GEE z združenimi statističnimi klici, 4-nitnimi predogledi, dvostopenjskim brezvrzelim medianim mozaikom in samodejnim rezervnim preklopom na STAC.
+
+### Popravljeno (`Fixed`)
+- Reprojekcija prekrival Leaflet v `EPSG:3857` za natančno poravnavo na polarnih območjih, normalizacija `start_datetime` za 8-dnevne mozaike MODIS in varno čiščenje `GEE_PROJECT_ID`.
+
+### Prizadeti moduli (`Modules`)
+- `gee_engine.py`, `stac_loader.py`, `geodezija_crs.py`, `map_overlay.py`, `ai_pomocnik.py`, `casovne_vrste.py`, `app.py`
+
+---
+
+## [2026-11-25] — Večsenzorska fuzija, 6 novih indeksov, uporabniški računi in GitHub sinhronizacija
+
+### Dodano (`Added`)
+- Novi moduli **`auth.py`**, **`projekti.py`** in **`github_sync.py`** za uporabniško prijavo, shranjevanje projektov, kartografskih predlog, več pogovornih niti v AI pomočniku (preimenovanje, pripenjanje, brisanje, urejanje) ter samodejno oblačno sinhronizacijo na GitHub.
+- 6 dodatnih spektralnih indeksov z informativnimi karticami (**EVI**, **SAVI**, **NDMI**, **NDRE**, **BSI**, **BAI**) ter večsenzorska fuzija (**Landsat + Sentinel-2**, **SAR + Optika**, **Optika + Termalno**).
+- Zaznava novonastalih proglacialnih jezer preko $\Delta\text{NDWI}$ in vodno korigiranega $\Delta\text{NDSI}$ ter ločitev pred-1990 vizualnega arhiva od radiometrično zanesljive osnove ($\ge 1990$).
+- Interaktivni drsnik $t_1 / t_2$, karta sprememb $\Delta$ in vizualni Timelapse GIF neposredno v pogovoru AI pomočnika.
+
+### Popravljeno (`Fixed`)
+- Odpravljeni črni šivi med ploščicami Sentinel-2 z mozaikiranjem ob upoštevanju `nodata` in prosojnega kanala alfa, popravljena poravnava metričnih rastrov in delovanje kolesca miške na Leaflet zemljevidih.
+
+### Prizadeti moduli (`Modules`)
+- `auth.py`, `projekti.py`, `github_sync.py`, `analize.py`, `stac_loader.py`, `casovne_vrste.py`, `ai_pomocnik.py`, `map_overlay.py`, `app.py`
+
+---
+
+## [2026-11-24] — QGIS-stil kartografskega urejevalnika in pogovorni AI agent
+
+### Dodano (`Added`)
+- Nadgradnja **`kartografija.py`** v urejevalnik tiskalnih kart po zgledu QGIS (`MapLayoutConfig`, pozicioniranje elementov, vstavna pregledna karta, slogi koordinatne mreže, 300 DPI PDF/PNG) s povezavo iz AI pomočnika.
+- Nadgradnja **`ai_pomocnik.py`** v celovit pogovorni agent Gemini s podporo pojasnjevalnemu načinu in preklopnim satelitskim slojem.
+
+### Popravljeno (`Fixed`)
+- Preoblikovan drsnik **Prej / Potem** kot samostojna komponenta Leaflet 1.9.4 z zanesljivim obrezovanjem slojev in podporo za dotik.
+
+### Prizadeti moduli (`Modules`)
+- `kartografija.py`, `ai_pomocnik.py`, `map_overlay.py`, `app.py`
+
+---
+
+## [2026-11-22 – 2026-11-23] — Relief (Copernicus DEM 30 m), LST, NDSI in globalni auto-UTM
+
+### Dodano (`Added`)
+- Nov modul **`relief.py`**: analiza reliefa iz **Copernicus DEM GLO-30** (naklon, ekspozicija, senčeni relief, vzdolžni profil **A → B**) in merilno orodje na zemljevidu.
+- Temperatura površja **Landsat LST [°C]**, spremljanje snega in ledenikov (**NDSI** z določitvijo snežne meje iz DEM) ter samodejni globalni **WGS 84 / UTM** (`EPSG:326xx` / `327xx`).
+- Konfiguracija `.devcontainer/devcontainer.json` za GitHub Codespaces ter 4-nitno vzporedno nalaganje časovnih vrst.
+
+### Popravljeno (`Fixed`)
+- Izločanje pasov **Landsat 7 SLC-off**, čiščenje napak Landsat 5 in nadgradnja primerjalnika za 2–3 datume.
+
+### Prizadeti moduli (`Modules`)
+- `relief.py`, `geodezija_crs.py`, `stac_loader.py`, `analize.py`, `casovne_vrste.py`, `app.py`, `.devcontainer/devcontainer.json`
+
+---
+
+## [2026-11-21] — Faze 1–5: Slippy zemljevid, kartografija, nesreče, AI pomočnik in GNSS
+
+### Dodano (`Added`)
+- **Faza 1 (`map_overlay.py`):** interaktivni satelitski slippy-map prikazovalnik z nadzorom prosojnosti in preklapljanjem slojev.
+- **Faza 2 (`kartografija.py`):** geodetski kartografski izvoz z mrežo D96/TM, merilom, oznako severa in legendo (300 DPI PDF/PNG).
+- **Faza 3 (`nesrece.py`):** hitra ocena naravnih nesreč (poplave SAR, požari `dNBR`, vetrolom $\Delta\text{NDVI}$) s slovenskimi študijskimi primeri.
+- **Faza 4 (`ai_pomocnik.py`):** vgrajeni AI pomočnik (Gemini API + lokalni razčlenjevalnik) s prenosom v Kartografijo.
+- **Faza 5 (`gnss_plan.py`):** prva različica modula za GNSS načrtovanje (Skyplot, DOP, maska ovir DEM + Sentinel-2).
+
+### Popravljeno (`Fixed`)
+- Odklenjen zgodovinski izbirnik datumov od leta **1984** dalje, filtriranje 90 % pokritosti pasu AOI in časovno vzorčenje.
+
+### Prizadeti moduli (`Modules`)
+- `map_overlay.py`, `kartografija.py`, `nesrece.py`, `ai_pomocnik.py`, `gnss_plan.py`, `stac_loader.py`, `app.py`
+
+---
+
+## [2026-11-18 – 2026-11-20] — Začetek projekta in večsenzorsko jedro (Sentinel-2, Landsat, Sentinel-1)
+
+### Dodano (`Added`)
+- Začetna zasnova platforme (`app.py`, `geodezija_crs.py`, `stac_loader.py`, `analize.py`, `casovne_vrste.py`, `i18n.py`) z dvojezičnim vmesnikom (`SL`/`EN`) in sistemom **D96/TM (`EPSG:3794`)**.
+- Podpora za **Sentinel-2 L2A**, **Landsat C2 L2 (1984–danes)** in **Sentinel-1 SAR RTC** preko Microsoft Planetary Computer STAC API, interaktivno risanje poligonov (`rio.clip`) in izvoz GeoTIFF.
+- Vizualni **Timelapse GIF**, primerjava Prej/Potem, spektralni podpis točke, hitra 4-razredna raba tal, brezoblačni mediani mozaik ter geokodiranje krajev (**Photon** + **Nominatim**).
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `geodezija_crs.py`, `stac_loader.py`, `analize.py`, `casovne_vrste.py`, `i18n.py`, `test_step1.py`
