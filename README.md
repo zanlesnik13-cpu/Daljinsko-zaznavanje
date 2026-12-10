@@ -109,7 +109,8 @@ AI pomočnik deluje po **strogo ločenem 3-stopenjskem determinističnem postopk
 ├── map_overlay.py              # 1800 px RGBA prekrivala in interaktivni Leaflet/Folium zemljevidi (vključno s Prej/Potem)
 ├── gnss_plan.py                # GNSS planiranje: CelesTrak SGP4, DOP, 3D ovire (LiDAR + OSM + Meta + WorldCover + DEM), SVF, NOAA Kp
 ├── gnss_ephemerides.py         # Prenos uradnih GNSS produktov (SP3/CLK/ERP/IONEX/ANTEX), IERS EOM, SLO_VRP2016, GPT3
-├── lidar_gurs.py               # GURS/ARSO LiDAR (.las/.laz/GeoTIFF) 2 m DMR/DMP/nDSM, lokator listov D96/TM in sloj sprememb
+├── lidar_gurs.py               # Samodejni prenos ARSO/GURS LiDAR (.laz, D96/TM) + 2 m DMR/DMP/nDSM in sloj sprememb
+├── arso_lidar_blocks_d96.json.gz # Indeks vseh 21.268 slovenskih 1×1 km listov D96/TM -> blok b_XX (ARSO LiDAR)
 ├── ai_pomocnik.py              # 3-stopenjski AI pomočnik (Gemini API + lokalni parser), zero-LLM replay, EXIF Ground-Truthing
 ├── projekti.py                 # Shranjevanje uporabniških projektov, kartografskih predlog in AI pogovorov
 ├── auth.py                     # Uporabniška prijava, profili in podpisane 30-dnevne seje

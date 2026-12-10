@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-10] — Samodejni prenos GURS/ARSO LiDAR (`.laz`, D96/TM) na zahtevo za celotno Slovenijo
+
+### Dodano (`Added`)
+- **Samodejno odkrivanje blokov in prenos ARSO/GURS LiDAR (`fetch_arso_lidar_tiles`, `resolve_arso_lidar_tile_url`):** vključena je stisnjena referenčna tabela [`arso_lidar_blocks_d96.json.gz`](arso_lidar_blocks_d96.json.gz) za vseh **21.268 slovenskih 1×1 km listov D96/TM** (19 blokov `b_11–b_38`) s takojšnjo 0 ms razrešitvijo URL-ja `https://gis.arso.gov.si/lidar/gkot/laz/b_XX/D96TM/TM_{E}_{N}.laz` ter rezervnim vzporednim `HTTP HEAD` iskanjem.
+- **Pretočni prenos `.laz` s takojšnjim čiščenjem `/tmp`:** pretočni prenos (`requests.get(..., stream=True)`) v `tempfile.TemporaryDirectory()`, eksplicitna dodelitev `EPSG:3794` (`D96/TM`, višine `SVS2000`), takojšen izrez na `±350 m` in `2 m` rasterizacija `DMR`/`DMP`/`nDSM`, pri čemer se v `@st.cache_data(ttl=86400, max_entries=12)` predpomnijo samo drobne `2 m` mreže, začasne `.laz` datoteke pa se takoj izbrišejo.
+- **Stikalo v okolju 4 (`GNSS planiranje`):** **`🏔️ Samodejno naloži GURS/ARSO LiDAR (2 m nDSM) za Slovenijo`** (privzeto vklopljeno za točke v Sloveniji), prikaz oznake bloka `b_XX` in dinamična navedba lista `TM_...` v opisu vira ovir, z nemotenim preklopom na globalni model izven Slovenije ali ob začasni nedosegljivosti strežnika ARSO.
+
+### Izboljšano (`Changed / Improved`)
+- Ročni nalagalnik `.las`/`.laz`/`.tif` ostaja v zložljivi sekciji kot izbirni preglasitveni vir (npr. za lastne posnetke z dronom).
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `arso_lidar_blocks_d96.json.gz`, `gnss_plan.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-10] — GURS LiDAR (.las/.laz/GeoTIFF) 2 m DMR/DMP/nDSM in dinamična detekcija novogradenj ter posekov
 
 ### Dodano (`Added`)

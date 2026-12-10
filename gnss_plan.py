@@ -1690,15 +1690,19 @@ def compute_lidar_dynamic_fusion(
     warning_sl = f"LiDAR + dinamične spremembe{date_sfx}: " + "; ".join(warn_sl) + "." if warn_sl else ""
     warning_en = f"LiDAR + dynamic changes{date_sfx}: " + "; ".join(warn_en) + "." if warn_en else ""
 
+    tile_c = str(lidar_data.get("tile_code") or "").strip()
+    tile_sfx_sl = f", list {tile_c}" if tile_c else ""
+    tile_sfx_en = f", tile {tile_c}" if tile_c else ""
+    src_prefix = "GURS/ARSO LiDAR" if lidar_data.get("arso_auto") else "GURS LiDAR"
     cap_sl = (
-        "Model ovir: GURS LiDAR (2 m nDSM) + OSM/S2 spremembe + Copernicus DEM"
+        f"Model ovir: {src_prefix} (2 m nDSM{tile_sfx_sl}) + dinamične spremembe (OSM + Sentinel-2) + Copernicus DEM"
         if dynamic_update
-        else "Model ovir: GURS LiDAR (2 m nDSM) + Copernicus DEM"
+        else f"Model ovir: {src_prefix} (2 m nDSM{tile_sfx_sl}) + Copernicus DEM"
     )
     cap_en = (
-        "Obstacle model: GURS LiDAR (2 m nDSM) + OSM/S2 dynamic changes + Copernicus DEM"
+        f"Obstacle model: {src_prefix} (2 m nDSM{tile_sfx_en}) + dynamic changes (OSM + Sentinel-2) + Copernicus DEM"
         if dynamic_update
-        else "Obstacle model: GURS LiDAR (2 m nDSM) + Copernicus DEM"
+        else f"Obstacle model: {src_prefix} (2 m nDSM{tile_sfx_en}) + Copernicus DEM"
     )
 
     overlay_uri = (
@@ -1709,11 +1713,14 @@ def compute_lidar_dynamic_fusion(
 
     summary = {
         "lidar_active": True,
+        "lidar_arso_auto": bool(lidar_data.get("arso_auto", False)),
+        "lidar_tile_code": tile_c or None,
+        "lidar_blok": lidar_data.get("blok"),
         "lidar_res_m": float(lidar_data.get("res_m", 2.0)),
         "lidar_files": list(lidar_data.get("file_names") or []),
         "lidar_point_count": int(lidar_data.get("point_count", 0)),
         "lidar_coverage_pct": float(lidar_data.get("coverage_pct", 0.0)),
-        "canopy_source": "GURS LiDAR 2 m nDSM + OSM/S2" if dynamic_update else "GURS LiDAR 2 m nDSM",
+        "canopy_source": f"{src_prefix} (2 m nDSM{tile_sfx_sl}) + OSM/S2" if dynamic_update else f"{src_prefix} (2 m nDSM{tile_sfx_sl})",
         "cleared_canopy_m2": cleared_m2,
         "cleared_canopy_near_m2": cleared_near_m2,
         "new_builtup_candidate_m2": new_bldg_m2,
@@ -3412,6 +3419,7 @@ def run_gnss_mission_plan(
     photo_obstruction: dict[str, Any] | None = None,
     lidar_data: dict[str, Any] | None = None,
     lidar_dynamic_update: bool = True,
+    auto_fetch_lidar: bool = False,
     method_hint: str = "auto",
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -3426,6 +3434,29 @@ def run_gnss_mission_plan(
 
     sel_const = [c for c in constellations if c in CONSTELLATIONS] or list(CONSTELLATIONS)
     sta_e, sta_n = transform_coords(lon_deg, lat_deg, EPSG_WGS84, target_epsg)
+
+    # Optional automatic on-demand ARSO/GURS LiDAR fetch for Slovenia when no manual LiDAR was uploaded
+    lidar_fallback_note_sl: str | None = None
+    lidar_fallback_note_en: str | None = None
+    if lidar_data is None and auto_fetch_lidar:
+        try:
+            from lidar_gurs import fetch_arso_lidar_tiles
+
+            auto_res = fetch_arso_lidar_tiles(
+                lat_deg,
+                lon_deg,
+                radius_m=350.0,
+                res_m=2.0,
+                timeout_s=20.0,
+                progress_cb=lambda m: _prog(0.32, m),
+            )
+            if isinstance(auto_res, dict) and auto_res.get("ok"):
+                lidar_data = auto_res
+            elif isinstance(auto_res, dict) and auto_res.get("arso_unavailable"):
+                lidar_fallback_note_sl = str(auto_res.get("status_note_sl") or "")
+                lidar_fallback_note_en = str(auto_res.get("status_note_en") or "")
+        except Exception:
+            pass
 
     # 1. Horizon Obstruction Mask (Terrain DEM + Local Sentinel-2 / GURS LiDAR Obstacles)
     terrain_mask = np.zeros(N_AZ_SECTORS, dtype=np.float64)
@@ -3939,6 +3970,8 @@ def run_gnss_mission_plan(
         "open_sky_bounds_4326": open_sky_info.get("open_sky_bounds_4326") if isinstance(open_sky_info, dict) else s2_info.get("open_sky_bounds_4326"),
         "suggested_open_point": open_sky_info.get("nearest_open_point") if isinstance(open_sky_info, dict) else None,
         "lidar_active": bool(s2_info.get("lidar_active", False)),
+        "lidar_fallback_note_sl": lidar_fallback_note_sl,
+        "lidar_fallback_note_en": lidar_fallback_note_en,
         "change_overlay_uri": s2_info.get("change_overlay_uri"),
         "change_overlay_bounds_4326": s2_info.get("change_overlay_bounds_4326"),
         "change_detection": s2_info.get("change_detection"),

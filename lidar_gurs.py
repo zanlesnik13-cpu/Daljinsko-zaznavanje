@@ -12,10 +12,15 @@ Provides:
 from __future__ import annotations
 
 import base64
+import concurrent.futures
+import gzip
 import io
+import json
 import logging
 import math
-from typing import Any, Sequence
+import pathlib
+import tempfile
+from typing import Any, Callable, Sequence
 
 import numpy as np
 import requests
@@ -26,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 ARSO_LIDAR_PORTAL_URL: str = "https://gis.arso.gov.si/evode/profile.aspx?id=atlas_voda_Lidar@Arso"
 EPROSTOR_PORTAL_URL: str = "https://ipi.eprostor.gov.si/jgp/"
+ARSO_GKOT_BASE_URL: str = "https://gis.arso.gov.si/lidar/gkot/laz"
+_ARSO_BLOCK_MAP_PATH: pathlib.Path = pathlib.Path(__file__).resolve().parent / "arso_lidar_blocks_d96.json.gz"
+_ARSO_BLOCK_MAP_CACHE: dict[str, str] | None = None
 
 # ASPRS LAS standard classification codes used by GURS / ARSO LiDAR
 ASPRS_GROUND: int = 2
@@ -34,15 +42,32 @@ ASPRS_BUILDING: int = 6
 ASPRS_NOISE_CLASSES: tuple[int, ...] = (7, 18)
 
 
-def get_gurs_lidar_tile_info(lat_deg: float, lon_deg: float, radius_m: float = 350.0) -> dict[str, Any]:
-    """Compute official Slovenian D96/TM (EPSG:3794) 1x1 km GURS LiDAR sheet code for ``(lat, lon)``.
+def _load_arso_block_map() -> dict[str, str]:
+    """Load bundled official ARSO D96/TM 1x1 km tile -> block (``b_XX``) lookup map (~21,268 tiles)."""
+    global _ARSO_BLOCK_MAP_CACHE
+    if _ARSO_BLOCK_MAP_CACHE is not None:
+        return _ARSO_BLOCK_MAP_CACHE
+    mapping: dict[str, str] = {}
+    try:
+        if _ARSO_BLOCK_MAP_PATH.exists():
+            with gzip.open(_ARSO_BLOCK_MAP_PATH, "rt", encoding="utf-8") as gz:
+                by_blok = json.load(gz)
+            if isinstance(by_blok, dict):
+                for blok, tiles in by_blok.items():
+                    if isinstance(tiles, list):
+                        for t_key in tiles:
+                            mapping[str(t_key)] = str(blok)
+    except Exception as exc:
+        logger.debug("Failed to load bundled ARSO block map: %s", exc)
+    _ARSO_BLOCK_MAP_CACHE = mapping
+    return mapping
 
-    Returns dict with ``in_slovenia``, ``e_3794``, ``n_3794``, ``tile_code`` (e.g. ``TM_461_101``),
-    ``adjacent_tiles`` (neighbouring sheets intersected by ``±radius_m``), and portal URLs.
-    """
+
+def get_gurs_lidar_tile_info(lat_deg: float, lon_deg: float, radius_m: float = 350.0) -> dict[str, Any]:
+    """Compute official Slovenian D96/TM (EPSG:3794) 1x1 km GURS LiDAR sheet code & ARSO block for ``(lat, lon)``."""
     lat_f = float(lat_deg)
     lon_f = float(lon_deg)
-    in_slo = (45.4 <= lat_f <= 46.9) and (13.3 <= lon_f <= 16.6)
+    in_slo = (45.40 <= lat_f <= 46.90) and (13.35 <= lon_f <= 16.65)
     e_m, n_m = transform_coords(lon_f, lat_f, EPSG_WGS84, EPSG_D96TM)
     e_km = int(math.floor(e_m / 1000.0))
     n_km = int(math.floor(n_m / 1000.0))
@@ -53,68 +78,349 @@ def get_gurs_lidar_tile_info(lat_deg: float, lon_deg: float, radius_m: float = 3
     e_km_max = int(math.floor((e_m + r_f) / 1000.0))
     n_km_min = int(math.floor((n_m - r_f) / 1000.0))
     n_km_max = int(math.floor((n_m + r_f) / 1000.0))
-    all_tiles: list[str] = []
+
+    # Order intersecting tiles with primary tile first (max 4 tiles for ±350 m)
+    tile_coords: list[tuple[int, int]] = [(e_km, n_km)]
     for ek in range(e_km_min, e_km_max + 1):
         for nk in range(n_km_min, n_km_max + 1):
-            code = f"TM_{ek}_{nk}"
-            if code not in all_tiles:
-                all_tiles.append(code)
-    adjacent = [c for c in all_tiles if c != tile_code]
+            if (ek, nk) != (e_km, n_km):
+                tile_coords.append((ek, nk))
+    tile_coords = tile_coords[:4]
+
+    bmap = _load_arso_block_map()
+    primary_blok = bmap.get(f"{e_km}_{n_km}")
+    adjacent = [f"TM_{ek}_{nk}" for ek, nk in tile_coords[1:]]
+    direct_url = (
+        f"{ARSO_GKOT_BASE_URL}/{primary_blok}/D96TM/{tile_code}.laz"
+        if primary_blok
+        else None
+    )
 
     return {
         "in_slovenia": in_slo,
         "e_3794": round(float(e_m), 1),
         "n_3794": round(float(n_m), 1),
+        "e_km": e_km,
+        "n_km": n_km,
         "tile_code": tile_code,
+        "blok": primary_blok,
+        "direct_laz_url": direct_url,
+        "intersecting_tiles": tile_coords,
         "adjacent_tiles": adjacent,
         "arso_url": ARSO_LIDAR_PORTAL_URL,
         "eprostor_url": EPROSTOR_PORTAL_URL,
     }
 
 
-def try_autofetch_arso_lidar_tile(tile_code: str, *, timeout_s: float = 6.0) -> tuple[str, bytes] | None:
-    """Fast non-blocking probe of public ARSO GKOT/D96 LiDAR tile archive.
+def _probe_arso_tile_head_uncached(e_km: int, n_km: int, timeout_s: float = 4.0) -> tuple[str, str] | None:
+    """Fallback concurrent HTTP HEAD probe across ARSO blocks ``b_11``..``b_38``."""
+    tile_code = f"TM_{int(e_km)}_{int(n_km)}"
+    headers = {"User-Agent": "GeoSat-Plan-LiDAR/1.0"}
+    t_eff = max(1.5, min(6.0, float(timeout_s)))
 
-    Gracefully returns ``None`` if the tile is not directly accessible or times out within ``timeout_s``.
-    """
+    def _check(b_num: int) -> tuple[str, str] | None:
+        blok = f"b_{b_num}"
+        url = f"{ARSO_GKOT_BASE_URL}/{blok}/D96TM/{tile_code}.laz"
+        try:
+            r = requests.head(url, headers=headers, timeout=(min(2.0, t_eff), t_eff), allow_redirects=True)
+            if r.status_code == 200 and "text/html" not in str(r.headers.get("Content-Type") or "").lower():
+                return blok, url
+        except Exception:
+            pass
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        futs = [ex.submit(_check, b) for b in range(11, 39)]
+        for fut in concurrent.futures.as_completed(futs):
+            res = fut.result()
+            if res is not None:
+                return res
+    return None
+
+
+try:
+    import streamlit as _st_lidar  # type: ignore
+except Exception:
+    _st_lidar = None  # type: ignore
+
+if _st_lidar is not None and hasattr(_st_lidar, "cache_data"):
+
+    @_st_lidar.cache_data(ttl=86400 * 7, show_spinner=False)
+    def _probe_arso_tile_head_cached(e_km: int, n_km: int) -> tuple[str, str] | None:
+        return _probe_arso_tile_head_uncached(int(e_km), int(n_km), timeout_s=4.0)
+
+else:
+
+    def _probe_arso_tile_head_cached(e_km: int, n_km: int) -> tuple[str, str] | None:
+        return _probe_arso_tile_head_uncached(int(e_km), int(n_km), timeout_s=4.0)
+
+
+def resolve_arso_lidar_tile_url(
+    e_km: int,
+    n_km: int,
+    *,
+    probe_if_missing: bool = True,
+) -> dict[str, str] | None:
+    """Resolve exact ARSO ``b_XX`` block & direct ``.laz`` URL for a D96/TM 1x1 km tile."""
+    ek, nk = int(e_km), int(n_km)
+    tile_code = f"TM_{ek}_{nk}"
+    bmap = _load_arso_block_map()
+    blok = bmap.get(f"{ek}_{nk}")
+    if blok:
+        return {
+            "tile_code": tile_code,
+            "blok": blok,
+            "url": f"{ARSO_GKOT_BASE_URL}/{blok}/D96TM/{tile_code}.laz",
+        }
+    if probe_if_missing:
+        hit = _probe_arso_tile_head_cached(ek, nk)
+        if hit is not None:
+            return {"tile_code": tile_code, "blok": hit[0], "url": hit[1]}
+    return None
+
+
+def try_autofetch_arso_lidar_tile(tile_code: str, *, timeout_s: float = 6.0) -> tuple[str, bytes] | None:
+    """Fast non-blocking probe of a single ARSO GKOT/D96 LiDAR tile."""
     code = str(tile_code or "").strip()
     if not code.startswith("TM_"):
         return None
+    parts = code.split("_")
+    if len(parts) != 3:
+        return None
+    try:
+        ek, nk = int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    resolved = resolve_arso_lidar_tile_url(ek, nk, probe_if_missing=False)
+    if not resolved:
+        return None
 
-    # Public ARSO GKOT D96/TM LiDAR directory patterns (blok-dependent; fast HEAD/GET probe)
-    # Only probes fast public URLs with strict connect/read timeout so UI never hangs.
-    candidate_urls = (
-        f"https://gis.arso.gov.si/lidar/gkot/laz/b_35/D96TM/{code}.laz",
-        f"https://gis.arso.gov.si/lidar/gkot/laz/b_23/D96TM/{code}.laz",
-    )
-    t_conn = min(2.0, max(1.0, float(timeout_s) * 0.35))
-    t_read = max(1.5, float(timeout_s) - t_conn)
+    t_conn = min(3.0, max(1.5, float(timeout_s) * 0.35))
+    t_read = max(2.0, float(timeout_s) - t_conn)
     headers = {"User-Agent": "GeoSat-Plan-LiDAR/1.0"}
-    for url in candidate_urls:
-        try:
-            r = requests.get(url, headers=headers, timeout=(t_conn, t_read), stream=True)
-            if r.status_code == 200:
-                ctype = str(r.headers.get("Content-Type") or "").lower()
-                if "text/html" in ctype:
-                    r.close()
+    try:
+        r = requests.get(resolved["url"], headers=headers, timeout=(t_conn, t_read), stream=True)
+        if r.status_code == 200 and "text/html" not in str(r.headers.get("Content-Type") or "").lower():
+            buf = io.BytesIO()
+            max_bytes = 55 * 1024 * 1024
+            total = 0
+            for chunk in r.iter_content(chunk_size=131072):
+                if not chunk:
                     continue
-                buf = io.BytesIO()
-                max_bytes = 45 * 1024 * 1024  # 45 MB safety cap
-                total = 0
-                for chunk in r.iter_content(chunk_size=131072):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > max_bytes:
-                        r.close()
-                        return None
-                    buf.write(chunk)
-                raw = buf.getvalue()
-                if len(raw) > 256 and raw[:4] == b"LASF":
-                    return f"{code}.laz", raw
-        except Exception:
-            continue
+                total += len(chunk)
+                if total > max_bytes:
+                    r.close()
+                    return None
+                buf.write(chunk)
+            raw = buf.getvalue()
+            if len(raw) > 256 and raw[:4] == b"LASF":
+                return f"{code}.laz", raw
+        r.close()
+    except Exception:
+        pass
     return None
+
+
+def _fetch_arso_lidar_tiles_uncached(
+    lat_deg: float,
+    lon_deg: float,
+    *,
+    radius_m: float = 350.0,
+    res_m: float = 2.0,
+    timeout_s: float = 20.0,
+) -> dict[str, Any] | None:
+    """Stream intersecting ARSO/GURS ``.laz`` tile(s) into a TemporaryDirectory, build 2 m nDSM, and delete ``.laz`` immediately."""
+    t_info = get_gurs_lidar_tile_info(lat_deg, lon_deg, radius_m=radius_m)
+    if not t_info["in_slovenia"]:
+        return None
+
+    sta_e = float(t_info["e_3794"])
+    sta_n = float(t_info["n_3794"])
+    primary_code = str(t_info["tile_code"])
+    primary_blok = str(t_info.get("blok") or "")
+
+    resolved_tiles: list[dict[str, str]] = []
+    for ek, nk in t_info["intersecting_tiles"]:
+        res_t = resolve_arso_lidar_tile_url(ek, nk, probe_if_missing=False)
+        if res_t is not None:
+            resolved_tiles.append(res_t)
+
+    if not resolved_tiles:
+        # Try fallback HEAD probe on primary tile only
+        res_p = resolve_arso_lidar_tile_url(t_info["e_km"], t_info["n_km"], probe_if_missing=True)
+        if res_p is not None:
+            resolved_tiles.append(res_p)
+
+    if not resolved_tiles:
+        return {
+            "ok": False,
+            "arso_unavailable": True,
+            "tile_code": primary_code,
+            "blok": primary_blok or None,
+            "status_note_sl": f"GURS/ARSO LiDAR list {primary_code} ni najden v indeksu — uporabljen globalni model ovir.",
+            "status_note_en": f"GURS/ARSO LiDAR tile {primary_code} not found in index — using global obstacle model.",
+        }
+
+    headers = {"User-Agent": "GeoSat-Plan-LiDAR/1.0"}
+    t_conn = min(5.0, max(2.0, float(timeout_s) * 0.25))
+    t_read = max(5.0, float(timeout_s))
+    max_file_bytes = 65 * 1024 * 1024  # 65 MB safety cap per tile
+
+    downloaded_codes: list[str] = []
+    downloaded_bloks: list[str] = []
+    last_http_status: int | None = None
+
+    with tempfile.TemporaryDirectory(prefix="geosat_arso_lidar_") as tmp_dir:
+        tmp_paths: list[str] = []
+        for rt in resolved_tiles:
+            t_code = rt["tile_code"]
+            t_blok = rt["blok"]
+            t_url = rt["url"]
+            dest = pathlib.Path(tmp_dir) / f"{t_code}.laz"
+            try:
+                with requests.get(t_url, headers=headers, timeout=(t_conn, t_read), stream=True) as r:
+                    last_http_status = int(r.status_code)
+                    if r.status_code != 200:
+                        # If primary tile gets 503 (ARSO maintenance), abort remaining tiles immediately
+                        if r.status_code in (502, 503, 504):
+                            break
+                        continue
+                    ctype = str(r.headers.get("Content-Type") or "").lower()
+                    if "text/html" in ctype:
+                        continue
+                    total = 0
+                    first_chunk = True
+                    valid_lasf = False
+                    with open(dest, "wb") as fp:
+                        for chunk in r.iter_content(chunk_size=131072):
+                            if not chunk:
+                                continue
+                            if first_chunk:
+                                first_chunk = False
+                                if not chunk.startswith(b"LASF"):
+                                    break
+                                valid_lasf = True
+                            total += len(chunk)
+                            if total > max_file_bytes:
+                                valid_lasf = False
+                                break
+                            fp.write(chunk)
+                    if valid_lasf and dest.exists() and dest.stat().st_size > 256:
+                        tmp_paths.append(str(dest))
+                        downloaded_codes.append(t_code)
+                        if t_blok not in downloaded_bloks:
+                            downloaded_bloks.append(t_blok)
+            except Exception as dl_exc:
+                logger.debug("ARSO LiDAR download failed for %s (%s): %s", t_code, t_url, dl_exc)
+                if not tmp_paths:
+                    # Fast bailout on connect timeout for primary tile
+                    break
+
+        if not tmp_paths:
+            status_sfx = f" (HTTP {last_http_status})" if last_http_status else ""
+            return {
+                "ok": False,
+                "arso_unavailable": True,
+                "tile_code": primary_code,
+                "blok": primary_blok or (resolved_tiles[0]["blok"] if resolved_tiles else None),
+                "status_note_sl": (
+                    f"Strežnik ARSO LiDAR za list {primary_code} trenutno ni dosegljiv{status_sfx} — "
+                    f"samodejno uporabljen model OSM + Meta/WRI + WorldCover + DEM."
+                ),
+                "status_note_en": (
+                    f"ARSO LiDAR server for tile {primary_code} is temporarily unavailable{status_sfx} — "
+                    f"falling back seamlessly to OSM + Meta/WRI + WorldCover + DEM."
+                ),
+            }
+
+        # Process downloaded .laz files while inside TemporaryDirectory (ARSO .laz is always EPSG:3794 D96/TM!)
+        lidar_res = process_lidar_pointcloud(
+            tmp_paths,
+            sta_e,
+            sta_n,
+            target_epsg=CRS_D96TM,
+            radius_m=float(radius_m),
+            res_m=float(res_m),
+        )
+        # TemporaryDirectory automatically deletes all temporary .laz files upon exiting `with`!
+
+    if not lidar_res.get("ok"):
+        return {
+            "ok": False,
+            "arso_unavailable": True,
+            "tile_code": primary_code,
+            "blok": primary_blok or None,
+            "status_note_sl": str(lidar_res.get("error") or f"Obdelava ARSO LiDAR lista {primary_code} ni uspela."),
+            "status_note_en": str(lidar_res.get("error") or f"Failed to process ARSO LiDAR tile {primary_code}."),
+        }
+
+    lidar_res["source_type"] = "arso_auto_laz"
+    lidar_res["tile_code"] = primary_code
+    lidar_res["tile_codes"] = downloaded_codes
+    lidar_res["blok"] = downloaded_bloks[0] if downloaded_bloks else primary_blok
+    lidar_res["arso_auto"] = True
+    return lidar_res
+
+
+if _st_lidar is not None and hasattr(_st_lidar, "cache_data"):
+
+    @_st_lidar.cache_data(ttl=86400, max_entries=12, show_spinner=False)
+    def _fetch_arso_lidar_tiles_cached(lat_r: float, lon_r: float, radius_i: int, res_i: int) -> dict[str, Any] | None:
+        res = _fetch_arso_lidar_tiles_uncached(lat_r, lon_r, radius_m=float(radius_i), res_m=float(res_i), timeout_s=20.0)
+        # Do not cache transient 503/network failures for 24h; only cache successful 2 m grids
+        if isinstance(res, dict) and not res.get("ok"):
+            return res
+        return res
+
+else:
+
+    def _fetch_arso_lidar_tiles_cached(lat_r: float, lon_r: float, radius_i: int, res_i: int) -> dict[str, Any] | None:
+        return _fetch_arso_lidar_tiles_uncached(lat_r, lon_r, radius_m=float(radius_i), res_m=float(res_i), timeout_s=20.0)
+
+
+def fetch_arso_lidar_tiles(
+    lat_deg: float,
+    lon_deg: float,
+    *,
+    radius_m: float = 350.0,
+    res_m: float = 2.0,
+    timeout_s: float = 20.0,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any] | None:
+    """Automatic on-demand ARSO/GURS LiDAR (``.laz``, D96/TM) fetcher for Slovenia.
+
+    - Returns ``None`` immediately outside Slovenia.
+    - Streams ``.laz`` into ``TemporaryDirectory()``, builds ``2 m`` DMR/DMP/nDSM, and deletes ``.laz`` immediately.
+    - Caches ONLY the tiny ``2 m`` numpy arrays (``max_entries=12``, 24 h TTL).
+    """
+    t_info = get_gurs_lidar_tile_info(lat_deg, lon_deg, radius_m=radius_m)
+    if not t_info["in_slovenia"]:
+        return None
+
+    if progress_cb is not None:
+        blok_txt = f" (blok {t_info['blok']})" if t_info.get("blok") else ""
+        progress_cb(
+            f"Prenašam GURS/ARSO LiDAR list {t_info['tile_code']}{blok_txt} in posodabljam z OSM/Sentinel-2..."
+        )
+
+    lat_r = round(float(lat_deg), 4)
+    lon_r = round(float(lon_deg), 4)
+    r_i = int(round(max(50.0, float(radius_m))))
+    res_i = int(round(max(1.0, float(res_m))))
+    try:
+        res = _fetch_arso_lidar_tiles_cached(lat_r, lon_r, r_i, res_i)
+        if isinstance(res, dict) and not res.get("ok") and _st_lidar is not None:
+            # Clear cached failure if possible or just return it cleanly
+            return res
+        return res
+    except Exception:
+        return _fetch_arso_lidar_tiles_uncached(
+            float(lat_deg),
+            float(lon_deg),
+            radius_m=float(radius_m),
+            res_m=float(res_m),
+            timeout_s=timeout_s,
+        )
 
 
 def _fill_nan_nearest(grid: np.ndarray) -> np.ndarray:

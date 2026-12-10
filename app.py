@@ -10843,6 +10843,9 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             ch_msg = str(ch_det.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
             if ch_msg:
                 st.info(f"🔄 {ch_msg}")
+        _fb_lidar_note = str(gnss_res.get("lidar_fallback_note_sl" if lang == "sl" else "lidar_fallback_note_en") or "").strip()
+        if _fb_lidar_note and not gnss_res.get("lidar_active"):
+            st.caption(f"ℹ️ {_fb_lidar_note}")
         if isinstance(near_pt, dict):
             st.info(
                 f"🎯 **{'Predlagana najbližja odprta točka' if lang == 'sl' else 'Nearest Optimal Open-Sky Point'}:** "
@@ -20810,13 +20813,22 @@ def main() -> None:
                         key="tab7_bldg_h",
                     )
 
-            with st.expander(t("gnss_lidar_expander", lang=lang), expanded=False):
-                from lidar_gurs import get_gurs_lidar_tile_info, process_lidar_files
+            from lidar_gurs import get_gurs_lidar_tile_info
 
-                _g_lat_tile = float(st.session_state.get("gnss_sta_lat", 46.051))
-                _g_lon_tile = float(st.session_state.get("gnss_sta_lon", 14.506))
-                _tile_inf = get_gurs_lidar_tile_info(_g_lat_tile, _g_lon_tile, radius_m=350.0)
+            _g_lat_tile = float(st.session_state.get("gnss_sta_lat", 46.051))
+            _g_lon_tile = float(st.session_state.get("gnss_sta_lon", 14.506))
+            _tile_inf = get_gurs_lidar_tile_info(_g_lat_tile, _g_lon_tile, radius_m=350.0)
+
+            _lidar_auto_toggle = st.toggle(
+                t("gnss_lidar_auto_toggle", lang=lang),
+                value=bool(_tile_inf["in_slovenia"]),
+                disabled=not bool(_tile_inf["in_slovenia"]),
+                key="ws5_gurs_lidar_auto_toggle",
+            )
+
+            with st.expander(t("gnss_lidar_expander", lang=lang), expanded=False):
                 if _tile_inf["in_slovenia"]:
+                    _blok_str = f" · {'Blok' if lang == 'sl' else 'Block'}: `{_tile_inf['blok']}`" if _tile_inf.get("blok") else ""
                     _adj_str = (
                         f" · {'Sosednji listi' if lang == 'sl' else 'Adjacent'}: `{', '.join(_tile_inf['adjacent_tiles'])}`"
                         if _tile_inf["adjacent_tiles"]
@@ -20824,14 +20836,16 @@ def main() -> None:
                     )
                     st.markdown(
                         f"**{'List GURS (D96/TM 1×1 km)' if lang == 'sl' else 'GURS Tile (D96/TM 1×1 km)'}:** "
-                        f"`{_tile_inf['tile_code']}`{_adj_str}  \n"
+                        f"`{_tile_inf['tile_code']}`{_blok_str}{_adj_str}  \n"
                         f"[ARSO LiDAR portal]({_tile_inf['arso_url']}) · [eProstor]({_tile_inf['eprostor_url']})"
                     )
                 else:
                     st.caption(
-                        "Izbrana točka je izven Slovenije — vseeno lahko naložite lasten LiDAR (.las/.laz) ali GeoTIFF nDSM (.tif)."
+                        "Izbrana točka je izven Slovenije — uporabljen je globalni model (OSM + Meta/WRI 1 m + WorldCover + DEM); "
+                        "vseeno lahko naložite lasten LiDAR (.las/.laz) ali GeoTIFF nDSM (.tif)."
                         if lang == "sl"
-                        else "Selected point is outside Slovenia — you can still upload a local LiDAR (.las/.laz) or GeoTIFF nDSM (.tif)."
+                        else "Selected point is outside Slovenia — using global model (OSM + Meta/WRI 1 m + WorldCover + DEM); "
+                        "you can still upload a custom LiDAR (.las/.laz) or GeoTIFF nDSM (.tif)."
                     )
 
                 _lidar_files = st.file_uploader(
@@ -20847,7 +20861,7 @@ def main() -> None:
                 )
                 if _lidar_files:
                     st.caption(
-                        f"✅ {'Pripravljeno za 2 m nDSM obdelavo' if lang == 'sl' else 'Ready for 2 m nDSM processing'}: "
+                        f"✅ {'Ročni LiDAR (prepiše samodejni prenos)' if lang == 'sl' else 'Manual LiDAR override ready'}: "
                         + ", ".join(f"`{f.name}`" for f in _lidar_files)
                     )
 
@@ -20882,11 +20896,19 @@ def main() -> None:
                             else "1/3 Fetching satellite orbits (GPS, GLONASS, Galileo, BeiDou)..."
                         )
                     elif step_no == 2:
-                        _gnss_status.write(
-                            "2/3 Pridobivanje reliefa (Copernicus DEM), 3D stavb/dreves (OSM) in krošenj (LiDAR / Meta / WorldCover)..."
-                            if lang == "sl"
-                            else "2/3 Loading terrain (Copernicus DEM), 3D buildings/trees (OSM) & canopy (LiDAR / Meta / WorldCover)..."
-                        )
+                        if _lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files:
+                            _b_lbl = f" (blok {_tile_inf['blok']})" if _tile_inf.get("blok") else ""
+                            _gnss_status.write(
+                                f"2/3 Prenašam GURS/ARSO LiDAR list {_tile_inf['tile_code']}{_b_lbl} in posodabljam z OSM/Sentinel-2..."
+                                if lang == "sl"
+                                else f"2/3 Fetching GURS/ARSO LiDAR tile {_tile_inf['tile_code']}{_b_lbl} and updating with OSM/Sentinel-2..."
+                            )
+                        else:
+                            _gnss_status.write(
+                                "2/3 Pridobivanje reliefa (Copernicus DEM), 3D stavb/dreves (OSM) in krošenj (LiDAR / Meta / WorldCover)..."
+                                if lang == "sl"
+                                else "2/3 Loading terrain (Copernicus DEM), 3D buildings/trees (OSM) & canopy (LiDAR / Meta / WorldCover)..."
+                            )
                     elif step_no == 3:
                         _gnss_status.write(
                             "3/3 Izračun 360° horizonta, Skyplota, DOP oken in ocene večpotnosti..."
@@ -20959,6 +20981,7 @@ def main() -> None:
                         target_epsg=g_crs_run,
                         lidar_data=_lidar_data_run,
                         lidar_dynamic_update=bool(_lidar_dyn_toggle),
+                        auto_fetch_lidar=bool(_lidar_auto_toggle and not _lidar_files),
                         progress_cb=_on_gnss_prog,
                     )
                     _emit_step(3)
