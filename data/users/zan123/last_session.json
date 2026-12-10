@@ -1,23 +1,23 @@
 {
   "version": 1,
   "username": "zan123",
-  "saved_at": "2026-11-27T17:48:40Z",
+  "saved_at": "2026-12-10T07:37:12Z",
   "aoi": {
-    "location_name": "Ravne na Koroškem, Slovenija",
-    "center_lat": 46.548366,
-    "center_lon": 14.975029,
+    "location_name": "Ljubljana",
+    "center_lat": 46.1512,
+    "center_lon": 14.9955,
     "radius_m": 2000,
     "bbox_4326": null,
     "custom_polygon_geojson": null
   },
   "settings": {
     "sensor": "sentinel-2-l2a",
-    "start_date": "2026-05-28",
-    "end_date": "2026-11-27",
+    "start_date": "2026-10-11",
+    "end_date": "2026-12-10",
     "interval": "all",
     "target_season": "summer",
     "max_cloud_pct": 20,
-    "resolution_m": 30,
+    "resolution_m": 10,
     "crs_mode": "auto",
     "basemap": "satellite",
     "exclude_l7_slc": true,
@@ -26,6 +26,8 @@
   "cartography_layout": {
     "paper_format": "A4_LANDSCAPE",
     "theme": "classic_light",
+    "frame_style": "simple_thin",
+    "font_family": "IBM Plex Sans",
     "dpi_export": 300,
     "dpi_preview": 150,
     "map_border_width": 1.2,
@@ -58,255 +60,48 @@
     "show_metadata_in_legend": true,
     "show_inset_map": false,
     "inset_position": "right_panel_bottom",
+    "use_free_positions": false,
+    "free_positions": {},
+    "custom_symbol_mode": "none",
+    "custom_symbol_remove_bg": true,
+    "custom_symbol_size_pct": 12,
+    "custom_symbol_x": 0.9,
+    "custom_symbol_y": 0.88,
     "markers": []
   },
   "analysis_summary": {},
   "ai_chat_messages": [
     {
       "role": "user",
-      "content": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
+      "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
+      "photo_note": "📷 IMG_6928.jpeg (EXIF 46.53832°, 15.03349° · 🧭 120° (V))"
     },
     {
       "role": "assistant",
-      "content": "Poročilo na podlagi obdelave satelitskih opazovanj visoke prostorske ločljivosti prikazuje analizo dinamike razvoja grajenih površin in urbanega okolja v občini **Ravne na Koroškem** v 15-letnem obdobju (2011–2026).\n\n---\n\n### 1. Ozadje dogodka in območja\n\nRavne na Koroškem so osrednje gospodarsko in industrijsko središče Mežiške doline. Mesto ima bogato industrijsko tradicijo, vezano na jeklarsko industrijo (SIJ Metal Ravne), ki zaseda velik del dolinskega dna ob reki Meži. Omejenost dolinskega prostora s strmimi pobočji (vključno z vznožjem Uršlje gore) ustvarja specifične pogoje za širitev urbanih in industrijskih površin.\n\nV zadnjem 15-letnem obdobju (2011–2026) je območje doživelo stabilen razvoj, ki zajema posodobitev industrijskih con, širitev trgovsko-storitvenih površin, gradnjo prometne infrastrukture ter zgoščevanje stanovanjskih sosesk. Kvantitativno spremljanje teh sprememb je bilo izvedeno z analizo indeksa NDBI (*Normalized Difference Built-up Index*), ki meri delež in intenzivnost neprepustnih (grajenih) površin glede na vegetacijo in naravno podlago.\n\n---\n\n### 2. Metodologija in podatki\n\n* **Analizirano območje (AOI):** Pravokotno analizno območje s površino **64,1 km²** (centrirano na $\\varphi=46.54837^\\circ, \\lambda=14.97503^\\circ$).\n* **Koordinatni sistem:** Državni prostorski koordinatni sistem Slovenije **EPSG:3794 (D96/TM)**.\n* **Prostorska ločljivost obdelave:** $30\\text{ m}$.\n* **Uporabljeni satelitski senzorji:** Landsat 5, Landsat 8, Sentinel-2A in Sentinel-2B.\n* **Časovni razpon opazovanja:** Od **29. junija 2011** do **14. avgusta 2026** (15 veljavnih letnih časovnih presekov).\n* **Uporabljeni indeks:** Indeks grajenih površin (NDBI), izračunan po formuli:\n  $$\\text{NDBI} = \\frac{\\text{SWIR} - \\text{NIR}}{\\text{SWIR} + \\text{NIR}}$$\n  pri čemer SWIR predstavlja kratkovalovni infrardeči pas, NIR pa bližnji infrardeči pas.\n\n#### 🛰️ Zakaj je bila uporabljena kombinacija več satelitskih sistemov\n\nZa celovit 15-letni vpogled je bila uporabljena temporalna fuzija satelitskih podatkov (`temporal_landsat_s2`):\n\n1. **Zgodovinski arhiv (2011–2016):** Uporabljeni so bili podatki senzorjev **Landsat 5** in **Landsat 8** (skupno 5 veljavnih opazovanj), ki zagotavljajo edini zanesljivi spektralni arhiv visoke ločljivosti pred zagonom programa Sentinel.\n2. **Visokoločljivostno obdobje (od leta 2017 dalje):** Preklop na konstelacijo **Sentinel-2A in Sentinel-2B** (skupno 10 opazovanj), ki nudi višjo prostorsko (10–20 m) in časovno ločljivost.\n3. **Kvantitativna sinergija:** Skupno 10 reprezentativnih časovnih okvar/sličic z izjemno stabilnim časovnim nizom ter mejo prehoda v letu 2017.\n4. **Znanstvena opozorila in kalibracija:** Podatki Sentinel-2 so bili resamplirani na enotno $30\\text{-metrsko}$ mrežo. Zaradi drobnih razlik v spektralnih pasovih (oddelka SWIR in NIR med sistemoma USGS Landsat in Copernicus Sentinel-2) so bili podatki predhodno spektralno usklajeni, s čimer se je preprečil umetni skok vrednosti ob prehodu leta 2017.\n\n---\n\n### 3. Podrobna interpretacija rezultatov\n\nSinteza časovne vrste in prostorske analize prikaže naslednje ključne vrednosti indeksa NDBI v 64,1 km² velikem pravokotnem območju Ravnih na Koroškem:\n\n| Parameter | Izračunana vrednost / Podatek |\n| :--- | :--- |\n| **Povprečna vrednost NDBI (celotno obdobje)** | **-0,301** |\n| **Minimalna / Maksimalna vrednost NDBI** | **-0,3572** / **-0,2520** |\n| **Začetna vrednost NDBI (junij 2011)** | **-0,3138** |\n| **Končna vrednost NDBI (avgust 2026)** | **-0,2574** |\n| **Skupni odmik povprečja ($\\Delta\\text{mean}$)** | **+0,0564** |\n| **Povprečni naklon trenda na opazovanje** | **+0,002** |\n| **Površina s porastom NDBI ($\\Delta\\text{NDBI} > 0$)** | **1 458,72 ha** (14,59 km²) |\n| **Površina z zmanjšanjem NDBI ($\\Delta\\text{NDBI} < 0$)** | **167,58 ha** (1,68 km²) |\n\n```\n    Časovni trend spremembe NDBI (2011 – 2026)\n    --------------------------------------------------\n    2011 [Jun]  : -0.3138  ████░░░░░░░░░░░░\n    2017 [Prehod]: -0.2850  ██████░░░░░░░░░░  (Preklop na Sentinel-2)\n    2026 [Avg]  : -0.2574  ████████░░░░░░░░  (Δ = +0.0564)\n    --------------------------------------------------\n    Rast NDBI označuje širitev grajenih in neprepustnih površin.\n```\n\n#### Fizikalni in prostorski pomen rezultatov:\n\n1. **Splošni trend urbanizacije:** Vrednosti NDBI so skozi celotno obdobje negativne (kar je pričakovano, saj večino $64,1\\text{ km}^2$ velikega območja predstavljajo gozdnata pobočja in kmetijska zemljišča). Vendar pa **naraščajoči trend** (od $-0,3138$ do $-0,2574$, s skupno spremembo $\\Delta = +0,0564$) jasno potrjuje postopno povečevanje neprepustnih, grajenih ali utrjenih površin v Mežiški dolini.\n2. **Območja rasti grajenih površin (1 458,72 ha / 14,59 km²):** \n   Vrednost predstavlja približno $22,7\\text{ \\%}$ celotnega obdelanega pravokotnega območja. Najizrazitejši porast indeksa NDBI je opazen v dolinskem dnu:\n   * Širitev in zgoščevanje industrijske cone SIJ Metal Ravne ter obrtnih con.\n   * Nova trgovska in logistična vozlišča ob glavnih prometnicah.\n   * Urejanje infrastrukture in novih stanovanjskih objektov na obrobju mesta.\n3. **Obmo",
-      "action": "run_analysis",
-      "result_id": "ai_res_1_174328",
-      "fallback_note": "Model `gemini-3.8-flash` ni bil dosegljiv; samodejni preklop na `gemini-3.6-flash`.",
+      "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (In-Situ / EXIF) | Satelitska opazovanja & Model reliefa |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46.53832° N, 15.03349° E | 46.53832° N, 15.03349° E (vzorec piksla) |\n| **Koordinate (D96/TM)** | E = 502568.6 m, N = 155408.6 m | E = 502568.6 m, N = 155408.6 m |\n| **Nadmorska višina** | 545.6 m (EXIF GNSS) | 527.5 m (Copernicus DEM 30 m) |\n| **Čas zajema** | 29. 09. 2026 14:40 | 02. 12. 2026 (Sentinel-2 L2A) |\n| **Azimut / Naklon / Lega**| Az = 120.5° (jugovzhod) | Naklon = 19.6°, Ekspozicija = 124.8° (JV) |\n| **Spektralni indeksi** | — | NDVI: 0.2047 (točka), 0.2147 (3×3)<br>NDWI: -0.2227<br>NDBI: -0.1497 |\n| **Raba tal** | Mešani gozd (listavci/iglavec) | ESA WorldCover 10 m: Gozd / Drevesna pokrovnost (10) |\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\n- **Klasifikacija rabe tal:** ESA WorldCover 10 m lokacijo pravilno opredeljuje kot *Gozd / Drevesna pokrovnost (10)*, tako na ravni posameznega piksla kot v prostorskem oknu 3×3 piksle. Terenska fotografija, posneta v smeri azimuta 120.5° (jugovzhod), prikazuje strnjen sestoj mešanega gozda (kostanj/hrast, bukev ter smreka/jelka na levi strani).\n- **Fenologija in spektralni indeksi:** Fotografija prikazuje polno olistanost ob koncu vegetacijske dobe (konec septembra). Sentinel-2 posnetek pa izvira iz začetka decembra (02. 12. 2026), kar pojasnjuje znižano vrednost NDVI (0.2047). Po odpadu listja listavcev spektralni odboj določata pretežno gola lesna masa in podrast ter delno prisotni iglavci, kar ob nizkem sončnem kotu in reliefnem senčenju (nagib 19.6°) drastično zniža bližnji infrardeči odboj (NIR).\n- **Relief:** Azimut kamere (120.5°) se skoraj natančno ujema z ekspozicijo terena po Copernicus DEM (124.8°), kar potrjuje pogled vzdolž naravnega pobočja.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n- **Gostota krošenj in odprtost neba:** Fotografija dokumentira visoko sklenjenost gozdnih krošenj. Zenit je močno zastrt z vejevjem in listno maso, kar pomeni izrazito slabo vidljivost neba (*low sky-view factor*).\n- **GNSS sprejem in večpotni odboj (multipath):** Zaradi goste vegetacije in vlažne biomase prihaja do močne atenuacije signalov GNSS (L-pas) ter visokega tveganja večpotnega odboja in faznih skokov (*cycle slips*). Razlika med višino EXIF (545.6 m) in DEM (527.5 m) znaša 18.1 m, kar neposredno odraža seštevek višine gozdnega sestoja (krošenj) in vertikalne GNSS nenatančnosti pod krošnjami. Za natančno geodetsko izmero je točka neprimerna brez zunanje antene na drogu ali uporabe tahimetrije izven gozda.\n- **Uporabnost za daljinsko zaznavanje:** Lokacija je odlična za validacijo gozdnih habitatnih tipov in lidarskih meritev (ALS), vendar je zaradi mešanega sestoja in nagnjenega terena (19.6°) pri optičnih satelitih z ločljivostjo 10 m nujna radiometrična in topografska korekcija (npr. senčenje pobočij pozimi). V urbanem smislu ni odbojnih fasad ali umetnih struktur.",
+      "action": "ground_truthing",
+      "result_id": "ai_gt_1_073711",
+      "fallback_note": "Free API zaseden/kvota → uporabljen Paid API",
+      "used_model": "gemini-3.8-flash",
+      "api_tier": "paid",
       "replay_spec": {
         "version": 1,
-        "action": "time_series_and_comparison",
-        "location_name": "Ravne na Koroškem, Slovenija",
-        "lat": 46.548366,
-        "lon": 14.975029,
-        "radius_m": 4000.0,
-        "bbox_4326": [
-          14.922817513030278,
-          46.51235533179493,
-          15.027206880669024,
-          46.58435551558206
-        ],
+        "action": "ground_truthing",
+        "location_name": "EXIF (46.53832°, 15.03349°)",
+        "lat": 46.538319,
+        "lon": 15.033489,
+        "coords_locked": true,
+        "heading_deg": 120.5,
+        "coord_source": "exif",
+        "exif_captured_at": "2026-09-29 14:40",
+        "exif_camera_model": "Apple iPhone 15 Pro",
         "target_epsg": 3794,
-        "start_date": "2011-06-29",
-        "end_date": "2026-08-14",
-        "target_season": "summer",
-        "interval": "Letno",
-        "primary_index": "NDBI",
-        "complementary_indices": [
-          "NDVI"
-        ],
-        "sensors": [
-          "Landsat 5",
-          "Landsat 8",
-          "Sentinel-2A",
-          "Sentinel-2B"
-        ],
-        "fusion_mode": "temporal_landsat_s2",
-        "resolution_m": 30,
-        "max_cloud": 25,
-        "engine": "gee",
-        "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
-      },
-      "plan": {
-        "task_type": "time_series_and_comparison",
-        "place_name": "Ravne na Koroškem, Slovenija",
-        "lat": 46.548366,
-        "lon": 14.975029,
-        "radius_m": 4000,
-        "target_epsg": "EPSG:3794",
-        "start_date": "2011-06-29",
-        "end_date": "2026-08-14",
-        "event_date": "2026-11-27",
-        "interval": "Letno",
-        "index_name": "NDBI",
-        "sensor": "sentinel-2-l2a",
-        "sensors": [
-          "sentinel-2-l2a"
-        ],
-        "fusion_mode": "temporal_landsat_s2",
-        "resolution_m": 30,
-        "include_comparison": true,
         "engine": "stac",
-        "user_query": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih",
-        "location_name": "Ravne na Koroškem, Slovenija",
-        "index": "NDBI",
-        "action": "time_series_and_comparison",
-        "bbox_4326": [
-          14.922817513030278,
-          46.51235533179493,
-          15.027206880669024,
-          46.58435551558206
-        ],
-        "target_season": "",
-        "primary_index": "NDBI",
-        "complementary_indices": [
-          "NDVI"
-        ],
-        "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
-      },
-      "replay_plan": {
-        "task_type": "time_series_and_comparison",
-        "place_name": "Ravne na Koroškem, Slovenija",
-        "lat": 46.548366,
-        "lon": 14.975029,
-        "radius_m": 4000,
-        "target_epsg": "EPSG:3794",
-        "start_date": "2011-06-29",
-        "end_date": "2026-08-14",
-        "event_date": "2026-11-27",
-        "interval": "Letno",
-        "index_name": "NDBI",
-        "sensor": "sentinel-2-l2a",
-        "sensors": [
-          "sentinel-2-l2a"
-        ],
-        "fusion_mode": "temporal_landsat_s2",
-        "resolution_m": 30,
-        "include_comparison": true,
-        "engine": "stac",
-        "user_query": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih",
-        "location_name": "Ravne na Koroškem, Slovenija",
-        "index": "NDBI",
-        "action": "time_series_and_comparison",
-        "bbox_4326": [
-          14.922817513030278,
-          46.51235533179493,
-          15.027206880669024,
-          46.58435551558206
-        ],
-        "target_season": "",
-        "primary_index": "NDBI",
-        "complementary_indices": [
-          "NDVI"
-        ],
-        "user_prompt": "Kako se je spreminjalo ravne na koroškem v zadnjih 15 letih"
+        "user_prompt": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM)."
       },
       "result_meta": {
         "is_visual_analysis": true,
-        "engine": "stac",
-        "resolved_place": "Ravne na Koroškem, Slovenija",
-        "crs": "EPSG:3794"
-      }
-    },
-    {
-      "role": "user",
-      "content": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
-    },
-    {
-      "role": "assistant",
-      "content": "Za ožje območje mesta Ravne na Koroškem je bila izvedena osredotočena analiza na **pravokotnem analiznem območju velikosti 16,0 km²**, ki natančno pokriva mestno jedro, industrijski kompleks ter neposredno zaledje.\n\nPri analizi grajenih površin z indeksom **NDBI** je fizikalna ločljivost obdelave nastavljena na **20 m**, saj Sentinel-2 pasova kratkovalovnega infrardečega spektra (SWIR – pasova B11 in B12), ki sta nujna za ločevanje neprepustnih grajenih materialov od tal in rastlinstva, delujeta v nativni ločljivosti 20 m (vidni kanali RGB in NIR sicer omogočajo 10 m). Podatki Landsat 8 so bili za primerljivost interpolirani na enotno mrežo 20 m.\n\nSpodaj je podrobno strokovno poročilo izvedene analize.\n\n---\n\n### 1. Ozadje dogodka in območja\n\nMesto **Ravne na Koroškem** ($\\varphi=46,54837^\\circ, \\lambda=14,97503^\\circ$) leži v zoženem dnu Mežiške doline. Zanj je značilen izrazit preplet obsežnih industrijskih površin (jeklarski kompleks SIJ Metal Ravne z obrati in skladišči), strnjenega mestnega jedra ter reliefno razgibanih stanovanjskih sosesk na terasah (npr. Čečovje, Javornik), ki jih obkrožajo strma gozdnata pobočja. \n\nOmejenost razpoložljivega ravninskega prostora narekuje specifičen model prostorskega razvoja: novogradnje in infrastrukturne posodobitve pogosto potekajo kot zgoščevanje znotraj obstoječega stavbnega tkiva (t.i. *infill development*), sanacije industrijskih površin (brownfield) ter postopno širjenje na obrobna kmetijska zemljišča. Za detekcijo tovrstnih sprememb je bil uporabljen indeks normalizirane razlike grajenih površin (**NDBI** – *Normalized Difference Built-up Index*).\n\n---\n\n### 2. Metodologija in podatki\n\n* **Analizirano območje (AOI):** Pravokotno analizno območje z natančno površino **16,0 km²** (radij 2.000 m okrog mestnega središča).\n* **Uporabljeni satelitski senzorji:** **Landsat 8**, **Sentinel-2A** in **Sentinel-2B**.\n* **Časovni razpon opazovanja:** Od **20. avgusta 2016** do **14. avgusta 2026** (11 veljavnih letnih opazovalnih presekov).\n* **Prostorska ločljivost (ločljivost celice rastra):** **20 m** (`used_scale_m: 20`).\n* **Koordinatni referenčni sistem:** Slovenski državni ravninski sistem **EPSG:3794** (D96/TM).\n* **Spektralni indeks:**\n  $$\\text{NDBI} = \\frac{\\text{SWIR} - \\text{NIR}}{\\text{SWIR} + \\text{NIR}}$$\n  Pozitivne ali manj negativne vrednosti NDBI označujejo prisotnost neprepustnih površin (beton, asfalt, pločevinaste strehe, industrijski objekti, gola tla), medtem ko izrazito negativne vrednosti označujejo gosto vegetacijo in gozd.\n\n#### 🛰️ Zakaj je bila uporabljena kombinacija več satelitskih sistemov\n\nZa zanesljivo desetletno spremljanje (2016–2026) je bila uporabljena metodologija časovne fuzije (`temporal_landsat_s2`):\n\n1. **Časovna pokritost začetnega stanja (2016):** V letu 2016 je bil uporabljen senzor **Landsat 8 Collection 2 L2** (1 opazovanje), saj je zagotovil kakovosten, radiometrično umerjen spektralni posnetek brez oblačnosti pred polno operativnostjo tandema Sentinel-2.\n2. **Visokoločljivostna faza (2017–2026):** Za obdobje od leta 2017 dalje je bila vključena konstelacija **Sentinel-2A in Sentinel-2B** (10 opazovanj), ki prinaša bistveno večjo gostoto preletov in ostrejšo prostorsko ločljivost (20 m za SWIR pasove v primerjavi s 30 m pri Landsatu).\n3. **Kvantitativne metrike sinergije (`synergy_metrics`):**\n   * Skupno število Landsat opazovanj: **1** (leto 2016)\n   * Skupno število Sentinel-2 opazovanj: **10** (2017–2026)\n   * Prelomno leto fuzije (*transition year*): **2017**\n   * Skupno število generiranih primerjalnih časovnih slojev (*total frames*): **6**\n4. **Znanstvene omejitve fuzije:** Medtem ko Landsat 8 zajema SWIR pas (pas 6: 1,57–1,65 µm) v nativni ločljivosti 30 m, Sentinel-2 uporablja pas B11 (1,56–1,66 µm) v ločljivosti 20 m. Za fuzijo je bil Landsat interpoliran na mrežo 20 m. Manjša spektralna odstopanja v pasovni širini med senzorjema so bila normalizirana preko nivoja refleksije na površju (Surface Reflectance - L2A).\n\n---\n\n### 3. Podrobna interpretacija rezultatov\n\nAnaliza 11 časovnih presekov med letoma 2016 in 2026 kaže statistično merljive spremembe v odbojnosti površja:\n\n| Parameter | Izmerjena vrednost |\n| :--- | :--- |\n| **Povprečni NDBI celotnega obdobja** | **-0,2809** |\n| **Začetna vrednost NDBI (20. 8. 2016)** | **-0,3369** (minimalna vrednost) |\n| **Zadnja vrednost NDBI (14. 8. 2026)** | **-0,2328** (maksimalna vrednost) |\n| **Sprememba povprečja ($\\Delta$ NDBI)** | **+0,1238** |\n| **Trend rasti na opazovanje (*slope*)** | **+0,00253** |\n| **Površina s porastom NDBI ($pos\\_area$)** | **650,16 ha** |\n| **Površina s padcem NDBI ($neg\\_area$)** | **6,39 ha** |\n\n#### Fizikalni pomen vrednosti v prostoru:\n1. **Osnovna raven indeksa:** Povprečje NDBI (-0,2809) je negativno, kar je pričakovano, saj znotraj 16,0 km² velikega pravokotnika velik del površine predstavljajo gozdnata pobočja ter kmetijska območja okoli naselij Navrški Vrh, Dobja Vas in Stražišče, kjer prevladuje vegetacijski odboj (visok NIR, nizek SWIR).\n2. **Pozitivni odklon ($\\Delta = +0,1238$ in trend $+0,00253$):** Razlika med začetnim stanjem (-0,3369) in končnim stanjem (-0,2328) kaže premik proti manj negativnim vrednostim. \n   * **650,16 ha površin z naraščajočim NDBI** zajema zgoščevanje stavbnih struktur, prenovo strešnih kritin in energetskih ovojev v industrijski coni, širitev logističnih platojev in trgovskih con v Dobji vasi, pa tudi infrastrukturna gradbišča ter sušnejše poletne pogoje na travnatih površinah ob koncu opazovanega niza (avgust 2026).\n   * **Zmanjšanje NDBI na le 6,39 ha** predstavlja točkovne lokacije, kjer je prišlo do ozelenitve, renaturacije brežin ali začasnih sprememb kmetijske rabe.\n\n#### Omejitve analize:\n* Indeks NDBI je občutljiv na vlažnost tal in fenološko stanje vegetacije. Pozno poletni posnetki (avgust) lahko ob sušnih obdobjih izkazujejo višji NDBI zaradi suhe trave, kar delno prispeva k skupnemu pozitivnemu trendu, zato je treba ločiti trajne gradbene posege od sezonskih vplivov suše.\n\n---\n\n### 4. Predlogi za nadaljevanje\n\nGlede na vaše zanimanje za podrobno ločljivost predlagam naslednje korake:\n\n1. **Izvedba analize vegetacijskega pokrova (NDVI) v nativni ločljivosti 10 m:**\n   * Za razliko od NDBI sta pri indeksu NDVI rdeči (Red, B4) in bližnji infrardeči kanal (NIR, B8) na voljo v **nativni ločljivosti 10 m**, kar omogoča natančno kartiranje izgube zelenih površin na nivoju posameznih parcel.\n2. **Kombinirana analiza toplotnega otoka (UHI) z Landsat termalnim kanalom:**\n   * Preverimo lahko, kako so se zgrajene površine v industrijski coni Meža odrazile na temperaturi površja (LST v °C) v primerjavi z ohlajevalnim učinkom gozdnega zaledja.\n3. **Detekcija sprememb na točno določeni industrijski ali stanovanjski coni:**\n   * Analizo lahko omejimo na območje tovarne Metal Ravne ali naselja Javornik z natančnim izračunom letnih razlik.",
-      "action": "run_analysis",
-      "result_id": "ai_res_3_174838",
-      "replay_spec": {
-        "version": 1,
-        "action": "time_series_and_comparison",
-        "location_name": "Ravne na Koroškem, Slovenija",
-        "lat": 46.548366,
-        "lon": 14.975029,
-        "radius_m": 2000.0,
-        "bbox_4326": [
-          14.948931732744128,
-          46.5303635581242,
-          15.001109164086582,
-          46.56636204628689
-        ],
-        "target_epsg": 3794,
-        "start_date": "2016-08-20",
-        "end_date": "2026-08-14",
-        "target_season": "summer",
-        "interval": "Letno",
-        "primary_index": "NDBI",
-        "complementary_indices": [
-          "NDVI"
-        ],
-        "sensors": [
-          "Landsat 8",
-          "Sentinel-2A",
-          "Sentinel-2B"
-        ],
-        "fusion_mode": "temporal_landsat_s2",
-        "resolution_m": 20,
-        "max_cloud": 25,
-        "engine": "stac",
-        "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
-      },
-      "plan": {
-        "task_type": "time_series_and_comparison",
-        "place_name": "Ravne na Koroškem, Slovenija",
-        "lat": 46.548366,
-        "lon": 14.975029,
-        "radius_m": 2000,
-        "target_epsg": "EPSG:3794",
-        "start_date": "2016-08-20",
-        "end_date": "2026-08-14",
-        "event_date": "2026-11-27",
-        "interval": "Letno",
-        "index_name": "NDBI",
-        "sensor": "sentinel-2-l2a",
-        "sensors": [
-          "sentinel-2-l2a"
-        ],
-        "fusion_mode": "temporal_landsat_s2",
-        "resolution_m": 20,
-        "include_comparison": true,
-        "engine": "stac",
-        "user_query": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta",
-        "location_name": "Ravne na Koroškem, Slovenija",
-        "index": "NDBI",
-        "action": "time_series_and_comparison",
-        "bbox_4326": [
-          14.948931732744128,
-          46.5303635581242,
-          15.001109164086582,
-          46.56636204628689
-        ],
-        "target_season": "",
-        "primary_index": "NDBI",
-        "complementary_indices": [
-          "NDVI"
-        ],
-        "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
-      },
-      "replay_plan": {
-        "task_type": "time_series_and_comparison",
-        "place_name": "Ravne na Koroškem, Slovenija",
-        "lat": 46.548366,
-        "lon": 14.975029,
-        "radius_m": 2000,
-        "target_epsg": "EPSG:3794",
-        "start_date": "2016-08-20",
-        "end_date": "2026-08-14",
-        "event_date": "2026-11-27",
-        "interval": "Letno",
-        "index_name": "NDBI",
-        "sensor": "sentinel-2-l2a",
-        "sensors": [
-          "sentinel-2-l2a"
-        ],
-        "fusion_mode": "temporal_landsat_s2",
-        "resolution_m": 20,
-        "include_comparison": true,
-        "engine": "stac",
-        "user_query": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta",
-        "location_name": "Ravne na Koroškem, Slovenija",
-        "index": "NDBI",
-        "action": "time_series_and_comparison",
-        "bbox_4326": [
-          14.948931732744128,
-          46.5303635581242,
-          15.001109164086582,
-          46.56636204628689
-        ],
-        "target_season": "",
-        "primary_index": "NDBI",
-        "complementary_indices": [
-          "NDVI"
-        ],
-        "user_prompt": "Rad bi 10 metersko prostorsko ločljivost, lahko pa je samo območje mesta"
-      },
-      "result_meta": {
-        "is_visual_analysis": true,
-        "engine": "stac",
-        "resolved_place": "Ravne na Koroškem, Slovenija",
+        "resolved_place": "EXIF (46.53832°, 15.03349°)",
         "crs": "EPSG:3794"
       }
     }
