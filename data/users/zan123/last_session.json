@@ -1,7 +1,7 @@
 {
   "version": 1,
   "username": "zan123",
-  "saved_at": "2026-12-10T07:37:12Z",
+  "saved_at": "2026-12-10T09:38:32Z",
   "aoi": {
     "location_name": "Ljubljana",
     "center_lat": 46.1512,
@@ -74,26 +74,26 @@
     {
       "role": "user",
       "content": "Validiraj priloženo terensko fotografijo s satelitskimi podatki (Sentinel-2, ESA WorldCover 10 m, Copernicus DEM).",
-      "photo_note": "📷 IMG_6928.jpeg (EXIF 46.53832°, 15.03349° · 🧭 120° (V))"
+      "photo_note": "📷 IMG_7320.jpeg (EXIF 46.06787°, 14.49478° · 🧭 14° (S))"
     },
     {
       "role": "assistant",
-      "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (In-Situ / EXIF) | Satelitska opazovanja & Model reliefa |\n| :--- | :--- | :--- |\n| **Koordinate (WGS84)** | 46.53832° N, 15.03349° E | 46.53832° N, 15.03349° E (vzorec piksla) |\n| **Koordinate (D96/TM)** | E = 502568.6 m, N = 155408.6 m | E = 502568.6 m, N = 155408.6 m |\n| **Nadmorska višina** | 545.6 m (EXIF GNSS) | 527.5 m (Copernicus DEM 30 m) |\n| **Čas zajema** | 29. 09. 2026 14:40 | 02. 12. 2026 (Sentinel-2 L2A) |\n| **Azimut / Naklon / Lega**| Az = 120.5° (jugovzhod) | Naklon = 19.6°, Ekspozicija = 124.8° (JV) |\n| **Spektralni indeksi** | — | NDVI: 0.2047 (točka), 0.2147 (3×3)<br>NDWI: -0.2227<br>NDBI: -0.1497 |\n| **Raba tal** | Mešani gozd (listavci/iglavec) | ESA WorldCover 10 m: Gozd / Drevesna pokrovnost (10) |\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\n- **Klasifikacija rabe tal:** ESA WorldCover 10 m lokacijo pravilno opredeljuje kot *Gozd / Drevesna pokrovnost (10)*, tako na ravni posameznega piksla kot v prostorskem oknu 3×3 piksle. Terenska fotografija, posneta v smeri azimuta 120.5° (jugovzhod), prikazuje strnjen sestoj mešanega gozda (kostanj/hrast, bukev ter smreka/jelka na levi strani).\n- **Fenologija in spektralni indeksi:** Fotografija prikazuje polno olistanost ob koncu vegetacijske dobe (konec septembra). Sentinel-2 posnetek pa izvira iz začetka decembra (02. 12. 2026), kar pojasnjuje znižano vrednost NDVI (0.2047). Po odpadu listja listavcev spektralni odboj določata pretežno gola lesna masa in podrast ter delno prisotni iglavci, kar ob nizkem sončnem kotu in reliefnem senčenju (nagib 19.6°) drastično zniža bližnji infrardeči odboj (NIR).\n- **Relief:** Azimut kamere (120.5°) se skoraj natančno ujema z ekspozicijo terena po Copernicus DEM (124.8°), kar potrjuje pogled vzdolž naravnega pobočja.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n- **Gostota krošenj in odprtost neba:** Fotografija dokumentira visoko sklenjenost gozdnih krošenj. Zenit je močno zastrt z vejevjem in listno maso, kar pomeni izrazito slabo vidljivost neba (*low sky-view factor*).\n- **GNSS sprejem in večpotni odboj (multipath):** Zaradi goste vegetacije in vlažne biomase prihaja do močne atenuacije signalov GNSS (L-pas) ter visokega tveganja večpotnega odboja in faznih skokov (*cycle slips*). Razlika med višino EXIF (545.6 m) in DEM (527.5 m) znaša 18.1 m, kar neposredno odraža seštevek višine gozdnega sestoja (krošenj) in vertikalne GNSS nenatančnosti pod krošnjami. Za natančno geodetsko izmero je točka neprimerna brez zunanje antene na drogu ali uporabe tahimetrije izven gozda.\n- **Uporabnost za daljinsko zaznavanje:** Lokacija je odlična za validacijo gozdnih habitatnih tipov in lidarskih meritev (ALS), vendar je zaradi mešanega sestoja in nagnjenega terena (19.6°) pri optičnih satelitih z ločljivostjo 10 m nujna radiometrična in topografska korekcija (npr. senčenje pobočij pozimi). V urbanem smislu ni odbojnih fasad ali umetnih struktur.",
+      "content": "### 1. Metapodatki fotografije in satelita\n\n| Parameter | Terenska fotografija (EXIF) | Satelitski podatki (Sentinel-2 / WorldCover / DEM) |\n| :--- | :--- | :--- |\n| **Lokacija (WGS84 / D96-TM)** | 46.06787° N, 14.49478° E (E=460915.4 m, N=103243.8 m) | 10 m / 30 m mreža na isti lokaciji |\n| **Čas zajema** | 2026-12-10 10:24 | Sentinel-2 L2A: 2026-10-26 (oblačnost: 18.5 %) |\n| **Usmerjenost / Senzor** | Azimut: 14.5° \\| Apple iPhone 15 Pro | Nadirski zajem (Sentinel-2) |\n| **Nadmorska višina / Naklon** | 301.9 m | DEM 30 m: 303.7 m \\| Naklon: 0.4° (ekspozicija: None) |\n| **Spektralni indeksi (S2)** | – | NDVI: 0.2608 (3×3: 0.1559) \\| NDWI: -0.4262 (3×3: -0.3611) \\| NDBI: 0.1097 (3×3: 0.0829) |\n| **Raba tal (WorldCover 10 m)** | – | Piksel: Pozidano območje (50) \\| 3×3: Pozidano območje (50) |\n\n*Geodetska opomba:* Razlika med GNSS višino iz EXIF-a (301.9 m) in Copernicus DEM 30 m (303.7 m) znaša 1.8 m, kar je v mejah pričakovanega odstopanja zaradi pretvorbe med elipsoidno višino (WGS84) in geoidnim modelom (EGM2008) ter glajenja reliefa in vpliva okoliških objektov v 30-metrskem modelu višin.\n\n---\n\n### 2. Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)\n\n**Ujemanje**\n\nNa terenski fotografiji, ki je usmerjena skoraj navpično navzgor (proti zenitu) v smeri azimuta 14.5°, sta na levi in desni strani jasno vidni fasadi dveh stavb, med katerima je le ozek pas jasnega neba. To neposredno potrjuje klasifikacijo **ESA WorldCover 10 m**, ki tako na ravni posameznega piksla kot v okolici 3×3 pikslov območje uvršča v razred **Pozidano območje (50)**.\n\nTudi spektralni indeksi **Sentinel-2 L2A** (zajeti 2026-10-26) so skladni s terenskim stanjem:\n* **NDBI** (0.1097; 3×3: 0.0829) je pozitiven, kar potrjuje prevlado grajenih in nepropustnih površin.\n* **NDWI** (-0.4262; 3×3: -0.3611) je izrazito negativen, kar izključuje prisotnost odprtih vodnih teles.\n* **NDVI** (0.2608; 3×3: 0.1559) je nizek, kar ustreza urbanemu okolju z minimalnim deležem vegetacije; na prisotnost posameznih dreves v bližini nakazujejo le sence vej, ki padajo na levo fasado.\n\n---\n\n### 3. Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS\n\n* **Odprtost neba in GNSS večpotnost (multipath):** Zelo slaba odprtost neba (ozek urbani kanjon med dvema stavbama). Visoke fasade na obeh straneh močno omejujejo vidnost satelitov pri nižjih elevacijah in povzročajo veliko tveganje za odboje signala (multipath), kar zmanjšuje zanesljivost in natančnost GNSS pozicioniranja.",
       "action": "ground_truthing",
-      "result_id": "ai_gt_1_073711",
+      "result_id": "ai_gt_1_093830",
       "fallback_note": "Free API zaseden/kvota → uporabljen Paid API",
-      "used_model": "gemini-3.8-flash",
+      "used_model": "gemini-4-hydrogen",
       "api_tier": "paid",
       "replay_spec": {
         "version": 1,
         "action": "ground_truthing",
-        "location_name": "EXIF (46.53832°, 15.03349°)",
-        "lat": 46.538319,
-        "lon": 15.033489,
+        "location_name": "EXIF (46.06787°, 14.49478°)",
+        "lat": 46.067872,
+        "lon": 14.494775,
         "coords_locked": true,
-        "heading_deg": 120.5,
+        "heading_deg": 14.5,
         "coord_source": "exif",
-        "exif_captured_at": "2026-09-29 14:40",
+        "exif_captured_at": "2026-12-10 10:24",
         "exif_camera_model": "Apple iPhone 15 Pro",
         "target_epsg": 3794,
         "engine": "stac",
@@ -101,7 +101,7 @@
       },
       "result_meta": {
         "is_visual_analysis": true,
-        "resolved_place": "EXIF (46.53832°, 15.03349°)",
+        "resolved_place": "EXIF (46.06787°, 14.49478°)",
         "crs": "EPSG:3794"
       }
     }
