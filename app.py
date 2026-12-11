@@ -10206,6 +10206,494 @@ def _render_cartography_fragment(
             _render_aoi_leaflet_preview()
 
 
+def _render_ws_gnss_multipoint_mode(
+    g_lat_cur: float,
+    g_lon_cur: float,
+    *,
+    lang: str = "sl",
+) -> None:
+    """Phase 4: Multi-Point GNSS Planning & 3D Tachymetry Line-of-Sight (LoS) workspace mode."""
+    from datetime import datetime as _dt_mp, timezone as _tz_mp
+    from gnss_plan import (
+        analyze_multipoint_gnss_and_los,
+        build_multipoint_ai_summary,
+        generate_candidate_points_in_polygon,
+    )
+
+    if "ws5_mp_points" not in st.session_state or not isinstance(st.session_state["ws5_mp_points"], list):
+        st.session_state["ws5_mp_points"] = []
+    pts: list[dict[str, Any]] = st.session_state["ws5_mp_points"]
+
+    st.caption(
+        "Definirajte več kandidatk za GNSS/tahimetrična stojišča (s klikom na zemljevid, risanjem poligona ali vnosom koordinat) "
+        "ter preverite razvrstitev GNSS kakovosti in 3D optično vidnost (Line-of-Sight) med vsemi pari točk."
+        if lang == "sl"
+        else "Define multiple GNSS/tachymetry candidate stations (by clicking the map, drawing a survey polygon, or entering coordinates) "
+        "to evaluate GNSS quality ranking and 3D optical Line-of-Sight between all station pairs."
+    )
+
+    # Top action bar: 1-click 4-point demo, + Add point, Clear points
+    b_col1, b_col2, b_col3, b_col4 = st.columns([2.2, 1.1, 1.0, 1.1])
+    with b_col1:
+        if st.button(
+            "🎯 Naloži primer 4 točk okoli trenutne lokacije"
+            if lang == "sl"
+            else "🎯 Load 4-point example around current location",
+            width="stretch",
+            key="ws5_mp_load_demo_btn",
+        ):
+            epsg_d, _ = get_best_metric_crs(g_lat_cur, g_lon_cur, mode="auto")
+            ce, cn = transform_coords(g_lon_cur, g_lat_cur, EPSG_WGS84, epsg_d)
+            demo_offsets = [(-70.0, 55.0), (75.0, 45.0), (-55.0, -65.0), (85.0, -55.0)]
+            demo_pts: list[dict[str, Any]] = []
+            for idx_d, (de, dn) in enumerate(demo_offsets, start=1):
+                dlon, dlat = transform_coords(ce + de, cn + dn, epsg_d, EPSG_WGS84)
+                demo_pts.append({"id": f"T{idx_d}", "lat": round(float(dlat), 6), "lon": round(float(dlon), 6), "h_inst_m": 1.60})
+            st.session_state["ws5_mp_points"] = demo_pts
+            st.session_state.pop("ws5_mp_result", None)
+            st.rerun()
+    with b_col2:
+        if st.button("➕ Dodaj točko" if lang == "sl" else "➕ Add point", width="stretch", key="ws5_mp_add_pt_btn"):
+            nxt_i = len(pts) + 1
+            off_deg = 0.0003 * (nxt_i % 5)
+            pts.append(
+                {
+                    "id": f"T{nxt_i}",
+                    "lat": round(float(g_lat_cur) + off_deg, 6),
+                    "lon": round(float(g_lon_cur) + off_deg, 6),
+                    "h_inst_m": 1.60,
+                }
+            )
+            st.session_state["ws5_mp_points"] = pts
+            st.rerun()
+    with b_col3:
+        if st.button("🗑️ Počisti točke" if lang == "sl" else "🗑️ Clear points", width="stretch", key="ws5_mp_clear_btn"):
+            st.session_state["ws5_mp_points"] = []
+            st.session_state.pop("ws5_mp_result", None)
+            st.session_state.pop("ws5_mp_drawn_poly", None)
+            st.rerun()
+    with b_col4:
+        mp_crs_mode = st.selectbox(
+            "CRS",
+            options=["WGS84", "D96/TM"],
+            index=0,
+            label_visibility="collapsed",
+            key="ws5_mp_crs_mode",
+        )
+
+    # Interactive Station Picker + Polygon Draw Map
+    c_lat_m = float(np.mean([p["lat"] for p in pts])) if pts else float(g_lat_cur)
+    c_lon_m = float(np.mean([p["lon"] for p in pts])) if pts else float(g_lon_cur)
+
+    m_mp_pick = folium.Map(
+        location=[c_lat_m, c_lon_m],
+        zoom_start=16,
+        tiles=None,
+        control_scale=True,
+        scrollWheelZoom=True,
+        max_zoom=20,
+    )
+    Fullscreen(position="topleft").add_to(m_mp_pick)
+    _add_standard_basemaps(m_mp_pick, active_key="satellite", lang=lang)
+    Draw(
+        export=False,
+        position="topleft",
+        draw_options={
+            "polyline": False,
+            "circle": False,
+            "circlemarker": False,
+            "marker": False,
+            "polygon": {"allowIntersection": False, "shapeOptions": {"color": "#0F766E", "weight": 2.2, "fillOpacity": 0.14}},
+            "rectangle": {"shapeOptions": {"color": "#0F766E", "weight": 2.2, "fillOpacity": 0.14}},
+        },
+        edit_options={"edit": False, "remove": True},
+    ).add_to(m_mp_pick)
+
+    drawn_poly_saved = st.session_state.get("ws5_mp_drawn_poly")
+    if isinstance(drawn_poly_saved, dict):
+        folium.GeoJson(
+            data={"type": "Feature", "geometry": drawn_poly_saved, "properties": {}},
+            name="Območje izmere" if lang == "sl" else "Survey Area",
+            style_function=lambda _f: {"color": "#0F766E", "weight": 2.2, "dashArray": "6 4", "fillOpacity": 0.12},
+        ).add_to(m_mp_pick)
+
+    for p in pts:
+        folium.Marker(
+            location=[float(p["lat"]), float(p["lon"])],
+            tooltip=f"{p['id']} ({p['lat']:.5f}, {p['lon']:.5f}) · h={p['h_inst_m']:.2f} m",
+            icon=folium.DivIcon(
+                html=(
+                    f'<div style="background:#0F766E;color:#fff;font-weight:700;font-size:11px;'
+                    f'border:2px solid #fff;border-radius:50%;width:26px;height:26px;'
+                    f'display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);">'
+                    f'{html.escape(str(p["id"]))}</div>'
+                )
+            ),
+        ).add_to(m_mp_pick)
+
+    folium.LayerControl(position="topright", collapsed=True).add_to(m_mp_pick)
+    mp_pick_ret = st_folium(
+        m_mp_pick,
+        height=340,
+        use_container_width=True,
+        returned_objects=["last_clicked", "last_active_drawing"],
+        key=f"ws5_mp_picker_map_{len(pts)}_{1 if drawn_poly_saved else 0}",
+    )
+
+    # Handle polygon drawn on map
+    if isinstance(mp_pick_ret, dict) and isinstance(mp_pick_ret.get("last_active_drawing"), dict):
+        geom_d = mp_pick_ret["last_active_drawing"].get("geometry")
+        if isinstance(geom_d, dict) and geom_d.get("type") in ("Polygon", "MultiPolygon"):
+            st.session_state["ws5_mp_drawn_poly"] = geom_d
+            drawn_poly_saved = geom_d
+
+    # Handle map click -> add candidate station
+    if isinstance(mp_pick_ret, dict) and isinstance(mp_pick_ret.get("last_clicked"), dict):
+        clk_lat = mp_pick_ret["last_clicked"].get("lat")
+        clk_lon = mp_pick_ret["last_clicked"].get("lng")
+        if clk_lat is not None and clk_lon is not None:
+            clk_sig = (round(float(clk_lat), 6), round(float(clk_lon), 6))
+            if clk_sig != st.session_state.get("ws5_mp_last_click"):
+                st.session_state["ws5_mp_last_click"] = clk_sig
+                pts.append({"id": f"T{len(pts) + 1}", "lat": clk_sig[0], "lon": clk_sig[1], "h_inst_m": 1.60})
+                st.session_state["ws5_mp_points"] = pts
+                st.rerun()
+
+    # Polygon candidate grid generator controls
+    if isinstance(drawn_poly_saved, dict):
+        pg1, pg2 = st.columns([1.4, 2.0], vertical_alignment="bottom")
+        with pg1:
+            n_grid_pts = st.slider(
+                "Število kandidatk v poligonu" if lang == "sl" else "Candidate stations in polygon",
+                min_value=4,
+                max_value=9,
+                value=6,
+                step=1,
+                key="ws5_mp_poly_n_pts",
+            )
+        with pg2:
+            if st.button(
+                "📐 Generiraj mrežo kandidatk v območju" if lang == "sl" else "📐 Generate candidate grid in area",
+                type="secondary",
+                width="stretch",
+                key="ws5_mp_gen_poly_btn",
+            ):
+                gen_pts = generate_candidate_points_in_polygon(drawn_poly_saved, n_points=int(n_grid_pts), h_inst_m=1.60)
+                if gen_pts:
+                    st.session_state["ws5_mp_points"] = gen_pts
+                    st.session_state.pop("ws5_mp_result", None)
+                    st.rerun()
+
+    # Editable coordinate table + optional bulk paste expander
+    with st.expander(
+        "📋 Prilepi seznam koordinat (T1, lat, lon ali T1, E, N v D96/TM)"
+        if lang == "sl"
+        else "📋 Paste coordinate list (T1, lat, lon or T1, E, N in D96/TM)",
+        expanded=False,
+    ):
+        paste_txt = st.text_area(
+            "Vsaka vrstica: Oznaka, Lat/E, Lon/N [, višina_m]" if lang == "sl" else "One per line: ID, Lat/E, Lon/N [, h_m]",
+            placeholder="T1, 46.15080, 15.04920, 1.60\nT2, 46.15060, 15.05070, 1.60",
+            height=90,
+            key="ws5_mp_paste_area",
+        )
+        if st.button("📥 Uvozi prilepljene točke" if lang == "sl" else "📥 Import pasted points", key="ws5_mp_import_paste_btn"):
+            imported: list[dict[str, Any]] = []
+            for raw_line in str(paste_txt or "").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = [x.strip() for x in re.split(r"[,;\t]+", line) if x.strip()]
+                if len(parts) < 2:
+                    continue
+                try:
+                    # Support either (ID, v1, v2 [, h]) or (v1, v2 [, h])
+                    try:
+                        float(parts[0])
+                        pid = f"T{len(imported) + 1}"
+                        v1, v2 = float(parts[0]), float(parts[1])
+                        hi = float(parts[2]) if len(parts) >= 3 else 1.60
+                    except ValueError:
+                        pid = parts[0]
+                        v1, v2 = float(parts[1]), float(parts[2])
+                        hi = float(parts[3]) if len(parts) >= 4 else 1.60
+                    if v1 > 1000.0 and v2 > 1000.0:
+                        lon_c, lat_c = transform_coords(v1, v2, EPSG_D96TM, EPSG_WGS84)
+                    else:
+                        lat_c, lon_c = v1, v2
+                    imported.append({"id": pid, "lat": round(float(lat_c), 6), "lon": round(float(lon_c), 6), "h_inst_m": round(float(hi), 2)})
+                except Exception:
+                    continue
+            if imported:
+                st.session_state["ws5_mp_points"] = imported
+                st.session_state.pop("ws5_mp_result", None)
+                st.rerun()
+
+    if pts:
+        rows_ed: list[dict[str, Any]] = []
+        for p in pts:
+            if mp_crs_mode == "D96/TM":
+                pe, pn = transform_coords(float(p["lon"]), float(p["lat"]), EPSG_WGS84, EPSG_D96TM)
+                rows_ed.append({"Oznaka": p["id"], "E [m]": round(float(pe), 2), "N [m]": round(float(pn), 2), "Višina inst./prizme [m]": float(p.get("h_inst_m", 1.60))})
+            else:
+                rows_ed.append({"Oznaka": p["id"], "Lat [°]": float(p["lat"]), "Lon [°]": float(p["lon"]), "Višina inst./prizme [m]": float(p.get("h_inst_m", 1.60))})
+        df_ed = pd.DataFrame(rows_ed)
+        edited_df = st.data_editor(
+            df_ed,
+            num_rows="dynamic",
+            width="stretch",
+            hide_index=True,
+            key=f"ws5_mp_data_editor_{mp_crs_mode}",
+        )
+        # Sync edits back into session_state
+        synced_pts: list[dict[str, Any]] = []
+        for idx_r, row in edited_df.iterrows():
+            try:
+                pid = str(row.get("Oznaka") or f"T{len(synced_pts) + 1}").strip() or f"T{len(synced_pts) + 1}"
+                hi = float(row.get("Višina inst./prizme [m]") or 1.60)
+                if mp_crs_mode == "D96/TM":
+                    v_e = float(row["E [m]"])
+                    v_n = float(row["N [m]"])
+                    lon_s, lat_s = transform_coords(v_e, v_n, EPSG_D96TM, EPSG_WGS84)
+                else:
+                    lat_s = float(row["Lat [°]"])
+                    lon_s = float(row["Lon [°]"])
+                if math.isfinite(lat_s) and math.isfinite(lon_s):
+                    synced_pts.append({"id": pid, "lat": round(lat_s, 6), "lon": round(lon_s, 6), "h_inst_m": round(max(0.2, min(15.0, hi)), 2)})
+            except Exception:
+                continue
+        if synced_pts != pts:
+            st.session_state["ws5_mp_points"] = synced_pts
+            pts = synced_pts
+
+    # Analysis parameters + Run button
+    mp_c1, mp_c2, mp_c3 = st.columns([1.2, 1.8, 1.5], vertical_alignment="bottom")
+    with mp_c1:
+        mp_cutoff = st.slider(
+            "Elevacijska maska [°]" if lang == "sl" else "Elevation cutoff [°]",
+            min_value=5,
+            max_value=30,
+            value=15,
+            step=1,
+            key="ws5_mp_cutoff",
+        )
+    with mp_c2:
+        mp_consts = st.multiselect(
+            "GNSS konstelacije" if lang == "sl" else "GNSS constellations",
+            options=list(GNSS_CONSTELLATIONS),
+            default=list(GNSS_CONSTELLATIONS),
+            key="ws5_mp_consts",
+        )
+    with mp_c3:
+        mp_auto_lidar = st.toggle(
+            "🏔️ GURS/ARSO LiDAR (2 m)" if lang == "sl" else "🏔️ GURS/ARSO LiDAR (2 m)",
+            value=True,
+            key="ws5_mp_auto_lidar",
+        )
+
+    run_mp_clicked = st.button(
+        "🚀 Analiziraj večtočkovno GNSS mrežo in 3D tahimetrično vidnost"
+        if lang == "sl"
+        else "🚀 Analyze Multi-Point GNSS Network & 3D Tachymetry LoS",
+        type="primary",
+        width="stretch",
+        disabled=(len(pts) < 2),
+        key="ws5_mp_run_btn",
+    )
+    if len(pts) < 2:
+        st.info(
+            "Dodajte vsaj 2 točki (kliknite na zemljevid, narišite poligon ali kliknite gumb za primer 4 točk)."
+            if lang == "sl"
+            else "Add at least 2 stations (click the map, draw a polygon, or load the 4-point example)."
+        )
+
+    if run_mp_clicked and len(pts) >= 2:
+        with st.status(
+            "Izvajam večtočkovno GNSS in 3D tahimetrično analizo..." if lang == "sl" else "Running multi-point GNSS & 3D LoS analysis...",
+            expanded=True,
+        ) as mp_st:
+            try:
+                mp_out = analyze_multipoint_gnss_and_los(
+                    pts,
+                    dt_utc=_dt_mp.now(_tz_mp.utc),
+                    elev_mask_deg=float(mp_cutoff),
+                    constellations=mp_consts or list(GNSS_CONSTELLATIONS),
+                    auto_lidar=bool(mp_auto_lidar),
+                    progress_cb=lambda _p, m: mp_st.write(f"• {m}"),
+                )
+                st.session_state["ws5_mp_result"] = mp_out
+                mp_st.update(
+                    label="Večtočkovna GNSS in tahimetrična analiza zaključena" if lang == "sl" else "Multi-point GNSS & LoS complete",
+                    state="complete",
+                    expanded=False,
+                )
+            except Exception as mp_exc:
+                mp_st.update(label="Napaka pri večtočkovni analizi" if lang == "sl" else "Multi-point analysis error", state="error", expanded=False)
+                st.error(str(mp_exc))
+
+    mp_res = st.session_state.get("ws5_mp_result")
+    if isinstance(mp_res, dict) and mp_res.get("ok"):
+        st.divider()
+        # Model & LiDAR status badge
+        if mp_res.get("lidar_status") in ("ok", "partial") and mp_res.get("lidar_tiles_loaded"):
+            st.success(f"🏔️ GURS/ARSO LiDAR (2 m nDSM) aktiven — listi: {', '.join(mp_res['lidar_tiles_loaded'])}")
+        elif mp_res.get("lidar_status") == "failed" and mp_res.get("lidar_diagnostic"):
+            st.warning(f"🏔️ {mp_res['lidar_diagnostic']}")
+        st.caption(f"🛰️ {mp_res.get('model_source_sl', '')} | CRS: `{mp_res.get('target_epsg', 'EPSG:3794')}`")
+
+        # Network Connectivity & Backsight Banner
+        conn = mp_res.get("connectivity") or {}
+        if conn.get("is_connected"):
+            st.success(
+                f"✅ **Povezana poligonska mreža:** vse točke ({conn.get('n_stations')}) imajo vsaj eno optično orientacijsko točko "
+                f"(vidnih parov: **{conn.get('n_clear_pairs')} / {conn.get('n_pairs')}**)."
+                if lang == "sl"
+                else f"✅ **Connected optical traverse:** all {conn.get('n_stations')} stations have at least one clear backsight "
+                f"(clear pairs: **{conn.get('n_clear_pairs')} / {conn.get('n_pairs')}**)."
+            )
+        else:
+            iso_list = conn.get("isolated_stations") or []
+            iso_txt = ", ".join(iso_list) if iso_list else ("ločeni podskupini" if lang == "sl" else "disconnected clusters")
+            st.warning(
+                f"⚠️ **Mreža ni v celoti optično povezana** (vidnih parov: **{conn.get('n_clear_pairs')} / {conn.get('n_pairs')}**; "
+                f"brez orientacijske točke: **{iso_txt}**) — za izolirane točke predvidite ekscentrično GNSS stojišče."
+                if lang == "sl"
+                else f"⚠️ **Network is not fully connected optically** (clear pairs: **{conn.get('n_clear_pairs')} / {conn.get('n_pairs')}**; "
+                f"no optical backsight: **{iso_txt}**) — establish an eccentric GNSS station for isolated points."
+            )
+
+        ecc_recs = conn.get("eccentric_recommendations") or []
+        if ecc_recs:
+            rec_parts = [f"**{r['target_id']}** (ocena {r['target_score']}) ← tahimeter iz **{r['eccentric_id']}** (ocena {r['eccentric_score']})" for r in ecc_recs]
+            st.info(("🎯 **Priporočena ekscentrična GNSS → tahimeter navezava:** " if lang == "sl" else "🎯 **Recommended eccentric GNSS → total station tie-in:** ") + " · ".join(rec_parts))
+
+        # Interactive Result Map with numbered color-coded stations & 3D LoS sightlines
+        m_res = folium.Map(
+            location=[float(mp_res["center_lat"]), float(mp_res["center_lon"])],
+            zoom_start=16,
+            tiles=None,
+            control_scale=True,
+            scrollWheelZoom=True,
+            max_zoom=20,
+        )
+        Fullscreen(position="topleft").add_to(m_res)
+        _add_standard_basemaps(m_res, active_key="satellite", lang=lang)
+
+        los_fg = folium.FeatureGroup(
+            name="🔭 Tahimetrična vidnost (Line-of-Sight)" if lang == "sl" else "🔭 Tachymetry Visibility (Line-of-Sight)",
+            show=True,
+        )
+        for pair in mp_res.get("los_pairs") or []:
+            is_clr = bool(pair.get("vidno"))
+            if is_clr:
+                tip = (
+                    f"{pair['pair_label']}: Vidno — razdalja {pair['dist_m']:.1f} m, odmik nad ovirami +{pair['min_clearance_m']:.2f} m"
+                    if lang == "sl"
+                    else f"{pair['pair_label']}: Clear — distance {pair['dist_m']:.1f} m, min clearance +{pair['min_clearance_m']:.2f} m"
+                )
+            else:
+                tip = (
+                    f"{pair['pair_label']}: Zakrito — ovira ({pair['block_type_sl']}) na {pair['block_dist_m']:.1f} m, presega vizuro za {pair['block_excess_m']:.2f} m"
+                    if lang == "sl"
+                    else f"{pair['pair_label']}: Blocked — {pair['block_type_en']} at {pair['block_dist_m']:.1f} m, exceeds sightline by {pair['block_excess_m']:.2f} m"
+                )
+            folium.PolyLine(
+                locations=[[pair["from_lat"], pair["from_lon"]], [pair["to_lat"], pair["to_lon"]]],
+                color="#16A34A" if is_clr else "#DC2626",
+                weight=3.2 if is_clr else 2.4,
+                opacity=0.90 if is_clr else 0.78,
+                dash_array=None if is_clr else "7 6",
+                tooltip=tip,
+            ).add_to(los_fg)
+        los_fg.add_to(m_res)
+
+        for s in mp_res.get("stations") or []:
+            sc = int(s["score"])
+            bg_c = "#16A34A" if sc >= 80 else ("#D97706" if sc >= 55 else "#DC2626")
+            pop_html = (
+                f"<div style='font-family:sans-serif;font-size:12px;min-width:190px;'>"
+                f"<b>#{s['rank']} {html.escape(str(s['id']))}</b> — Ocena <b>{sc}/100</b><br>"
+                f"SVF: <b>{s['svf_pct']:.1f}%</b> · PDOP (24h): <b>{s['mean_pdop_24h']:.2f}</b><br>"
+                f"H = {s['h_ground_m']:.1f} m (h<sub>inst</sub> = {s['h_inst_m']:.2f} m)<br>"
+                f"<i>{html.escape(str(s['method_sl' if lang == 'sl' else 'method_en']))}</i></div>"
+            )
+            folium.Marker(
+                location=[float(s["lat"]), float(s["lon"])],
+                popup=folium.Popup(pop_html, max_width=260),
+                tooltip=f"{s['id']} · Ocena {sc}/100 · SVF {s['svf_pct']:.0f}% · PDOP {s['mean_pdop_24h']:.2f}",
+                icon=folium.DivIcon(
+                    html=(
+                        f'<div style="background:{bg_c};color:#fff;font-weight:800;font-size:11px;'
+                        f'border:2.5px solid #fff;border-radius:50%;width:28px;height:28px;'
+                        f'display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4);">'
+                        f'{html.escape(str(s["id"]))}</div>'
+                    )
+                ),
+            ).add_to(m_res)
+
+        folium.LayerControl(position="topright", collapsed=True).add_to(m_res)
+        st_folium(m_res, height=430, use_container_width=True, returned_objects=[], key="ws5_mp_result_map")
+
+        # Ranked Station Table
+        st.markdown("#### 🏆 Razvrstitev stojišč po GNSS kakovosti" if lang == "sl" else "#### 🏆 Station Ranking by GNSS Quality")
+        st_rows = []
+        for s in mp_res.get("stations") or []:
+            st_rows.append(
+                {
+                    "Rang" if lang == "sl" else "Rank": f"#{s['rank']}",
+                    "Točka" if lang == "sl" else "Station": s["id"],
+                    "Koordinate (WGS84)" if lang == "sl" else "Coordinates (WGS84)": f"{s['lat']:.6f}, {s['lon']:.6f}",
+                    "Višina [m]" if lang == "sl" else "Elev [m]": s["h_ground_m"],
+                    "Odprto nebo SVF [%]" if lang == "sl" else "Open-Sky SVF [%]": s["svf_pct"],
+                    "PDOP": s["mean_pdop_24h"],
+                    "Ocena [0–100]" if lang == "sl" else "Score [0–100]": s["score"],
+                    "Priporočena metoda" if lang == "sl" else "Recommended method": s["method_sl" if lang == "sl" else "method_en"],
+                }
+            )
+        st.dataframe(pd.DataFrame(st_rows), width="stretch", hide_index=True)
+
+        # Tachymetry LoS Matrix Table
+        st.markdown(
+            "#### 🔭 Tahimetrična vidnost (3D Line-of-Sight med pari točk)"
+            if lang == "sl"
+            else "#### 🔭 Tachymetry Visibility (3D Line-of-Sight Between Station Pairs)"
+        )
+        los_rows = []
+        for p in mp_res.get("los_pairs") or []:
+            if p["vidno"]:
+                vis_lbl = "🟢 Vidno" if lang == "sl" else "🟢 Clear"
+                det_lbl = f"+{p['min_clearance_m']:.2f} m"
+            else:
+                vis_lbl = "🔴 Zakrito" if lang == "sl" else "🔴 Blocked"
+                det_lbl = (
+                    f"{p['block_type_sl']} na {p['block_dist_m']:.1f} m (+{p['block_excess_m']:.2f} m nad vizuro)"
+                    if lang == "sl"
+                    else f"{p['block_type_en']} at {p['block_dist_m']:.1f} m (+{p['block_excess_m']:.2f} m above ray)"
+                )
+            los_rows.append(
+                {
+                    "Par točk" if lang == "sl" else "Station pair": p["pair_label"],
+                    "Dolžina [m]" if lang == "sl" else "Distance [m]": p["dist_m"],
+                    "Optična vidnost" if lang == "sl" else "Optical LoS": vis_lbl,
+                    "Najmanjši odmik / Ovira" if lang == "sl" else "Min Clearance / Obstruction": det_lbl,
+                }
+            )
+        st.dataframe(pd.DataFrame(los_rows), width="stretch", hide_index=True)
+
+        # AI Assistant Handoff Button
+        if st.button(
+            "🤖 Vprašaj AI Pomočnika o tej večtočkovni mreži"
+            if lang == "sl"
+            else "🤖 Ask AI Assistant about this multi-point network",
+            type="secondary",
+            width="stretch",
+            key="ws5_mp_ask_ai_btn",
+        ):
+            st.session_state["ai_pending_chat_prompt"] = build_multipoint_ai_summary(mp_res, lang=lang)
+            st.session_state["pending_workspace"] = "ws_ai"
+            st.rerun()
+
+
 def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") -> None:
     """Render a compact geodetic RTK/SIGNAL vs. Static strategy, Multipath Risk & Site Score (0–100) card."""
     g_sum = gnss_res.get("summary") or {}
@@ -20355,6 +20843,22 @@ def main() -> None:
         g_lat_cur = float(st.session_state["gnss_sta_lat"])
         g_lon_cur = float(st.session_state["gnss_sta_lon"])
         g_loc_cur = str(st.session_state.get("gnss_location_name") or "").strip()
+
+        _gnss_mode_opts = ["single", "multi"]
+        _gnss_plan_mode = st.radio(
+            "Način načrtovanja izmere" if lang == "sl" else "Survey planning mode",
+            options=_gnss_mode_opts,
+            format_func=lambda m: (
+                t("gnss_mode_single", lang=lang) if m == "single" else t("gnss_mode_multi", lang=lang)
+            ),
+            horizontal=True,
+            label_visibility="collapsed",
+            key="ws5_gnss_plan_mode",
+        )
+        if _gnss_plan_mode == "multi":
+            _render_ws_gnss_multipoint_mode(g_lat_cur, g_lon_cur, lang=lang)
+            _inject_tablet_no_keyboard_js()
+            return
 
         # 1. Instant Non-Blocking Ephemeris & Space Weather Status Strip (ZERO blocking HTTP calls on mount!)
         tle_refresh_clicked = False

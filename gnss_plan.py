@@ -5559,3 +5559,738 @@ def build_gnss_field_report_txt(
         )
     return ("\n".join(lines) + "\n").encode("utf-8")
 
+
+# ---------------------------------------------------------------------------
+# 6. Phase 4: Multi-Point GNSS Planning & 3D Tachymetry Line-of-Sight (LoS)
+# ---------------------------------------------------------------------------
+_R_EARTH_EFF_M: float = 6_371_000.0 / (1.0 - 0.13)  # Effective Earth radius with standard optical refraction k = 0.13
+
+
+def generate_candidate_points_in_polygon(
+    polygon_geojson_4326: dict[str, Any],
+    *,
+    n_points: int = 6,
+    h_inst_m: float = 1.60,
+) -> list[dict[str, Any]]:
+    """Generate ``n_points`` (4–9) evenly distributed candidate GNSS/tachymetry stations inside a WGS84 polygon."""
+    from shapely.geometry import Point as _ShpPoint, shape as _shp_shape
+
+    geom_raw = polygon_geojson_4326.get("geometry") if isinstance(polygon_geojson_4326, dict) and "geometry" in polygon_geojson_4326 else polygon_geojson_4326
+    poly = _shp_shape(geom_raw)
+    if poly.is_empty or poly.area <= 0:
+        return []
+
+    target_n = max(2, min(16, int(n_points)))
+    minx, miny, maxx, maxy = poly.bounds
+    c_lat = 0.5 * (miny + maxy)
+    c_lon = 0.5 * (minx + maxx)
+    epsg_m, _ = get_best_metric_crs(c_lat, c_lon, mode="auto")
+
+    # Project polygon bounds to metric CRS and sample regular grid inside polygon
+    sw_e, sw_n = transform_coords(minx, miny, EPSG_WGS84, epsg_m)
+    ne_e, ne_n = transform_coords(maxx, maxy, EPSG_WGS84, epsg_m)
+    span_e = max(10.0, ne_e - sw_e)
+    span_n = max(10.0, ne_n - sw_n)
+
+    # Oversample candidate grid, keep points strictly inside polygon, then pick well-spaced subset
+    grid_n = max(4, int(math.ceil(math.sqrt(target_n * 3.5))))
+    xs = np.linspace(sw_e + 0.08 * span_e, ne_e - 0.08 * span_e, grid_n)
+    ys = np.linspace(sw_n + 0.08 * span_n, ne_n - 0.08 * span_n, grid_n)
+    inside: list[tuple[float, float, float, float]] = []
+    for ye in ys:
+        for xe in xs:
+            lon_p, lat_p = transform_coords(float(xe), float(ye), epsg_m, EPSG_WGS84)
+            if poly.contains(_ShpPoint(lon_p, lat_p)):
+                inside.append((float(xe), float(ye), float(lat_p), float(lon_p)))
+
+    if not inside:
+        rep = poly.representative_point()
+        return [
+            {
+                "id": "T1",
+                "lat": round(float(rep.y), 6),
+                "lon": round(float(rep.x), 6),
+                "h_inst_m": round(float(h_inst_m), 2),
+            }
+        ]
+
+    # Farthest-point greedy selection starting from centroid-closest point for optimal spatial spread
+    arr_xy = np.array([(p[0], p[1]) for p in inside], dtype=np.float64)
+    cent = np.mean(arr_xy, axis=0)
+    first_idx = int(np.argmin(np.sum((arr_xy - cent) ** 2, axis=1)))
+    chosen_idx = [first_idx]
+    while len(chosen_idx) < min(target_n, len(inside)):
+        chosen_xy = arr_xy[chosen_idx]
+        d2 = np.min(np.sum((arr_xy[:, None, :] - chosen_xy[None, :, :]) ** 2, axis=2), axis=1)
+        d2[chosen_idx] = -1.0
+        nxt = int(np.argmax(d2))
+        if d2[nxt] <= 0:
+            break
+        chosen_idx.append(nxt)
+
+    # Order north-to-south, west-to-east for intuitive T1..Tn numbering
+    chosen_pts = [inside[i] for i in chosen_idx]
+    chosen_pts.sort(key=lambda p: (-round(p[1] / 25.0), p[0]))
+
+    return [
+        {
+            "id": f"T{i + 1}",
+            "lat": round(p[2], 6),
+            "lon": round(p[3], 6),
+            "h_inst_m": round(float(h_inst_m), 2),
+        }
+        for i, p in enumerate(chosen_pts)
+    ]
+
+
+def compute_3d_tachymetry_los(
+    e1: float,
+    n1: float,
+    h_inst1_m: float,
+    e2: float,
+    n2: float,
+    h_inst2_m: float,
+    ground_h_grid: np.ndarray,
+    obs_h_grid: np.ndarray,
+    obs_cls_grid: np.ndarray | None,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    *,
+    step_m: float = 2.0,
+    clearance_threshold_m: float = 0.35,
+    id1: str = "T1",
+    id2: str = "T2",
+) -> dict[str, Any]:
+    """Evaluate 3D optical Line-of-Sight (LoS) for tachymetry between two metric stations ``(e1, n1)`` and ``(e2, n2)``.
+
+    Samples the 3D sightline every ``step_m`` (default ``2.0 m``) between
+    ``Z_1 = H_ground(T1) + h_inst1`` and ``Z_2 = H_ground(T2) + h_inst2``,
+    including Earth curvature & standard optical refraction correction
+    ``-d*(D - d) / (2 * R_eff)``.
+    """
+    xv = np.asarray(x_coords, dtype=np.float64)
+    yv = np.asarray(y_coords, dtype=np.float64)
+    gh = np.asarray(ground_h_grid, dtype=np.float32)
+    oh = np.asarray(obs_h_grid, dtype=np.float32)
+    oc = np.asarray(obs_cls_grid, dtype=np.uint8) if obs_cls_grid is not None else np.zeros_like(oh, dtype=np.uint8)
+
+    dx = float(e2) - float(e1)
+    dy = float(n2) - float(n1)
+    dist_m = float(math.hypot(dx, dy))
+
+    def _sample_grid(grid: np.ndarray, ex: np.ndarray, ny_arr: np.ndarray) -> np.ndarray:
+        # Fast vectorized nearest/bilinear-safe index lookup supporting both ascending and descending y_coords
+        if xv.size >= 2:
+            x0, x1 = float(xv[0]), float(xv[-1])
+            fx = (ex - x0) / (x1 - x0) * (xv.size - 1) if x1 != x0 else np.zeros_like(ex)
+            ix = np.clip(np.rint(fx).astype(np.int64), 0, xv.size - 1)
+        else:
+            ix = np.zeros(ex.shape, dtype=np.int64)
+        if yv.size >= 2:
+            y0, y1 = float(yv[0]), float(yv[-1])
+            fy = (ny_arr - y0) / (y1 - y0) * (yv.size - 1) if y1 != y0 else np.zeros_like(ny_arr)
+            iy = np.clip(np.rint(fy).astype(np.int64), 0, yv.size - 1)
+        else:
+            iy = np.zeros(ny_arr.shape, dtype=np.int64)
+        return grid[iy, ix]
+
+    h_g1 = float(_sample_grid(gh, np.array([e1]), np.array([n1]))[0])
+    h_g2 = float(_sample_grid(gh, np.array([e2]), np.array([n2]))[0])
+    if not math.isfinite(h_g1):
+        h_g1 = 300.0
+    if not math.isfinite(h_g2):
+        h_g2 = h_g1
+
+    z1 = h_g1 + float(h_inst1_m)
+    z2 = h_g2 + float(h_inst2_m)
+
+    if dist_m < 4.0:
+        return {
+            "from_id": str(id1),
+            "to_id": str(id2),
+            "pair_label": f"{id1} ↔ {id2}",
+            "dist_m": round(dist_m, 1),
+            "vidno": True,
+            "min_clearance_m": round(min(float(h_inst1_m), float(h_inst2_m)), 2),
+            "block_dist_m": None,
+            "block_excess_m": 0.0,
+            "block_type": None,
+            "block_type_sl": "—",
+            "block_type_en": "—",
+            "z_start_m": round(z1, 2),
+            "z_end_m": round(z2, 2),
+        }
+
+    # Skip immediate 2.5 m around each tripod/prism so station-edge pixels never self-occlude
+    margin = min(2.5, 0.15 * dist_m)
+    n_samples = max(3, int(math.ceil((dist_m - 2.0 * margin) / max(0.5, float(step_m)))) + 1)
+    d_arr = np.linspace(margin, dist_m - margin, n_samples, dtype=np.float64)
+    frac = d_arr / dist_m
+    ex_s = float(e1) + dx * frac
+    ny_s = float(n1) + dy * frac
+
+    g_prof = _sample_grid(gh, ex_s, ny_s).astype(np.float64)
+    g_prof = np.where(np.isfinite(g_prof), g_prof, h_g1 + (h_g2 - h_g1) * frac)
+    o_prof = _sample_grid(oh, ex_s, ny_s).astype(np.float64)
+    o_prof = np.where(np.isfinite(o_prof), np.maximum(o_prof, 0.0), 0.0)
+    c_prof = _sample_grid(oc, ex_s, ny_s)
+
+    # Earth curvature & optical refraction correction: bulge lowers effective sightline relative to terrain
+    curv_corr = -(d_arr * (dist_m - d_arr)) / (2.0 * _R_EARTH_EFF_M)
+    z_los = z1 + (z2 - z1) * frac + curv_corr
+    z_surf = g_prof + o_prof
+    clearance = z_los - z_surf
+
+    idx_min = int(np.argmin(clearance))
+    min_clear = float(clearance[idx_min])
+    vidno = bool(min_clear > float(clearance_threshold_m))
+
+    block_dist: float | None = None
+    block_excess: float = 0.0
+    block_type: str | None = None
+    block_sl = "—"
+    block_en = "—"
+
+    if not vidno:
+        block_dist = round(float(d_arr[idx_min]), 1)
+        block_excess = round(max(0.0, float(-min_clear)), 2)
+        obs_here = float(o_prof[idx_min])
+        cls_here = int(c_prof[idx_min])
+        if obs_here >= 0.5:
+            if cls_here == 2:
+                block_type, block_sl, block_en = "stavba", "stavba", "building"
+            elif cls_here in (1, 3):
+                block_type, block_sl, block_en = "vegetacija", "vegetacija", "vegetation"
+            else:
+                block_type, block_sl, block_en = "ovira", "ovira (DMP)", "obstacle (DSM)"
+        else:
+            block_type, block_sl, block_en = "relief", "relief", "terrain"
+
+    return {
+        "from_id": str(id1),
+        "to_id": str(id2),
+        "pair_label": f"{id1} ↔ {id2}",
+        "dist_m": round(dist_m, 1),
+        "vidno": vidno,
+        "min_clearance_m": round(min_clear, 2),
+        "block_dist_m": block_dist,
+        "block_excess_m": block_excess,
+        "block_type": block_type,
+        "block_type_sl": block_sl,
+        "block_type_en": block_en,
+        "z_start_m": round(z1, 2),
+        "z_end_m": round(z2, 2),
+    }
+
+
+def _compute_network_connectivity(
+    stations_ranked: list[dict[str, Any]],
+    los_pairs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute graph connectivity, isolated stations, and recommended GNSS eccentric tie-in pairs."""
+    ids = [str(s["id"]) for s in stations_ranked]
+    adj: dict[str, list[str]] = {sid: [] for sid in ids}
+    for p in los_pairs:
+        if p.get("vidno"):
+            u, v = str(p["from_id"]), str(p["to_id"])
+            if u in adj and v in adj:
+                adj[u].append(v)
+                adj[v].append(u)
+
+    isolated = [sid for sid in ids if len(adj[sid]) == 0]
+    is_connected = False
+    if len(ids) >= 2:
+        visited: set[str] = set()
+        queue = [ids[0]]
+        while queue:
+            cur = queue.pop(0)
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for nb in adj[cur]:
+                if nb not in visited:
+                    queue.append(nb)
+        is_connected = len(visited) == len(ids)
+    elif len(ids) == 1:
+        is_connected = True
+
+    score_by_id = {str(s["id"]): int(s.get("score", 0)) for s in stations_ranked}
+    eccentric_recs: list[dict[str, Any]] = []
+    for s in stations_ranked:
+        sid = str(s["id"])
+        sc = int(s.get("score", 0))
+        if sc < 65 and adj.get(sid):
+            best_nb = max(adj[sid], key=lambda nb: score_by_id.get(nb, 0))
+            if score_by_id.get(best_nb, 0) >= 70:
+                eccentric_recs.append(
+                    {
+                        "target_id": sid,
+                        "target_score": sc,
+                        "eccentric_id": best_nb,
+                        "eccentric_score": score_by_id[best_nb],
+                    }
+                )
+
+    clear_cnt = sum(1 for p in los_pairs if p.get("vidno"))
+    return {
+        "n_stations": len(ids),
+        "n_pairs": len(los_pairs),
+        "n_clear_pairs": clear_cnt,
+        "n_blocked_pairs": len(los_pairs) - clear_cnt,
+        "is_connected": is_connected,
+        "isolated_stations": isolated,
+        "all_have_backsight": (len(isolated) == 0 and len(ids) >= 2),
+        "eccentric_recommendations": eccentric_recs,
+    }
+
+
+def analyze_multipoint_gnss_and_los(
+    points: list[dict[str, Any]],
+    dt_utc: datetime | None = None,
+    elev_mask_deg: float = 15.0,
+    constellations: Sequence[str] | None = None,
+    auto_lidar: bool = True,
+    *,
+    target_epsg: str | None = None,
+    lidar_data: dict[str, Any] | None = None,
+    prebuilt_grid: dict[str, Any] | None = None,
+    tz_name: str = "Europe/Ljubljana",
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> dict[str, Any]:
+    """Phase 4 Multi-Point GNSS Planning & 3D Tachymetry Line-of-Sight (LoS) engine.
+
+    Builds ONE shared unified 3D terrain + obstacle grid covering all stations (plus ±300 m buffer,
+    capped to 1500 × 1500 m), evaluates GNSS visibility/SVF/PDOP/score for every station ``T1..Tn``,
+    and computes 3D optical tachymetry Line-of-Sight between every station pair ``(Ti, Tj)``.
+    """
+    def _prog(pct: float, msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(float(pct), str(msg))
+            except Exception:
+                pass
+
+    if not points:
+        raise ValueError("Vsaj ena točka je obvezna za večtočkovno GNSS analizo.")
+
+    norm_pts: list[dict[str, Any]] = []
+    for idx, pt in enumerate(points):
+        pid = str(pt.get("id") or f"T{idx + 1}").strip() or f"T{idx + 1}"
+        lat_p = float(pt["lat"])
+        lon_p = float(pt["lon"])
+        h_i = float(pt.get("h_inst_m") or pt.get("ant_height_m") or 1.60)
+        norm_pts.append({"id": pid, "lat": lat_p, "lon": lon_p, "h_inst_m": max(0.2, min(15.0, h_i))})
+
+    c_lat = float(np.mean([p["lat"] for p in norm_pts]))
+    c_lon = float(np.mean([p["lon"] for p in norm_pts]))
+    if not target_epsg:
+        target_epsg, _ = get_best_metric_crs(c_lat, c_lon, mode="auto")
+
+    for p in norm_pts:
+        pe, pn = transform_coords(p["lon"], p["lat"], EPSG_WGS84, target_epsg)
+        p["e_m"] = float(pe)
+        p["n_m"] = float(pn)
+
+    es = np.array([p["e_m"] for p in norm_pts], dtype=np.float64)
+    ns = np.array([p["n_m"] for p in norm_pts], dtype=np.float64)
+    cent_e = float(0.5 * (es.min() + es.max()))
+    cent_n = float(0.5 * (ns.min() + ns.max()))
+    half_span = float(max(es.max() - es.min(), ns.max() - ns.min()) * 0.5)
+    # Shared bounding radius: stations half-span + 300 m buffer, capped at 750 m (1500 x 1500 m)
+    grid_radius_m = float(max(350.0, min(750.0, half_span + 300.0)))
+
+    sel_const = [c for c in (constellations or CONSTELLATIONS) if c in CONSTELLATIONS] or list(CONSTELLATIONS)
+    eff_dt_utc = dt_utc if isinstance(dt_utc, datetime) else datetime.now(timezone.utc)
+    if eff_dt_utc.tzinfo is None:
+        eff_dt_utc = eff_dt_utc.replace(tzinfo=timezone.utc)
+
+    # 1. Build ONE shared unified 3D terrain + obstacle grid
+    lidar_status = "disabled"
+    lidar_diagnostic = ""
+    lidar_tiles_loaded: list[str] = []
+    model_source_sl = "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m + Copernicus DEM"
+    open_sky_overlay_uri: str | None = None
+    open_sky_bounds_4326: list[list[float]] | None = None
+
+    if isinstance(prebuilt_grid, dict):
+        x_coords = np.asarray(prebuilt_grid["x_coords"], dtype=np.float64)
+        y_coords = np.asarray(prebuilt_grid["y_coords"], dtype=np.float64)
+        ground_h_grid = np.asarray(prebuilt_grid["ground_h_grid"], dtype=np.float32)
+        obs_h_grid = np.asarray(prebuilt_grid["obs_h_grid"], dtype=np.float32)
+        obs_cls_grid = np.asarray(
+            prebuilt_grid.get("obs_cls_grid", np.zeros_like(obs_h_grid, dtype=np.uint8)),
+            dtype=np.uint8,
+        )
+        terrain_mask_cent = np.zeros(N_AZ_SECTORS, dtype=np.float64)
+        model_source_sl = str(prebuilt_grid.get("source_label") or "Sintetični 3D model (test)")
+        use_live_tle_eff = bool(prebuilt_grid.get("use_live_tle", False))
+    else:
+        use_live_tle_eff = True
+        _prog(0.15, "Gradim skupno 3D mrežo terena in ovir za vse točke...")
+
+        # Optional GURS/ARSO LiDAR/WCS for Slovenia
+        eff_lidar = lidar_data
+        if eff_lidar is None and auto_lidar:
+            try:
+                from lidar_gurs import fetch_arso_lidar_tiles
+
+                auto_l = fetch_arso_lidar_tiles(c_lat, c_lon, radius_m=min(500.0, grid_radius_m), res_m=2.0)
+                if isinstance(auto_l, dict) and auto_l.get("ok"):
+                    eff_lidar = auto_l
+                    lidar_status = str(auto_l.get("lidar_status") or "ok")
+                    lidar_tiles_loaded = list(auto_l.get("tile_codes") or [])
+                elif isinstance(auto_l, dict):
+                    lidar_status = str(auto_l.get("lidar_status") or "failed")
+                    lidar_diagnostic = str(auto_l.get("lidar_diagnostic") or "")
+            except Exception as exc:
+                lidar_status = "failed"
+                lidar_diagnostic = str(exc)
+
+        # Copernicus DEM 30 m for distant terrain mask + ground elevation grid
+        terrain_mask_cent, dem_h_c, dem_ok, _ = fetch_copernicus_dem_mask_and_overlay(
+            c_lat, c_lon, ant_height_m=1.60, radius_m=5000.0, overlay_radius_m=1400.0
+        )
+
+        # Unified local obstacle grid via fetch_sentinel2_obstacle_mask (handles LiDAR + OSM + Meta/WRI + WorldCover)
+        _prog(0.40, "Združujem 3D ovire (stavbe, drevesa, krošnje) v skupno mrežo...")
+        s2_u = fetch_sentinel2_obstacle_mask(
+            c_lat,
+            c_lon,
+            ant_height_m=1.60,
+            radius_m=grid_radius_m,
+            target_epsg=target_epsg,
+            lidar_data=eff_lidar if (isinstance(eff_lidar, dict) and eff_lidar.get("ok")) else None,
+            lidar_dynamic_update=True,
+        )
+
+        if isinstance(s2_u, dict) and s2_u.get("ok") and s2_u.get("x_coords") is not None:
+            x_coords = np.asarray(s2_u["x_coords"], dtype=np.float64)
+            y_coords = np.asarray(s2_u["y_coords"], dtype=np.float64)
+            if s2_u.get("prebuilt_obs_h") is not None:
+                obs_h_grid = np.asarray(s2_u["prebuilt_obs_h"], dtype=np.float32)
+                obs_cls_grid = np.asarray(s2_u.get("obs_cls", np.zeros_like(obs_h_grid, dtype=np.uint8)), dtype=np.uint8)
+            else:
+                obs_h_grid, obs_cls_grid, _ = classify_surface_obstruction_heights(
+                    np.asarray(s2_u["ndvi_arr"], dtype=np.float32),
+                    np.asarray(s2_u["ndbi_arr"], dtype=np.float32),
+                    worldcover_arr=s2_u.get("worldcover_arr"),
+                    green_refl=s2_u.get("green_refl"),
+                    swir1_refl=s2_u.get("swir1_refl"),
+                    osm_bldg_h_arr=s2_u.get("osm_bldg_h_arr"),
+                    osm_available=bool(s2_u.get("osm_available", False)),
+                    osm_tree_h_arr=s2_u.get("osm_tree_h_arr"),
+                    meta_canopy_h_arr=s2_u.get("meta_canopy_h_arr"),
+                    cleared_canopy_mask=s2_u.get("cleared_canopy_mask"),
+                )
+            model_source_sl = f"{s2_u.get('landcover_source') or 'OSM + WorldCover 10 m'} + Copernicus DEM"
+            open_sky_bounds_4326 = s2_u.get("open_sky_bounds_4326")
+            if isinstance(eff_lidar, dict) and eff_lidar.get("ok") and eff_lidar.get("dmr_grid") is not None:
+                ground_h_grid = np.asarray(eff_lidar["dmr_grid"], dtype=np.float32)
+                if ground_h_grid.shape != obs_h_grid.shape:
+                    from PIL import Image
+
+                    im_g = Image.fromarray(ground_h_grid, mode="F").resize(
+                        (obs_h_grid.shape[1], obs_h_grid.shape[0]), resample=Image.Resampling.BILINEAR
+                    )
+                    ground_h_grid = np.asarray(im_g, dtype=np.float32)
+            else:
+                # Sample Copernicus DEM onto the exact (y_coords, x_coords) grid (or flat dem_h_c fallback)
+                ground_h_grid = np.full(obs_h_grid.shape, float(dem_h_c if dem_ok else 300.0), dtype=np.float32)
+                try:
+                    import planetary_computer as pc
+                    import pystac_client
+                    from odc.stac import load as odc_load
+
+                    sw_lon_g, sw_lat_g = transform_coords(float(x_coords.min()), float(y_coords.min()), target_epsg, EPSG_WGS84)
+                    ne_lon_g, ne_lat_g = transform_coords(float(x_coords.max()), float(y_coords.max()), target_epsg, EPSG_WGS84)
+                    cat_d = pystac_client.Client.open(
+                        "https://planetarycomputer.microsoft.com/api/stac/v1",
+                        modifier=pc.sign_inplace,
+                    )
+                    items_d = list(cat_d.search(collections=["cop-dem-glo-30"], bbox=[sw_lon_g - 0.005, sw_lat_g - 0.005, ne_lon_g + 0.005, ne_lat_g + 0.005], max_items=4).items())
+                    if items_d:
+                        ds_d = odc_load(items_d, bands=["data"], bbox=[sw_lon_g - 0.002, sw_lat_g - 0.002, ne_lon_g + 0.002, ne_lat_g + 0.002], crs=target_epsg, resolution=30.0)
+                        da_d = ds_d["data"].isel(time=0).compute()
+                        da_i = da_d.interp(x=x_coords, y=y_coords, method="linear")
+                        arr_g = np.asarray(da_i.values, dtype=np.float32)
+                        if arr_g.shape == obs_h_grid.shape and np.any(np.isfinite(arr_g)):
+                            med_g = float(np.nanmedian(arr_g))
+                            ground_h_grid = np.where(np.isfinite(arr_g), arr_g, med_g).astype(np.float32)
+                except Exception:
+                    pass
+        else:
+            # Pure OSM + flat DEM fallback when Sentinel-2 STAC is unavailable
+            res_fb = 5.0
+            x_coords = np.arange(cent_e - grid_radius_m, cent_e + grid_radius_m + 1e-6, res_fb, dtype=np.float64)
+            y_coords = np.arange(cent_n + grid_radius_m, cent_n - grid_radius_m - 1e-6, -res_fb, dtype=np.float64)
+            obs_h_grid = np.zeros((y_coords.size, x_coords.size), dtype=np.float32)
+            obs_cls_grid = np.zeros((y_coords.size, x_coords.size), dtype=np.uint8)
+            ground_h_grid = np.full(obs_h_grid.shape, float(dem_h_c if dem_ok else 300.0), dtype=np.float32)
+            osm_fb = _fetch_osm_obstacles(c_lat, c_lon, radius_m=min(600.0, grid_radius_m))
+            if isinstance(osm_fb, dict) and osm_fb.get("ok"):
+                _, _, b_h, _ = _rasterize_osm_buildings_5m(
+                    osm_fb.get("buildings") or [], cent_e, cent_n, target_epsg, radius_m=grid_radius_m, res_m=res_fb
+                )
+                if b_h.shape == obs_h_grid.shape:
+                    obs_h_grid = np.maximum(obs_h_grid, b_h)
+                    obs_cls_grid[b_h > 0] = 2
+            sw_lon_g, sw_lat_g = transform_coords(float(x_coords.min()), float(y_coords.min()), target_epsg, EPSG_WGS84)
+            ne_lon_g, ne_lat_g = transform_coords(float(x_coords.max()), float(y_coords.max()), target_epsg, EPSG_WGS84)
+            open_sky_bounds_4326 = [[float(sw_lat_g), float(sw_lon_g)], [float(ne_lat_g), float(ne_lon_g)]]
+
+    # 2. Propagate 24h SGP4 orbits ONCE at network centroid (24 hourly epochs + current epoch)
+    _prog(0.62, "Računam 24-urne SGP4 tirnice satelitov za vse postaje...")
+    tle_cat = fetch_gnss_tle_catalog(sel_const) if use_live_tle_eff else {
+        "tles": {},
+        "source_name": "Nominalna Walker konstelacija (offline)",
+        "source_kind": "nominal_walker",
+    }
+    day_start_utc = datetime(eff_dt_utc.year, eff_dt_utc.month, eff_dt_utc.day, 0, 0, tzinfo=timezone.utc)
+    epochs_24h = [day_start_utc + timedelta(hours=h) for h in range(24)]
+    epochs_all = [eff_dt_utc] + epochs_24h
+    mean_g_h = float(np.nanmedian(ground_h_grid)) if ground_h_grid.size else 300.0
+    sats_by_ep, orbit_src = propagate_gnss_constellations(
+        sel_const,
+        lat_deg=c_lat,
+        lon_deg=c_lon,
+        h_m=mean_g_h + 1.60,
+        epochs_utc=epochs_all,
+        use_live_tle=use_live_tle_eff,
+        tle_catalog=tle_cat,
+    )
+
+    # 3. Per-station GNSS evaluation (SVF, PDOP/HDOP/VDOP, score 0-100, multipath, method)
+    _prog(0.78, "Ocenjujem SVF, DOP in večpotnost za posamezne točke...")
+    zeros_f = np.zeros(obs_h_grid.shape, dtype=np.float32)
+    stations_out: list[dict[str, Any]] = []
+    in_slo = is_in_slovenia(c_lat, c_lon)
+
+    for p in norm_pts:
+        pe, pn, h_inst = float(p["e_m"]), float(p["n_m"]), float(p["h_inst_m"])
+        ix0 = int(np.argmin(np.abs(x_coords - pe))) if x_coords.size else 0
+        iy0 = int(np.argmin(np.abs(y_coords - pn))) if y_coords.size else 0
+        h_ground_p = float(ground_h_grid[iy0, ix0]) if np.isfinite(ground_h_grid[iy0, ix0]) else mean_g_h
+
+        # Local 360° horizon obstruction mask at this station using the unified 3D obstacle grid
+        obs_mask_p, _ = compute_obstacle_mask_from_s2_indices(
+            zeros_f,
+            zeros_f,
+            x_coords,
+            y_coords,
+            pe,
+            pn,
+            ant_height_m=h_inst,
+            min_dist_m=2.0,
+            max_dist_m=min(350.0, grid_radius_m),
+            prebuilt_obs_h=obs_h_grid,
+            prebuilt_obs_cls=obs_cls_grid,
+        )
+        phys_mask_p = np.maximum(terrain_mask_cent, obs_mask_p)
+        total_mask_p = np.maximum(float(elev_mask_deg), phys_mask_p)
+
+        # Hemispherical Sky View Factor (SVF = mean(cos^2(theta_mask)))
+        svf_p = round(100.0 * float(np.mean(np.cos(np.deg2rad(np.clip(phys_mask_p, 0.0, 90.0))) ** 2)), 1)
+
+        # Current epoch & 24h DOP metrics
+        ep_pdops: list[float] = []
+        ep_hdops: list[float] = []
+        ep_vdops: list[float] = []
+        ep_nvis: list[int] = []
+        cur_pdop, cur_hdop, cur_vdop, cur_nvis = float("nan"), float("nan"), float("nan"), 0
+
+        for ep_idx, sat_list in enumerate(sats_by_ep):
+            vis_az: list[float] = []
+            vis_el: list[float] = []
+            for sat in sat_list:
+                el = float(sat["el_deg"])
+                az = float(sat["az_deg"])
+                sec = int((az % 360.0) // (360.0 / float(N_AZ_SECTORS))) % N_AZ_SECTORS
+                if el >= float(total_mask_p[sec]):
+                    vis_az.append(az)
+                    vis_el.append(el)
+            pdop_v, hdop_v, vdop_v, _gdop_v = compute_dop_from_az_el(vis_az, vis_el)
+            if ep_idx == 0:
+                cur_nvis = len(vis_az)
+                cur_pdop = float(pdop_v)
+                cur_hdop = float(hdop_v)
+                cur_vdop = float(vdop_v)
+            else:
+                ep_nvis.append(len(vis_az))
+                if math.isfinite(float(pdop_v)):
+                    ep_pdops.append(float(pdop_v))
+                if math.isfinite(float(hdop_v)):
+                    ep_hdops.append(float(hdop_v))
+                if math.isfinite(float(vdop_v)):
+                    ep_vdops.append(float(vdop_v))
+
+        mean_pdop_24 = round(float(np.mean(ep_pdops)), 2) if ep_pdops else (round(cur_pdop, 2) if math.isfinite(cur_pdop) else 9.99)
+        mean_hdop_24 = round(float(np.mean(ep_hdops)), 2) if ep_hdops else (round(cur_hdop, 2) if math.isfinite(cur_hdop) else 9.99)
+        mean_vdop_24 = round(float(np.mean(ep_vdops)), 2) if ep_vdops else (round(cur_vdop, 2) if math.isfinite(cur_vdop) else 9.99)
+        mean_nvis_24 = round(float(np.mean(ep_nvis)), 1) if ep_nvis else float(cur_nvis)
+
+        # Station GNSS score (0–100): SVF (55%) + PDOP quality (35%) + satellite redundancy (10%)
+        svf_term = np.clip((svf_p - 20.0) / 75.0, 0.0, 1.0) * 55.0
+        pdop_eff = cur_pdop if math.isfinite(cur_pdop) else mean_pdop_24
+        pdop_term = np.clip((5.0 - pdop_eff) / 3.8, 0.0, 1.0) * 35.0
+        sat_term = np.clip((mean_nvis_24 - 4.0) / 14.0, 0.0, 1.0) * 10.0
+        score = int(round(float(np.clip(svf_term + pdop_term + sat_term, 0.0, 100.0))))
+
+        if svf_p >= 75.0 and pdop_eff <= 2.2:
+            mp_risk_sl, mp_risk_en = "Nizko", "Low"
+            method_sl = "RTK (SIGNAL)" if in_slo else "RTK (NTRIP)"
+            method_en = "RTK (SIGNAL)" if in_slo else "RTK (NTRIP)"
+        elif svf_p >= 55.0 and pdop_eff <= 3.2:
+            mp_risk_sl, mp_risk_en = "Srednje", "Moderate"
+            method_sl = "Statična izmera (30–60 min) ali RTK + kontrola"
+            method_en = "Static (30–60 min) or RTK with check"
+        else:
+            mp_risk_sl, mp_risk_en = "Visoko", "High"
+            method_sl = "Ekscentrično GNSS + tahimeter (ali dolga statična)"
+            method_en = "Eccentric GNSS + total station (or long static)"
+
+        stations_out.append(
+            {
+                "id": p["id"],
+                "lat": round(p["lat"], 6),
+                "lon": round(p["lon"], 6),
+                "e_m": round(pe, 2),
+                "n_m": round(pn, 2),
+                "h_ground_m": round(h_ground_p, 1),
+                "h_inst_m": round(h_inst, 2),
+                "svf_pct": svf_p,
+                "pdop_now": round(cur_pdop, 2) if math.isfinite(cur_pdop) else None,
+                "hdop_now": round(cur_hdop, 2) if math.isfinite(cur_hdop) else None,
+                "vdop_now": round(cur_vdop, 2) if math.isfinite(cur_vdop) else None,
+                "n_sats_now": int(cur_nvis),
+                "mean_pdop_24h": mean_pdop_24,
+                "mean_hdop_24h": mean_hdop_24,
+                "mean_vdop_24h": mean_vdop_24,
+                "mean_sats_24h": mean_nvis_24,
+                "score": score,
+                "multipath_sl": mp_risk_sl,
+                "multipath_en": mp_risk_en,
+                "method_sl": method_sl,
+                "method_en": method_en,
+            }
+        )
+
+    # Rank stations by GNSS score descending (tie-break by SVF)
+    stations_ranked = sorted(stations_out, key=lambda s: (-int(s["score"]), -float(s["svf_pct"])))
+    for rank_i, st_d in enumerate(stations_ranked, start=1):
+        st_d["rank"] = rank_i
+
+    # 4. 3D Tachymetry Optical Line-of-Sight between ALL pairs (Ti, Tj), i < j
+    _prog(0.90, "Računam 3D tahimetrično optično vidnost (Line-of-Sight) med pari točk...")
+    los_pairs: list[dict[str, Any]] = []
+    los_matrix: dict[str, dict[str, bool]] = {p["id"]: {} for p in norm_pts}
+    for i in range(len(norm_pts)):
+        los_matrix[norm_pts[i]["id"]][norm_pts[i]["id"]] = True
+        for j in range(i + 1, len(norm_pts)):
+            pi, pj = norm_pts[i], norm_pts[j]
+            los_d = compute_3d_tachymetry_los(
+                pi["e_m"],
+                pi["n_m"],
+                pi["h_inst_m"],
+                pj["e_m"],
+                pj["n_m"],
+                pj["h_inst_m"],
+                ground_h_grid,
+                obs_h_grid,
+                obs_cls_grid,
+                x_coords,
+                y_coords,
+                step_m=2.0,
+                clearance_threshold_m=0.35,
+                id1=pi["id"],
+                id2=pj["id"],
+            )
+            los_d["from_lat"] = pi["lat"]
+            los_d["from_lon"] = pi["lon"]
+            los_d["to_lat"] = pj["lat"]
+            los_d["to_lon"] = pj["lon"]
+            los_pairs.append(los_d)
+            los_matrix[pi["id"]][pj["id"]] = bool(los_d["vidno"])
+            los_matrix[pj["id"]][pi["id"]] = bool(los_d["vidno"])
+
+    connectivity = _compute_network_connectivity(stations_ranked, los_pairs)
+    _prog(1.0, "Večtočkovna GNSS in tahimetrična analiza zaključena.")
+
+    return {
+        "ok": True,
+        "center_lat": c_lat,
+        "center_lon": c_lon,
+        "target_epsg": target_epsg,
+        "dt_utc": eff_dt_utc.isoformat(),
+        "elev_mask_deg": float(elev_mask_deg),
+        "constellations": sel_const,
+        "orbit_source": orbit_src,
+        "model_source_sl": model_source_sl,
+        "lidar_status": lidar_status,
+        "lidar_diagnostic": lidar_diagnostic,
+        "lidar_tiles_loaded": lidar_tiles_loaded,
+        "open_sky_overlay_uri": open_sky_overlay_uri,
+        "open_sky_bounds_4326": open_sky_bounds_4326,
+        "stations": stations_ranked,
+        "los_pairs": los_pairs,
+        "los_matrix": los_matrix,
+        "connectivity": connectivity,
+    }
+
+
+def build_multipoint_ai_summary(mp_res: dict[str, Any], *, lang: str = "sl") -> str:
+    """Build a concise structured text summary of multi-point GNSS + 3D LoS results for Workspace 5 AI Assistant."""
+    sts = mp_res.get("stations") or []
+    pairs = mp_res.get("los_pairs") or []
+    conn = mp_res.get("connectivity") or {}
+    lines: list[str] = []
+    if lang == "sl":
+        lines.append("Pripravi strokovni geodetski terenski načrt izmere za naslednjo večtočkovno GNSS + tahimetrično mrežo:")
+        lines.append(f"Model ovir: {mp_res.get('model_source_sl', '3D model')} | CRS: {mp_res.get('target_epsg', 'EPSG:3794')}")
+        lines.append("Stojišča (razvrščena po GNSS oceni):")
+        for s in sts:
+            lines.append(
+                f"  - {s['id']}: WGS84 ({s['lat']:.6f}, {s['lon']:.6f}), H={s['h_ground_m']} m, "
+                f"SVF={s['svf_pct']}%, PDOP={s['mean_pdop_24h']}, ocena={s['score']}/100, metoda={s['method_sl']}"
+            )
+        lines.append("Tahimetrična optična vidnost (3D Line-of-Sight):")
+        for p in pairs:
+            if p["vidno"]:
+                lines.append(f"  - {p['pair_label']} ({p['dist_m']} m): VIDNO (min. odmik +{p['min_clearance_m']} m)")
+            else:
+                lines.append(
+                    f"  - {p['pair_label']} ({p['dist_m']} m): ZAKRITO na {p['block_dist_m']} m "
+                    f"({p['block_type_sl']}, presega vizuro za {p['block_excess_m']} m)"
+                )
+        lines.append(
+            f"Povezanost mreže: {'povezana poligonska mreža' if conn.get('is_connected') else 'nepovezana mreža'}, "
+            f"vidnih parov {conn.get('n_clear_pairs', 0)}/{conn.get('n_pairs', 0)}, "
+            f"izolirane točke: {', '.join(conn.get('isolated_stations') or []) or 'brez'}."
+        )
+        lines.append("Predlagaj vrstni red meritev, katere točke izmeriti z RTK/statičnim GNSS kot osnovo in kako tahimetrično navezati zakrite točke.")
+    else:
+        lines.append("Prepare a professional geodetic field-survey plan for the following multi-point GNSS + tachymetry network:")
+        lines.append(f"Obstacle model: {mp_res.get('model_source_sl', '3D model')} | CRS: {mp_res.get('target_epsg', 'EPSG:3794')}")
+        lines.append("Stations (ranked by GNSS score):")
+        for s in sts:
+            lines.append(
+                f"  - {s['id']}: WGS84 ({s['lat']:.6f}, {s['lon']:.6f}), H={s['h_ground_m']} m, "
+                f"SVF={s['svf_pct']}%, PDOP={s['mean_pdop_24h']}, score={s['score']}/100, method={s['method_en']}"
+            )
+        lines.append("Tachymetry optical visibility (3D Line-of-Sight):")
+        for p in pairs:
+            if p["vidno"]:
+                lines.append(f"  - {p['pair_label']} ({p['dist_m']} m): CLEAR (min clearance +{p['min_clearance_m']} m)")
+            else:
+                lines.append(
+                    f"  - {p['pair_label']} ({p['dist_m']} m): BLOCKED at {p['block_dist_m']} m "
+                    f"({p['block_type_en']}, exceeds sightline by {p['block_excess_m']} m)"
+                )
+        lines.append(
+            f"Network connectivity: {'connected traverse' if conn.get('is_connected') else 'disconnected network'}, "
+            f"clear pairs {conn.get('n_clear_pairs', 0)}/{conn.get('n_pairs', 0)}, "
+            f"isolated stations: {', '.join(conn.get('isolated_stations') or []) or 'none'}."
+        )
+        lines.append("Recommend the survey sequence, which stations to establish with RTK/static GNSS, and how to tie in obstructed points via total station.")
+    return "\n".join(lines)
+
+

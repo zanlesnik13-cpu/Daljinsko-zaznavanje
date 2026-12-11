@@ -26,6 +26,20 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-11] — Faza 4: Večtočkovno GNSS načrtovanje in 3D tahimetrična optična vidnost (Line-of-Sight)
+
+### Dodano (`Added`)
+- **Preklop načina v okolju 4 (`📍 Ena točka` vs. `📐 Več točk / Območje izmere (GNSS + tahimeter)`):** privzeti enotočkovni način ostaja 100 % nespremenjen, večtočkovni način pa omogoča določitev kandidatk na 3 načine: klikanje na zemljevid / risanje poligona z generatorjem mreže kandidatk (`4–9` točk, `generate_candidate_points_in_polygon`), urejanje tabele (`st.data_editor` v WGS84 ali D96/TM z višino instrumenta/prizme, privzeto `1,60 m`) oziroma lepljenje koordinat ter 1-klik 4-točkovni demo primer.
+- **Večtočkovno GNSS in 3D tahimetrično jedro (`analyze_multipoint_gnss_and_los`, `compute_3d_tachymetry_los`):**
+  - Ena skupna 3D mreža terena in ovir (`±300 m` obrobje okoli vseh točk, do `1500 × 1500 m`) za hitro hkratno vrednotenje vseh točk `T1..Tn` (`SVF [%]`, 24-urni `PDOP`/`HDOP`/`VDOP`, ocena `0–100`, tveganje večpotnosti, priporočena metoda).
+  - Vektoriziran izračun 3D optične vidnosti (`Line-of-Sight`) na `2 m` koraku med vsemi pari `(Ti, Tj)` z upoštevanjem ukrivljenosti Zemlje in standardne optične refrakcije (`k = 0,13`), zaznavo najmanjšega odmika nad ovirami (`> 0,35 m`), razdalje in vrste ovire (`stavba` / `vegetacija` / `relief`) ter analizo povezanosti poligonske mreže in priporočil ekscentričnih GNSS navezav.
+- **Interaktivna večtočkovna karta, matrika vidnosti in prenos v AI pomočnika (`build_multipoint_ai_summary`):** barvno kodirane oštevilčene oznake (`T1..Tn`), preklopni sloj `🔭 Tahimetrična vidnost (Line-of-Sight)` (polne zelene / črtkane rdeče vizure), razvrstitvena tabela stojišč, tabela vidnosti parov in gumb `🤖 Vprašaj AI Pomočnika o tej večtočkovni mreži`.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-11] — 3-stopenjska vsedržavna veriga slovenskih virov LiDAR/DMP (`evode.gov.si` → GURS WCS `DMP` → `gis.arso.gov.si`)
 
 ### Dodano (`Added`)
