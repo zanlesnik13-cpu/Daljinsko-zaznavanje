@@ -26,6 +26,20 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-11] — 3-stopenjska vsedržavna veriga slovenskih virov LiDAR/DMP (`evode.gov.si` → GURS WCS `DMP` → `gis.arso.gov.si`)
+
+### Dodano (`Added`)
+- **Stopnja 1 (`_try_fetch_evode_lidar_tiles`):** samodejno preverjanje in pretočni prenos 1×1 km `.laz` listov (`D96/TM`) z `evode.gov.si` (najprej novejši Cikel 2, nato Cikel 1) z vljudno glavo `User-Agent`, `timeout=(6, 30)` in takojšnjim čiščenjem začasnih `.laz` datotek v `/tmp`.
+- **Stopnja 2 (`_try_fetch_gurs_wcs_ndsm`):** rastrski rezervni prenos izreza `700 × 700 m` (`±350 m`, `EPSG:3794`) digitalnega modela površja `DMP` (`SI.GURS.ZPDZ:DMP` / `DMP1`) prek javnega servisa **GURS WCS** (`ipi.eprostor.gov.si` / `prostor4.gov.si`), odštevanje `DMR` (WCS `DMR` ali morfološki teren) in tvorba `2 m` mreže `nDSM` (deluje tudi brez `lazrs`).
+
+### Izboljšano (`Changed / Improved`)
+- **Stopnja 3 (`gis.arso.gov.si`) in zgoščena diagnostika vseh 3 virov:** ohranjen obstoječi vzporedni prenos `.laz` listov z `gis.arso.gov.si` kot 3. poskus pred nemotenim preklopom na globalni model `OSM + Meta/WRI 1 m + WorldCover 10 m + Copernicus DEM`; ob nedosegljivosti vseh 3 strežnikov opozorilo izpiše natančen status vseh treh virov ter neposredno povezavo na novi portal GURS **CLSS 2023–2025** (`https://clss.si/`) za ročni prenos `nDMP.tif` ali `GKOT.laz`.
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-10] — Vljudno iskanje blokov ARSO LiDAR + sloj in status Meta/WRI Canopy Height (1 m)
 
 ### Dodano (`Added`)

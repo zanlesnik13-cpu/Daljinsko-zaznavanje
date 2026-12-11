@@ -32,7 +32,20 @@ logger = logging.getLogger(__name__)
 
 ARSO_LIDAR_PORTAL_URL: str = "https://gis.arso.gov.si/evode/profile.aspx?id=atlas_voda_Lidar@Arso"
 EPROSTOR_PORTAL_URL: str = "https://ipi.eprostor.gov.si/jgp/"
+CLSS_PORTAL_URL: str = "https://clss.si/"
 ARSO_GKOT_BASE_URL: str = "https://gis.arso.gov.si/lidar/gkot/laz"
+EVODE_LIDAR_CYCLE2_BASES: tuple[str, ...] = (
+    "https://evode.gov.si/lidar/cikel2/gkot/laz",
+    "https://www.evode.gov.si/lidar/cikel2/gkot/laz",
+)
+EVODE_LIDAR_CYCLE1_BASES: tuple[str, ...] = (
+    "https://evode.gov.si/lidar/gkot/laz",
+    "https://www.evode.gov.si/lidar/gkot/laz",
+)
+GURS_WCS_ENDPOINTS: tuple[str, ...] = (
+    "https://ipi.eprostor.gov.si/wcs-si-gurs-dts/wcs",
+    "https://prostor4.gov.si/ows2-m-pub/wcs",
+)
 _ARSO_BLOCK_MAP_PATH: pathlib.Path = pathlib.Path(__file__).resolve().parent / "arso_lidar_blocks_d96.json.gz"
 _ARSO_BLOCK_MAP_CACHE: dict[str, str] | None = None
 
@@ -295,6 +308,295 @@ def _check_laz_backend() -> tuple[bool, str, str]:
     return True, "", ""
 
 
+def _stream_laz_to_path(
+    url: str,
+    dest: pathlib.Path,
+    *,
+    timeout: tuple[float, float] = (6.0, 30.0),
+    max_file_bytes: int = 65 * 1024 * 1024,
+) -> tuple[bool, int | None, str]:
+    """Stream a single ``.laz`` URL into ``dest``, verifying the ``LASF`` magic header."""
+    try:
+        with requests.get(url, headers=_ARSO_BROWSER_HEADERS, timeout=timeout, stream=True) as r:
+            st_code = int(r.status_code)
+            if st_code != 200:
+                return False, st_code, f"HTTP {st_code}"
+            ctype = str(r.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype:
+                return False, st_code, f"HTML namesto .laz (HTTP {st_code})"
+            total = 0
+            first_chunk = True
+            valid_lasf = False
+            with open(dest, "wb") as fp:
+                for chunk in r.iter_content(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    if first_chunk:
+                        first_chunk = False
+                        if not chunk.startswith(b"LASF"):
+                            return False, st_code, "ni veljavna LASF datoteka"
+                        valid_lasf = True
+                    total += len(chunk)
+                    if total > max_file_bytes:
+                        return False, st_code, "presega 65 MB"
+                    fp.write(chunk)
+            if valid_lasf and dest.exists() and dest.stat().st_size > 256:
+                return True, st_code, ""
+            return False, st_code, "prazna datoteka"
+    except requests.exceptions.Timeout:
+        return False, None, "timeout"
+    except requests.exceptions.SSLError:
+        return False, None, "SSL napaka"
+    except requests.exceptions.RequestException as exc:
+        return False, None, type(exc).__name__
+    except Exception as exc:
+        return False, None, str(exc)[:60]
+
+
+def _try_fetch_evode_lidar_tiles(
+    t_info: dict[str, Any],
+    resolved_tiles: list[dict[str, str]],
+    *,
+    radius_m: float = 350.0,
+    res_m: float = 2.0,
+) -> tuple[dict[str, Any] | None, str]:
+    """Tier 1 nationwide LiDAR fetcher: probe/stream ``.laz`` (Cycle 2 first, then Cycle 1) from ``evode.gov.si``."""
+    sta_e = float(t_info["e_3794"])
+    sta_n = float(t_info["n_3794"])
+    primary_code = str(t_info["tile_code"])
+    primary_blok = str(t_info.get("blok") or "")
+
+    # Candidate URL templates for Cycle 2 (newer 2023–2025) first, then Cycle 1
+    def _urls_for_tile(t_code: str, t_blok: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for base in EVODE_LIDAR_CYCLE2_BASES:
+            out.append(("evode_c2", f"{base}/D96TM/{t_code}.laz"))
+            if t_blok:
+                out.append(("evode_c2", f"{base}/{t_blok}/D96TM/{t_code}.laz"))
+        for base in EVODE_LIDAR_CYCLE1_BASES:
+            if t_blok:
+                out.append(("evode_c1", f"{base}/{t_blok}/D96TM/{t_code}.laz"))
+        return out
+
+    # Fast probe on primary tile only (short 6s connect timeout) so dead/SSL-broken hosts fail over immediately
+    primary_rt = resolved_tiles[0] if resolved_tiles else {"tile_code": primary_code, "blok": primary_blok}
+    last_reason = "nedosegljiv"
+    winning_pattern: tuple[str, str] | None = None
+
+    with tempfile.TemporaryDirectory(prefix="geosat_evode_lidar_") as tmp_dir:
+        p_dest = pathlib.Path(tmp_dir) / f"{primary_rt['tile_code']}.laz"
+        for cycle_tag, p_url in _urls_for_tile(primary_rt["tile_code"], primary_rt.get("blok", "")):
+            ok, st_code, reason = _stream_laz_to_path(p_url, p_dest, timeout=(6.0, 30.0))
+            if ok:
+                winning_pattern = (cycle_tag, p_url.rsplit("/" + primary_rt["tile_code"] + ".laz", 1)[0])
+                break
+            last_reason = reason or (f"HTTP {st_code}" if st_code else "nedosegljiv")
+            # If SSL or connection error on host, skip remaining paths on same broken host
+            if "SSL" in last_reason or "Connection" in last_reason or st_code in (403, 503):
+                break
+
+        if winning_pattern is None:
+            return None, f"evode.gov.si ({last_reason})"
+
+        cycle_tag, base_dir_url = winning_pattern
+        tmp_paths: list[str] = [str(p_dest)]
+        downloaded_codes: list[str] = [primary_rt["tile_code"]]
+        failed_codes: list[str] = []
+
+        # Fetch remaining intersecting tiles in parallel using the confirmed working base path
+        rest_tiles = resolved_tiles[1:]
+        if rest_tiles:
+            def _dl_rest(rt: dict[str, str]) -> tuple[str, str | None]:
+                tc = rt["tile_code"]
+                tb = rt.get("blok", "")
+                cand_u = f"{base_dir_url}/{tc}.laz"
+                if tb and primary_rt.get("blok") and f"/{primary_rt['blok']}/" in base_dir_url:
+                    cand_u = base_dir_url.replace(f"/{primary_rt['blok']}/", f"/{tb}/") + f"/{tc}.laz"
+                d_path = pathlib.Path(tmp_dir) / f"{tc}.laz"
+                ok_r, _, _ = _stream_laz_to_path(cand_u, d_path, timeout=(6.0, 30.0))
+                return tc, (str(d_path) if ok_r else None)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(rest_tiles))) as ex:
+                for tc, p_str in ex.map(_dl_rest, rest_tiles):
+                    if p_str is not None:
+                        tmp_paths.append(p_str)
+                        downloaded_codes.append(tc)
+                    else:
+                        failed_codes.append(tc)
+
+        lidar_res = process_lidar_pointcloud(
+            tmp_paths,
+            sta_e,
+            sta_n,
+            target_epsg=CRS_D96TM,
+            radius_m=float(radius_m),
+            res_m=float(res_m),
+        )
+        # TemporaryDirectory cleans up all .laz files immediately on exit!
+
+    if not lidar_res.get("ok"):
+        return None, f"evode.gov.si ({lidar_res.get('error') or 'obdelava ni uspela'})"
+
+    is_partial = bool(failed_codes)
+    lidar_res["source_type"] = f"{cycle_tag}_laz"
+    lidar_res["tile_code"] = primary_code
+    lidar_res["tile_codes"] = downloaded_codes
+    lidar_res["downloaded_tiles"] = downloaded_codes
+    lidar_res["failed_tiles"] = failed_codes
+    lidar_res["blok"] = primary_blok or None
+    lidar_res["arso_auto"] = True
+    lidar_res["lidar_status"] = "partial" if is_partial else "ok"
+    lidar_res["lidar_diagnostic"] = (
+        f"Delno naloženi eVode LiDAR listi ({', '.join(downloaded_codes)}); manjkajoči: {', '.join(failed_codes)}."
+        if is_partial
+        else ""
+    )
+    lidar_res["lidar_diagnostic_en"] = (
+        f"Partially loaded eVode LiDAR tiles ({', '.join(downloaded_codes)}); missing: {', '.join(failed_codes)}."
+        if is_partial
+        else ""
+    )
+    return lidar_res, ""
+
+
+def _try_fetch_gurs_wcs_ndsm(
+    lat_deg: float,
+    lon_deg: float,
+    t_info: dict[str, Any],
+    *,
+    radius_m: float = 350.0,
+    res_m: float = 2.0,
+) -> tuple[dict[str, Any] | None, str]:
+    """Tier 2 nationwide raster DSM fallback: fetch a 700x700 m (EPSG:3794) GURS WCS ``DMP`` GeoTIFF cutout and subtract ``DMR``/DEM."""
+    sta_e = float(t_info["e_3794"])
+    sta_n = float(t_info["n_3794"])
+    r_f = max(50.0, float(radius_m))
+    res_f = max(1.0, float(res_m))
+    min_e, max_e = sta_e - r_f, sta_e + r_f
+    min_n, max_n = sta_n - r_f, sta_n + r_f
+    nx = max(16, int(round((max_e - min_e) / res_f)) + 1)
+    ny = max(16, int(round((max_n - min_n) / res_f)) + 1)
+
+    def _fetch_wcs_tiff(base_url: str, cov_id: str) -> tuple[np.ndarray | None, str]:
+        params = {
+            "SERVICE": "WCS",
+            "VERSION": "1.0.0",
+            "REQUEST": "GetCoverage",
+            "COVERAGE": cov_id,
+            "CRS": "EPSG:3794",
+            "BBOX": f"{min_e:.2f},{min_n:.2f},{max_e:.2f},{max_n:.2f}",
+            "WIDTH": str(nx),
+            "HEIGHT": str(ny),
+            "FORMAT": "GeoTIFF",
+        }
+        try:
+            r = requests.get(base_url, params=params, headers=_ARSO_BROWSER_HEADERS, timeout=(6.0, 20.0))
+            if r.status_code != 200:
+                return None, f"HTTP {r.status_code}"
+            ctype = str(r.headers.get("Content-Type") or "").lower()
+            if "tiff" not in ctype and not r.content[:4] in (b"II*\x00", b"MM\x00*"):
+                return None, f"neveljaven odziv ({ctype[:30] or 'xml'})"
+            import rasterio
+
+            with rasterio.MemoryFile(r.content) as mf:
+                with mf.open() as ds:
+                    arr = ds.read(1).astype(np.float32)
+                    nod = ds.nodata
+                    if nod is not None and math.isfinite(float(nod)):
+                        arr[arr == float(nod)] = np.nan
+                    arr[(arr < -50.0) | (arr > 3500.0)] = np.nan
+            if arr.shape != (ny, nx):
+                from PIL import Image
+
+                im = Image.fromarray(np.where(np.isfinite(arr), arr, np.nan).astype(np.float32), mode="F").resize(
+                    (nx, ny), resample=Image.Resampling.BILINEAR
+                )
+                arr = np.asarray(im, dtype=np.float32)
+            return arr, ""
+        except requests.exceptions.Timeout:
+            return None, "timeout"
+        except requests.exceptions.RequestException as exc:
+            return None, type(exc).__name__
+        except Exception as exc:
+            return None, str(exc)[:60]
+
+    dmp_arr: np.ndarray | None = None
+    working_wcs: str | None = None
+    last_reason = "nedosegljiv"
+
+    for wcs_url in GURS_WCS_ENDPOINTS:
+        for cov in ("SI.GURS.ZPDZ:DMP", "SI.GURS.ZPDZ:DMP1"):
+            arr, err = _fetch_wcs_tiff(wcs_url, cov)
+            if arr is not None and np.any(np.isfinite(arr)):
+                dmp_arr = arr
+                working_wcs = wcs_url
+                break
+            last_reason = err or "nedosegljiv"
+            if "HTTP 403" in last_reason or "Connection" in last_reason or "timeout" in last_reason:
+                break
+        if dmp_arr is not None:
+            break
+
+    if dmp_arr is None or working_wcs is None:
+        return None, f"GURS WCS ({last_reason})"
+
+    # Fetch matching DMR from same WCS, or fall back to local morphological ground envelope
+    dmr_arr: np.ndarray | None = None
+    for dmr_cov in ("SI.GURS.ZPDZ:DMR", "SI.GURS.ZPDZ:DMR1"):
+        arr_d, _ = _fetch_wcs_tiff(working_wcs, dmr_cov)
+        if arr_d is not None and np.any(np.isfinite(arr_d)):
+            dmr_arr = arr_d
+            break
+
+    valid_mask = np.isfinite(dmp_arr)
+    dmp_filled = _fill_nan_nearest(dmp_arr)
+    if dmr_arr is not None:
+        dmr_filled = _fill_nan_nearest(dmr_arr)
+    else:
+        # Fallback ground surface if WCS DMR unavailable: local minimum filter (~30 m window)
+        try:
+            from scipy.ndimage import grey_opening
+
+            dmr_filled = grey_opening(dmp_filled, size=(15, 15)).astype(np.float32)
+        except Exception:
+            dmr_filled = np.full_like(dmp_filled, float(np.nanpercentile(dmp_filled, 10)), dtype=np.float32)
+
+    ndsm_grid = np.where(valid_mask, np.clip(dmp_filled - dmr_filled, 0.0, 80.0), 0.0).astype(np.float32)
+    x_coords = np.linspace(min_e, max_e, nx, dtype=np.float64)
+    y_coords = np.linspace(max_n, min_n, ny, dtype=np.float64)
+    ix0 = int(np.argmin(np.abs(x_coords - sta_e)))
+    iy0 = int(np.argmin(np.abs(y_coords - sta_n)))
+    sta_dmr = float(dmr_filled[iy0, ix0]) if np.isfinite(dmr_filled[iy0, ix0]) else None
+
+    return {
+        "ok": True,
+        "source_type": "gurs_wcs_dmp",
+        "tile_code": str(t_info["tile_code"]),
+        "tile_codes": [f"WCS:{t_info['tile_code']}"],
+        "downloaded_tiles": [f"WCS:{t_info['tile_code']}"],
+        "failed_tiles": [],
+        "blok": t_info.get("blok"),
+        "arso_auto": True,
+        "lidar_status": "ok",
+        "lidar_diagnostic": "",
+        "lidar_diagnostic_en": "",
+        "dmr_grid": dmr_filled,
+        "dmp_grid": dmp_filled,
+        "ndsm_grid": ndsm_grid,
+        "lidar_building_grid": np.zeros_like(ndsm_grid, dtype=np.float32),
+        "lidar_veg_grid": np.zeros_like(ndsm_grid, dtype=np.float32),
+        "valid_mask": valid_mask,
+        "x_coords": x_coords,
+        "y_coords": y_coords,
+        "station_dmr_m": sta_dmr,
+        "res_m": float(res_f),
+        "point_count": int(np.sum(valid_mask)),
+        "coverage_pct": round(100.0 * float(np.mean(valid_mask)), 1),
+        "file_names": [f"GURS_WCS_DMP_{t_info['tile_code']}.tif"],
+        "error": None,
+    }, ""
+
+
 def _fetch_arso_lidar_tiles_uncached(
     lat_deg: float,
     lon_deg: float,
@@ -303,7 +605,11 @@ def _fetch_arso_lidar_tiles_uncached(
     res_m: float = 2.0,
     timeout_s: float = 45.0,
 ) -> dict[str, Any]:
-    """Stream intersecting ARSO/GURS ``.laz`` tile(s) into a TemporaryDirectory, build 2 m nDSM, and delete ``.laz`` immediately."""
+    """3-tier nationwide Slovenian LiDAR/DSM fetcher:
+    1. ``evode.gov.si`` (Cycle 2 newer LiDAR first, then Cycle 1 ``.laz``)
+    2. GURS Public WCS (``700x700 m`` ``DMP`` GeoTIFF cutout - ``DMR``/DEM -> ``2 m`` ``nDSM``)
+    3. ``gis.arso.gov.si`` (Cycle 1 ``.laz`` tiles via bundled 21,268-tile block index)
+    """
     t_info = get_gurs_lidar_tile_info(lat_deg, lon_deg, radius_m=radius_m)
     if not t_info["in_slovenia"]:
         return {
@@ -319,6 +625,43 @@ def _fetch_arso_lidar_tiles_uncached(
     primary_blok = str(t_info.get("blok") or "")
 
     laz_ok, laz_err_sl, laz_err_en = _check_laz_backend()
+
+    resolved_tiles: list[dict[str, str]] = []
+    for ek, nk in t_info["intersecting_tiles"]:
+        res_t = resolve_arso_lidar_tile_url(ek, nk, probe_if_missing=False)
+        if res_t is not None:
+            resolved_tiles.append(res_t)
+
+    if not resolved_tiles:
+        # Polite sequential probe on at most 1–3 candidate blocks for primary tile
+        res_p = resolve_arso_lidar_tile_url(t_info["e_km"], t_info["n_km"], probe_if_missing=True)
+        if res_p is not None:
+            resolved_tiles.append(res_p)
+
+    tier_notes: list[str] = []
+
+    # Tier 1: evode.gov.si (Cycle 2 newer LiDAR first, then Cycle 1 .laz)
+    if laz_ok:
+        ev_res, ev_note = _try_fetch_evode_lidar_tiles(
+            t_info, resolved_tiles, radius_m=float(radius_m), res_m=float(res_m)
+        )
+        if ev_res is not None and ev_res.get("ok"):
+            return ev_res
+        if ev_note:
+            tier_notes.append(ev_note)
+    else:
+        tier_notes.append(f"evode.gov.si ({laz_err_sl})")
+
+    # Tier 2: GURS Public WCS DMP 700x700 m GeoTIFF cutout -> 2 m nDSM (works even without lazrs!)
+    wcs_res, wcs_note = _try_fetch_gurs_wcs_ndsm(
+        lat_deg, lon_deg, t_info, radius_m=float(radius_m), res_m=float(res_m)
+    )
+    if wcs_res is not None and wcs_res.get("ok"):
+        return wcs_res
+    if wcs_note:
+        tier_notes.append(wcs_note)
+
+    # Tier 3: gis.arso.gov.si .laz tiles
     if not laz_ok:
         return {
             "ok": False,
@@ -332,21 +675,9 @@ def _fetch_arso_lidar_tiles_uncached(
             "status_note_en": laz_err_en,
         }
 
-    resolved_tiles: list[dict[str, str]] = []
-    for ek, nk in t_info["intersecting_tiles"]:
-        res_t = resolve_arso_lidar_tile_url(ek, nk, probe_if_missing=False)
-        if res_t is not None:
-            resolved_tiles.append(res_t)
-
     if not resolved_tiles:
-        # Try fallback HEAD probe on primary tile only
-        res_p = resolve_arso_lidar_tile_url(t_info["e_km"], t_info["n_km"], probe_if_missing=True)
-        if res_p is not None:
-            resolved_tiles.append(res_p)
-
-    if not resolved_tiles:
-        diag_sl = f"List {primary_code} ni najden v indeksu ARSO LiDAR — uporabljen globalni model ovir."
-        diag_en = f"Tile {primary_code} was not found in the ARSO LiDAR index — using global obstacle model."
+        diag_sl = f"List {primary_code} ni najden v indeksu ARSO LiDAR ({'; '.join(tier_notes)}) — uporabljen globalni model ovir."
+        diag_en = f"Tile {primary_code} not found in ARSO LiDAR index ({'; '.join(tier_notes)}) — using global obstacle model."
         return {
             "ok": False,
             "arso_unavailable": True,
@@ -359,13 +690,7 @@ def _fetch_arso_lidar_tiles_uncached(
             "status_note_en": diag_en,
         }
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-        ),
-        "Accept": "*/*",
-    }
+    headers = dict(_ARSO_BROWSER_HEADERS)
     t_conn = 8.0
     t_read = max(20.0, float(timeout_s))
     max_file_bytes = 65 * 1024 * 1024  # 65 MB safety cap per tile
@@ -401,20 +726,17 @@ def _fetch_arso_lidar_tiles_uncached(
                                 f"tile {t_code} not found on ARSO server (HTTP 404)",
                             )
                         if r.status_code != 200:
-                            err_sl = f"strežnik ARSO (gis.arso.gov.si) je vrnil HTTP {st_code}"
-                            err_en = f"ARSO server (gis.arso.gov.si) returned HTTP {st_code}"
-                            if attempt == 0:
+                            err_sl = f"gis.arso.gov.si (HTTP {st_code})"
+                            err_en = f"gis.arso.gov.si (HTTP {st_code})"
+                            if attempt == 0 and st_code != 503:
                                 time.sleep(0.6)
                                 continue
                             return t_code, t_blok, None, st_code, err_sl, err_en
 
                         ctype = str(r.headers.get("Content-Type") or "").lower()
                         if "text/html" in ctype:
-                            err_sl = f"strežnik ARSO je vrnil HTML obvestilo namesto .laz (HTTP {st_code})"
-                            err_en = f"ARSO server returned HTML notice instead of .laz (HTTP {st_code})"
-                            if attempt == 0:
-                                time.sleep(0.6)
-                                continue
+                            err_sl = f"gis.arso.gov.si (HTML namesto .laz, HTTP {st_code})"
+                            err_en = f"gis.arso.gov.si (HTML instead of .laz, HTTP {st_code})"
                             return t_code, t_blok, None, st_code, err_sl, err_en
 
                         total = 0
@@ -441,20 +763,20 @@ def _fetch_arso_lidar_tiles_uncached(
                         if valid_lasf and dest.exists() and dest.stat().st_size > 256:
                             return t_code, t_blok, str(dest), st_code, "", ""
                 except requests.exceptions.Timeout:
-                    err_sl = f"ARSO strežnik nedosegljiv (časovna omejitev pri prenosu {t_code})"
-                    err_en = f"ARSO server unreachable (download timeout for {t_code})"
+                    err_sl = f"gis.arso.gov.si (timeout za {t_code})"
+                    err_en = f"gis.arso.gov.si (timeout for {t_code})"
                     if attempt == 0:
                         time.sleep(0.6)
                         continue
                 except requests.exceptions.RequestException as dl_exc:
-                    err_sl = f"omrežna napaka pri prenosu ARSO LiDAR ({type(dl_exc).__name__})"
-                    err_en = f"network error downloading ARSO LiDAR ({type(dl_exc).__name__})"
+                    err_sl = f"gis.arso.gov.si ({type(dl_exc).__name__})"
+                    err_en = f"gis.arso.gov.si ({type(dl_exc).__name__})"
                     if attempt == 0:
                         time.sleep(0.6)
                         continue
                 except Exception as dl_exc:
-                    err_sl = f"napaka pri prenosu {t_code}: {dl_exc}"
-                    err_en = f"download error for {t_code}: {dl_exc}"
+                    err_sl = f"gis.arso.gov.si ({dl_exc})"
+                    err_en = f"gis.arso.gov.si ({dl_exc})"
                     logger.debug("ARSO LiDAR download failed for %s (%s): %s", t_code, t_url, dl_exc)
                     break
 
@@ -479,22 +801,18 @@ def _fetch_arso_lidar_tiles_uncached(
                     last_err_reason_en = e_en
 
         if not tmp_paths:
-            if last_http_status == 503:
-                diag_sl = (
-                    f"Strežnik ARSO LiDAR (gis.arso.gov.si) je vrnil HTTP 503 za list {primary_code} "
-                    f"(strežnik je začasno nedostopen ali omejuje oblačne IP-je) — uporabljen rezervni model OSM + Meta/WRI. "
-                    f"List .laz lahko naložite tudi ročno v spodnji sekciji."
-                )
-                diag_en = (
-                    f"ARSO LiDAR server (gis.arso.gov.si) returned HTTP 503 for tile {primary_code} "
-                    f"(temporarily unavailable or blocking cloud IPs) — falling back to OSM + Meta/WRI. "
-                    f"You can also upload the .laz tile manually below."
-                )
-            else:
-                reason_sl = last_err_reason_sl or (f"HTTP {last_http_status}" if last_http_status else "neznana napaka")
-                reason_en = last_err_reason_en or (f"HTTP {last_http_status}" if last_http_status else "unknown error")
-                diag_sl = f"Samodejni prenos ARSO LiDAR ({primary_code}) ni uspel: {reason_sl}."
-                diag_en = f"Automatic ARSO LiDAR fetch ({primary_code}) failed: {reason_en}."
+            arso_note = last_err_reason_sl or (f"gis.arso.gov.si (HTTP {last_http_status})" if last_http_status else "gis.arso.gov.si (nedosegljiv)")
+            all_tiers = "; ".join(tier_notes + [arso_note])
+            diag_sl = (
+                f"Samodejni prenos LiDAR/DMP za list {primary_code} trenutno ni uspel ({all_tiers}) — "
+                f"uporabljen rezervni model OSM + Meta/WRI + WorldCover + DEM. "
+                f"Nov 2023–2025 nDMP (.tif) ali GKOT (.laz) lahko prenesete na {CLSS_PORTAL_URL} in naložite ročno spodaj."
+            )
+            diag_en = (
+                f"Automatic LiDAR/DSM fetch for tile {primary_code} failed ({all_tiers}) — "
+                f"falling back to OSM + Meta/WRI + WorldCover + DEM. "
+                f"You can download the 2023–2025 nDMP (.tif) or GKOT (.laz) from {CLSS_PORTAL_URL} and upload it below."
+            )
             return {
                 "ok": False,
                 "arso_unavailable": True,
